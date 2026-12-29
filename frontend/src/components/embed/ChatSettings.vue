@@ -935,7 +935,7 @@ const handleLogout = () => {
               >
                 <option v-if="allowedAgents.length === 0" value="">暂无可用智能体</option>
                 <option v-for="agent in allowedAgents" :key="agent.id" :value="agent.id">
-                  {{ agent.display_name || agent.name }}
+                  {{ agent.display_name || agent.name }}{{ agent.model_issue ? (agent.model_issue.fallback_available ? '（模型异常）' : '（模型不可用）') : '' }}
                 </option>
               </select>
               <p class="text-[9.5px] text-gray-400 dark:text-gray-500 leading-normal">

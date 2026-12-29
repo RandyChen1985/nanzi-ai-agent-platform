@@ -78,6 +78,10 @@ export interface AgentModelIssue {
   code: string
   message: string
   model_name?: string
+  /** 系统默认 LLM 模型是否健康可作为自动回退目标 */
+  fallback_available?: boolean | null
+  fallback_model_id?: string | null
+  fallback_model_name?: string | null
 }
 
 /** 已发布版本里运行时已失效的工具引用摘要（列表页配置异常横幅用） */

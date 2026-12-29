@@ -289,6 +289,8 @@ async def list_allowed_agents(
     agents = await AgentManagerService.attach_published_model_switch_flags(session, agents)
     # 卡片与输入框上方要提示「绑定了数据集范围」，同样来自已发布版本，一并补齐
     await AgentManagerService.attach_bound_metadata_dataset_counts(session, agents)
+    # 聊天页智能体列表与输入框横幅需要提前透出模型异常及系统默认模型可回退状态
+    await AgentManagerService.attach_model_health(session, agents)
     # 专家中心抽屉要显示「团名 · N 位子专家」，只对团主专家查一次已发布版本
     return await AgentManagerService.attach_team_metadata(session, agents)
 
@@ -358,6 +360,8 @@ async def get_embed_agent_access(
     await AgentManagerService.attach_published_model_switch_flags(session, [agent])
     # 深链进入时 allowed 列表可能还没加载，横幅要靠这个字段判断是否提示数据集绑定
     await AgentManagerService.attach_bound_metadata_dataset_counts(session, [agent])
+    # 深链锁定智能体同样需要在输入框上方展示模型不可用与可回退提示
+    await AgentManagerService.attach_model_health(session, [agent])
     return agent
 
 @router.get("/", response_model=List[AIAgentResponse], include_in_schema=False)

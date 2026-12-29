@@ -1619,6 +1619,7 @@
         :allowed-knowledge-base-ids="mountableKnowledgeScopeIds"
         :routing-mode="config.routingMode"
         :expert-agent-id="config.expertAgentId"
+        :agent-model-issue="effectiveChatAgent?.model_issue || null"
         :allow-model-switch="chatModelSwitch.visible"
         :model-switch-hint="chatModelSwitch.emptyHint"
         :is-loading-agents="isLoadingAgents"
@@ -1658,6 +1659,7 @@
         @open-docker-terminal="openDockerTerminal"
         @sandbox-health-report="sendSandboxHealthReport"
         @update:approval-mode="(mode) => { config.approvalMode = mode; saveRoutingSettings(); }"
+        @manage-model-issue="handleManageModelIssue"
         @update:selected-model="handleEmbedModelSelection"
         @update:thinking-enable-override="thinkingEnableOverride = $event"
         @update:reasoning-effort-override="reasoningEffortOverride = $event"
@@ -3769,6 +3771,15 @@ const effectiveChatAgent = computed(() => {
   return allowedAgents.value.find((item: any) => String(item.id) === id)
     || (pinnedAgent.value && String(pinnedAgent.value.id) === id ? pinnedAgent.value : null);
 });
+
+const handleManageModelIssue = (issue: { code?: string } | null | undefined) => {
+  const targetPath = issue?.code === "missing" ? "/dashboard/agent-management" : "/dashboard/system";
+  if (typeof window !== "undefined" && window.self !== window.top) {
+    window.open(targetPath, "_blank", "noopener");
+    return;
+  }
+  void router.push({ path: targetPath });
+};
 /**
  * 当前智能体是否把检索范围钉死在绑定库上。
  *

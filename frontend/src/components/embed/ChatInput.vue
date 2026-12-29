@@ -20,7 +20,8 @@ import {
   toggleMountId,
 } from "@/utils/sessionMountChips";
 import type { ReasoningEffort } from "@/api/model";
-import type { ContextCompactionRecord } from "@/api/agent";
+import type { AgentModelIssue, ContextCompactionRecord } from "@/api/agent";
+import { resolveComposerModelIssueState } from "@/utils/agentModelIssue";
 import ContextCompactionTimeline from "@/components/chat/ContextCompactionTimeline.vue";
 import { formatContextTokens, type ContextUsage } from "@/composables/useContextUsage";
 import { isUserVisibleContextCompaction } from "@/composables/useContextCompactions";
@@ -184,6 +185,8 @@ const props = withDefaults(defineProps<{
    */
   allowedDatasetIds?: string[] | null;
   allowedKnowledgeBaseIds?: string[] | null;
+  /** 当前生效智能体绑定模型的健康异常（null 表示正常）；由父组件透传以兼容深链锁定模式 */
+  agentModelIssue?: AgentModelIssue | null;
   /** 路由模式：auto | expert */
   routingMode?: string;
   /** 专家模式下选中的智能体 ID */
@@ -480,6 +483,7 @@ const emit = defineEmits<{
   (e: 'switch-mode', agent: any): void;
   (e: 'switch-to-auto'): void;
   (e: 'switch-to-expert', agentId: string): void;
+  (e: 'manage-model-issue', issue: AgentModelIssue): void;
   (e: 'refresh-agents'): void;
   (e: 'drag-start', event: DragEvent, index: number): void;
   (e: 'drop-cmd', event: DragEvent, index: number): void;
@@ -1109,6 +1113,10 @@ const selectCommand = (cmd: any) => {
   } else {
     emit('update:modelValue', cmd.command);
     showCommandMenu.value = false;
+    if (composerModelIssue.value.blockSend) {
+      showToast(composerModelIssue.value.sendButtonTitle);
+      return;
+    }
     emit('send');
   }
 };
@@ -1217,6 +1225,10 @@ const handleShortcutClick = (cmd: any) => {
         emit('update:modelValue', '');
     } else {
         emit('update:modelValue', cmd.command);
+        if (composerModelIssue.value.blockSend) {
+            showToast(composerModelIssue.value.sendButtonTitle);
+            return;
+        }
         emit('send');
     }
 };
@@ -1252,13 +1264,46 @@ const isKnowledgePortalDisabled = computed(() => {
   return !!props.slashCommands?.find(c => c.id === 'sys_knowledge_portal')?.disabled;
 });
 
+const effectiveAgentModelIssue = computed<AgentModelIssue | null>(() => {
+  if (props.agentModelIssue !== undefined) {
+    return props.agentModelIssue;
+  }
+  return currentExpertAgent.value?.model_issue ?? null;
+});
+
+const composerModelIssue = computed(() =>
+  resolveComposerModelIssueState({
+    issue: effectiveAgentModelIssue.value,
+    selectedModel: props.selectedModel,
+    availableModels: props.availableModels,
+    allowModelSwitch: props.allowModelSwitch,
+  }),
+);
+
+const isAdminUser = computed(() => props.currentUser?.role === "admin");
+
+const openModelDropdownForSwitch = () => {
+  if (isInteractionLocked.value || !composerModelIssue.value.canSwitchModel) return;
+  if (!showModelDropdown.value) {
+    toggleModelDropdown();
+  }
+};
+
+const handleManageModelIssueClick = () => {
+  if (composerModelIssue.value.issue) {
+    emit("manage-model-issue", composerModelIssue.value.issue);
+  }
+};
+
 const canSend = computed(
   () =>
     (!!props.modelValue.trim() ||
       uploadedFiles.value.filter((f) => f.type !== "knowledge_settings").length > 0) &&
     // 改图正在上传时不允许发送：否则消息先发出去（且不含刚选的那张图），
     // 图片几秒后才落地、挂在这一轮之外。移动端有全屏遮罩挡着，桌面端没有。
-    !editSubmitting.value,
+    !editSubmitting.value &&
+    // 方案 A：绑定模型不可用且系统默认模型也不可用时，未临时切换可用模型前阻止白发
+    !composerModelIssue.value.blockSend,
 );
 
 const modelDisplayOf = (model: ModelOption) => modelDisplayInfo(model);
@@ -4096,19 +4141,72 @@ defineExpose({
         </div>
 
         <!-- Input Box -->
+        <!-- 将方案 A 顶部横幅纳入 composer 外框，保证所有 bottom-full 浮层从横幅顶边之上弹出且不与输入区 loading/右上角浮标重叠 -->
         <div
           data-tour="composer"
           @dragover.prevent
           @drop="handleDropFile"
-          class="relative flex flex-col rounded-2xl border bg-white px-3 py-2.5 transition-all duration-300 dark:bg-gray-800"
-          :class="isVoiceRecording
-            ? 'border-red-400/70 ring-2 ring-red-500/10 dark:border-red-500/70 dark:ring-red-500/20'
-            : isVoiceTranscribing
-              ? 'border-primary/60 ring-2 ring-primary/10 dark:border-primary/60 dark:ring-primary/20'
-              : isProcessing
-                ? 'border-gray-300 dark:border-gray-600'
-                : 'border-gray-200 dark:border-gray-700 focus-within:border-gray-400 focus-within:ring-2 focus-within:ring-gray-900/5 dark:focus-within:border-gray-500 dark:focus-within:ring-gray-100/10'"
+          class="relative flex flex-col rounded-2xl border bg-white transition-all duration-300 dark:bg-gray-800"
+          :class="[
+            isVoiceRecording
+              ? 'border-red-400/70 ring-2 ring-red-500/10 dark:border-red-500/70 dark:ring-red-500/20'
+              : isVoiceTranscribing
+                ? 'border-primary/60 ring-2 ring-primary/10 dark:border-primary/60 dark:ring-primary/20'
+                : composerModelIssue.visible && composerModelIssue.severity === 'error'
+                  ? 'border-rose-300 dark:border-rose-800/80'
+                  : composerModelIssue.visible
+                    ? 'border-amber-300 dark:border-amber-800/80'
+                    : isProcessing
+                      ? 'border-gray-300 dark:border-gray-600'
+                      : 'border-gray-200 dark:border-gray-700 focus-within:border-gray-400 focus-within:ring-2 focus-within:ring-gray-900/5 dark:focus-within:border-gray-500 dark:focus-within:ring-gray-100/10'
+          ]"
         >
+            <!-- 方案 A：智能体绑定模型不可用时的输入框顶部贴合横幅 -->
+            <div
+              v-if="composerModelIssue.visible"
+              data-testid="composer-model-issue-banner"
+              :data-severity="composerModelIssue.severity"
+              role="status"
+              class="flex flex-wrap items-center justify-between gap-2 rounded-t-2xl border-b px-3 py-2 text-xs transition-colors"
+              :class="composerModelIssue.severity === 'error'
+                ? 'border-rose-200 bg-rose-50/95 text-rose-900 dark:border-rose-800/70 dark:bg-rose-950/50 dark:text-rose-200'
+                : 'border-amber-200 bg-amber-50/95 text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200'"
+            >
+              <div class="flex min-w-0 flex-1 items-start gap-2">
+                <span class="mt-0.5 shrink-0 text-sm leading-none" aria-hidden="true">{{ composerModelIssue.severity === 'error' ? '⛔' : '⚠️' }}</span>
+                <div class="min-w-0 flex-1">
+                  <div class="font-semibold leading-snug">{{ composerModelIssue.title }}</div>
+                  <div class="mt-0.5 text-[11px] leading-snug opacity-90">{{ composerModelIssue.subtitle }}</div>
+                </div>
+              </div>
+              <div class="flex shrink-0 items-center gap-1.5">
+                <button
+                  v-if="composerModelIssue.canSwitchModel"
+                  type="button"
+                  data-testid="composer-model-issue-switch-btn"
+                  :disabled="isInteractionLocked"
+                  @mousedown.stop
+                  @click.stop="openModelDropdownForSwitch"
+                  class="inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors disabled:opacity-50"
+                  :class="composerModelIssue.severity === 'error'
+                    ? 'border-rose-600 bg-rose-600 text-white hover:bg-rose-700 dark:border-rose-500 dark:bg-rose-600 dark:hover:bg-rose-500'
+                    : 'border-amber-400/80 bg-white text-amber-800 hover:bg-amber-100/80 dark:border-amber-700 dark:bg-amber-950/70 dark:text-amber-200 dark:hover:bg-amber-900/70'"
+                >
+                  <span>{{ composerModelIssue.switchButtonLabel }}</span>
+                  <span aria-hidden="true">▾</span>
+                </button>
+                <button
+                  v-if="isAdminUser"
+                  type="button"
+                  data-testid="composer-model-issue-admin-btn"
+                  @mousedown.stop
+                  @click.stop="handleManageModelIssueClick"
+                  class="inline-flex items-center rounded-lg border border-gray-300/80 bg-white/90 px-2 py-1 text-[11px] font-medium text-gray-700 transition-colors hover:bg-gray-50 dark:border-gray-600 dark:bg-gray-800/80 dark:text-gray-200 dark:hover:bg-gray-700"
+                >
+                  去修复配置
+                </button>
+              </div>
+            </div>
             <!-- 清空后的 3 秒撤销入口：文本与附件一起恢复，避免误清后只能重打 -->
             <div
               v-if="showClearUndo && !isInteractionLocked && !isUploading && !isVoiceRecording && !isVoiceTranscribing"
@@ -4167,18 +4265,6 @@ defineExpose({
               @toggle-context="toggleInputPolishContext"
               @keydown="handleInputPolishPanelKeydown"
             />
-            <!-- 三点跳动 Loading 指示器 + 生成中跑道动画 -->
-            <div v-if="isInteractionLocked" class="absolute top-3 left-3 right-3 pointer-events-none z-20">
-                <div class="flex items-center space-x-1.5">
-                    <span class="ai-dot" style="animation-delay: 0ms"></span>
-                    <span class="ai-dot" style="animation-delay: 150ms"></span>
-                    <span class="ai-dot" style="animation-delay: 300ms"></span>
-                    <span class="ml-1.5 text-[11px] font-medium text-gray-500 dark:text-gray-400 select-none">{{ isProcessing ? (enableGrounding ? 'AI 正在生成并严格核验证据…' : 'AI 正在努力生成回复中，请稍候。') : isSubmitting ? '准备发送…' : '' }}</span>
-                </div>
-                <!-- 跑道独立成行：小人不能在文案那一行里横穿过去；设置面板可关闭 -->
-                <GeneratingWalker v-if="showGeneratingAnimation" class="mt-1" />
-            </div>
-
             <div
               v-if="showCommandMenu && filteredCommands.length > 0 && !isInteractionLocked"
               data-composer-overlay
@@ -4225,6 +4311,20 @@ defineExpose({
                   </div>
                 </div>
               </div>
+            </div>
+
+            <!-- 输入主体区独立 relative 容器：承载内部 loading、textarea、右上角浮标与底部工具栏，避免与顶部模型异常横幅重叠 -->
+            <div class="relative flex flex-col px-3 py-2.5">
+            <!-- 三点跳动 Loading 指示器 + 生成中跑道动画 -->
+            <div v-if="isInteractionLocked" class="absolute top-3 left-3 right-3 pointer-events-none z-20">
+                <div class="flex items-center space-x-1.5">
+                    <span class="ai-dot" style="animation-delay: 0ms"></span>
+                    <span class="ai-dot" style="animation-delay: 150ms"></span>
+                    <span class="ai-dot" style="animation-delay: 300ms"></span>
+                    <span class="ml-1.5 text-[11px] font-medium text-gray-500 dark:text-gray-400 select-none">{{ isProcessing ? (enableGrounding ? 'AI 正在生成并严格核验证据…' : 'AI 正在努力生成回复中，请稍候。') : isSubmitting ? '准备发送…' : '' }}</span>
+                </div>
+                <!-- 跑道独立成行：小人不能在文案那一行里横穿过去；设置面板可关闭 -->
+                <GeneratingWalker v-if="showGeneratingAnimation" class="mt-1" />
             </div>
 
             <!-- 本次生成参数 / 改图模式标记：只在这里露出，正文保持干净 -->
@@ -6291,9 +6391,15 @@ defineExpose({
                       ref="modelDropdownTriggerRef"
                       :disabled="isInteractionLocked"
                       @click="toggleModelDropdown"
-                      class="relative flex h-7 items-center gap-1 rounded-full px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold leading-none text-gray-600 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700/70 disabled:opacity-50 disabled:cursor-not-allowed select-none max-w-[min(48vw,13rem)] sm:max-w-[320px]"
-                      :title="modelTriggerTooltip"
+                      class="relative flex h-7 items-center gap-1 rounded-full px-2 sm:px-2.5 text-[11px] sm:text-xs font-semibold leading-none transition-colors disabled:opacity-50 disabled:cursor-not-allowed select-none max-w-[min(48vw,13rem)] sm:max-w-[320px]"
+                      :class="composerModelIssue.visible
+                        ? (composerModelIssue.severity === 'error'
+                          ? 'border border-rose-300 bg-rose-50 text-rose-700 hover:bg-rose-100/80 dark:border-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                          : 'border border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100/80 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-300')
+                        : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-700/70'"
+                      :title="composerModelIssue.visible ? composerModelIssue.title : modelTriggerTooltip"
                     >
+                        <span v-if="composerModelIssue.visible" class="pointer-events-none shrink-0 text-[11px]" aria-hidden="true">{{ composerModelIssue.severity === 'error' ? '⛔' : '⚠️' }}</span>
                         <span class="pointer-events-none truncate flex-1 min-w-0 text-left">{{ modelLabel }}</span>
                         <span v-if="thinkingSummaryLabel" class="pointer-events-none flex-shrink-0 rounded-full bg-primary/10 px-1 py-0.5 text-[8px] sm:px-1.5 sm:text-[9px] font-semibold text-primary dark:bg-primary/20 dark:text-primary-hover">{{ thinkingSummaryLabel }}</span>
                         <span
@@ -6715,10 +6821,11 @@ defineExpose({
                   </svg>
                 </button>
 
-                <button type="button" @click="isProcessing ? emit('stop') : isSubmitting ? null : sendWithImageParams()" :disabled="!isProcessing && (isSubmitting || !canSend)" class="flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-full text-white hover:opacity-90 disabled:opacity-50 transition-all shadow-sm z-10 relative" :style="{ backgroundColor: 'var(--primary-color, #1677ff)' }" :title="isProcessing ? '停止生成' : isSubmitting ? '准备发送…' : '发送'">
+                <button type="button" @click="isProcessing ? emit('stop') : isSubmitting ? null : sendWithImageParams()" :disabled="!isProcessing && (isSubmitting || !canSend)" class="flex-shrink-0 w-8 h-8 flex items-center justify-center rounded-full text-white hover:opacity-90 disabled:opacity-50 transition-all shadow-sm z-10 relative" :style="{ backgroundColor: !isProcessing && composerModelIssue.visible && !composerModelIssue.blockSend ? '#d97706' : 'var(--primary-color, #1677ff)' }" :title="isProcessing ? '停止生成' : isSubmitting ? '准备发送…' : (composerModelIssue.visible ? composerModelIssue.sendButtonTitle : '发送')">
                     <svg v-if="isProcessing" class="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><rect x="5" y="5" width="10" height="10" /></svg>
                     <svg v-else class="w-4 h-4 -rotate-90" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.4" d="M5 12h14M13 6l6 6-6 6" /></svg>
                 </button>
+            </div>
             </div>
         </div>
       </div>

@@ -1,0 +1,2260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="prototype-kind" content="方案对比" />
+<title>智能体模型不可用提示 · 列表标识、输入横幅与动态回退方案对比</title>
+<style>
+  :root {
+    --bg: #f3f5f9;
+    --surface: #ffffff;
+    --surface-2: #f8fafc;
+    --line: #e2e8f0;
+    --line-soft: #eef2f6;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --primary: #1677ff;
+    --primary-hover: #4096ff;
+    --primary-dark: #0958d9;
+    --primary-soft: #eff6ff;
+    --primary-line: #bfdbfe;
+    --amber: #b45309;
+    --amber-bright: #d97706;
+    --amber-soft: #fffbeb;
+    --amber-line: #fde68a;
+    --rose: #be123c;
+    --rose-bright: #e11d48;
+    --rose-soft: #fff1f2;
+    --rose-line: #fecdd3;
+    --emerald: #047857;
+    --emerald-soft: #ecfdf5;
+    --emerald-line: #a7f3d0;
+    --sidebar-bg: #0b0f19;
+    --sidebar-hover: #141c2f;
+    --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Monaco, Consolas, monospace;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .05);
+    --shadow-md: 0 14px 36px -14px rgba(15, 23, 42, .14), 0 2px 6px rgba(15, 23, 42, .04);
+    --shadow-pop: 0 18px 44px -10px rgba(15, 23, 42, .22), 0 2px 8px rgba(15, 23, 42, .06);
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 13px/1.58 var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { border: 0; background: none; cursor: pointer; }
+  code {
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+    background: rgba(15, 23, 42, .06);
+    padding: 1px 5px;
+    border-radius: 5px;
+  }
+
+  /* ================= 吸顶控制栏 ================= */
+  .proto-bar {
+    position: sticky;
+    top: 0;
+    z-index: 90;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 18px;
+    padding: 10px 22px;
+    background: #0f172a;
+    color: #e2e8f0;
+    box-shadow: 0 1px 0 rgba(255, 255, 255, .08);
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 700;
+    white-space: nowrap;
+  }
+  .brand-mark {
+    width: 22px; height: 22px;
+    border-radius: 6px;
+    display: inline-grid;
+    place-items: center;
+    background: linear-gradient(135deg, #38bdf8, #1677ff);
+    color: #fff;
+    font-size: 11px;
+    font-weight: 800;
+  }
+  .bar-group {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    flex-wrap: wrap;
+  }
+  .bar-label {
+    font-size: 11px;
+    color: #94a3b8;
+    white-space: nowrap;
+  }
+  .seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border-radius: 9px;
+    background: rgba(255, 255, 255, .08);
+  }
+  .seg button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 7px;
+    color: #cbd5e1;
+    font-size: 12px;
+    font-weight: 500;
+    white-space: nowrap;
+    transition: background .14s, color .14s;
+  }
+  .seg button:hover { color: #fff; }
+  .seg button.on {
+    background: #fff;
+    color: #0f172a;
+    font-weight: 700;
+  }
+  .seg button em {
+    font-style: normal;
+    font-size: 10px;
+    padding: 0 5px;
+    border-radius: 999px;
+    background: rgba(22, 119, 255, .24);
+    color: #93c5fd;
+  }
+  .seg button.on em {
+    background: #dbeafe;
+    color: #1d4ed8;
+  }
+  .bar-spacer { margin-left: auto; }
+
+  /* ================= 页面主体 ================= */
+  .page {
+    max-width: 1260px;
+    margin: 0 auto;
+    padding: 22px 22px 72px;
+  }
+  .page-head {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 18px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .page-head h1 {
+    margin: 0;
+    font-size: 22px;
+    font-weight: 750;
+    letter-spacing: -.02em;
+  }
+  .page-head p {
+    margin: 5px 0 0;
+    font-size: 12.5px;
+    color: var(--ink-3);
+    max-width: 780px;
+  }
+  .page-head p b { color: var(--ink-2); }
+
+  /* 方案说明条 */
+  .scheme-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 14px;
+    margin-bottom: 16px;
+    padding: 13px 16px;
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--primary);
+    border-radius: 12px;
+    background: #fff;
+    box-shadow: var(--shadow-sm);
+  }
+  @media (max-width: 900px) { .scheme-summary { grid-template-columns: 1fr; } }
+  .scheme-summary h2 {
+    margin: 0 0 4px;
+    font-size: 14.5px;
+    font-weight: 730;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .scheme-badge {
+    font-size: 10.5px;
+    font-weight: 700;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: var(--primary-soft);
+    color: var(--primary-dark);
+    border: 1px solid var(--primary-line);
+  }
+  .scheme-summary p {
+    margin: 0;
+    font-size: 12px;
+    color: var(--ink-2);
+    line-height: 1.65;
+  }
+  .tradeoff-grid {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    font-size: 11.5px;
+  }
+  .tradeoff-box {
+    padding: 8px 10px;
+    border-radius: 9px;
+    background: var(--surface-2);
+    border: 1px solid var(--line-soft);
+  }
+  .tradeoff-box strong {
+    display: block;
+    font-size: 11px;
+    margin-bottom: 3px;
+  }
+  .tradeoff-box.pro strong { color: var(--emerald); }
+  .tradeoff-box.con strong { color: var(--amber); }
+
+  /* 场景模拟条 */
+  .sim-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    margin-bottom: 14px;
+    padding: 9px 14px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    font-size: 12px;
+  }
+  .sim-label {
+    font-size: 11.5px;
+    font-weight: 700;
+    color: var(--ink-3);
+  }
+  .pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  .sim-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: 11.5px;
+    font-weight: 550;
+    transition: all .12s;
+  }
+  .sim-pill:hover { border-color: #cbd5e1; background: #fff; }
+  .sim-pill.active {
+    background: var(--primary-soft);
+    border-color: var(--primary);
+    color: var(--primary-dark);
+    font-weight: 700;
+  }
+  .sim-pill .dot {
+    width: 7px; height: 7px; border-radius: 50%;
+  }
+  .dot-amber { background: #f59e0b; }
+  .dot-rose { background: #e11d48; }
+  .dot-blue { background: #1677ff; }
+  .dot-green { background: #10b981; }
+
+  /* ================= 模拟聊天主窗口 ================= */
+  .chat-shell {
+    display: grid;
+    grid-template-columns: 288px minmax(0, 1fr);
+    min-height: 670px;
+    background: #fff;
+    border: 1px solid #d9e1ec;
+    border-radius: 16px;
+    overflow: hidden;
+    box-shadow: var(--shadow-md);
+  }
+  @media (max-width: 920px) { .chat-shell { grid-template-columns: 1fr; } }
+
+  /* 左侧智能体列表 */
+  .sidebar {
+    background: #fbfcfe;
+    border-right: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+  }
+  .sidebar-head {
+    padding: 14px 14px 10px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .sidebar-head-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+  }
+  .sidebar-title {
+    font-size: 13px;
+    font-weight: 750;
+    color: var(--ink);
+  }
+  .sidebar-count {
+    font-size: 11px;
+    color: var(--ink-4);
+  }
+  .sidebar-search {
+    width: 100%;
+    height: 32px;
+    padding: 0 10px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: #fff;
+    font-size: 12px;
+    color: var(--ink);
+    outline: none;
+  }
+  .sidebar-search:focus { border-color: var(--primary); }
+
+  .agent-list {
+    padding: 10px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    flex: 1;
+    overflow-y: auto;
+  }
+  .list-section-label {
+    padding: 6px 8px 3px;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--ink-4);
+    text-transform: uppercase;
+    letter-spacing: .04em;
+  }
+  .agent-item {
+    position: relative;
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    width: 100%;
+    text-align: left;
+    padding: 9px 10px;
+    border-radius: 10px;
+    border: 1px solid transparent;
+    transition: background .12s, border-color .12s, opacity .12s;
+  }
+  .agent-item:hover { background: #f1f5f9; }
+  .agent-item.selected {
+    background: #eff6ff;
+    border-color: #bfdbfe;
+  }
+  .agent-item.dimmed {
+    opacity: .68;
+  }
+  .agent-item.dimmed.selected {
+    opacity: 1;
+    background: #fff5f5;
+    border-color: #fecdd3;
+  }
+  .agent-avatar {
+    position: relative;
+    width: 34px; height: 34px;
+    border-radius: 10px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    font-size: 14px;
+    font-weight: 750;
+    color: #fff;
+    background: linear-gradient(135deg, #2563eb, #1677ff);
+  }
+  .agent-avatar.av-2 { background: linear-gradient(135deg, #0891b2, #2563eb); }
+  .agent-avatar.av-3 { background: linear-gradient(135deg, #7c3aed, #4f46e5); }
+  .agent-avatar.av-4 { background: linear-gradient(135deg, #0f766e, #059669); }
+  .agent-avatar.av-5 { background: linear-gradient(135deg, #475569, #334155); }
+  .avatar-status-dot {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    width: 11px;
+    height: 11px;
+    border-radius: 50%;
+    border: 2px solid #fbfcfe;
+  }
+  .avatar-status-dot.warn { background: #f59e0b; }
+  .avatar-status-dot.err { background: #e11d48; }
+  .avatar-status-dot.ok { background: #10b981; }
+
+  .agent-meta { min-width: 0; flex: 1; }
+  .agent-name-row {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+  }
+  .agent-name {
+    font-size: 12.5px;
+    font-weight: 680;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .agent-desc {
+    margin-top: 2px;
+    font-size: 11px;
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .agent-desc.issue-text-warn { color: var(--amber); font-weight: 550; }
+  .agent-desc.issue-text-err { color: var(--rose); font-weight: 600; }
+
+  .mini-tag {
+    flex: none;
+    margin-left: auto;
+    font-size: 10px;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .mini-tag.warn {
+    background: var(--amber-soft);
+    color: var(--amber);
+    border: 1px solid var(--amber-line);
+  }
+  .mini-tag.err {
+    background: var(--rose-soft);
+    color: var(--rose);
+    border: 1px solid var(--rose-line);
+  }
+  .mini-tag.muted {
+    background: #f1f5f9;
+    color: var(--ink-3);
+    border: 1px solid var(--line);
+  }
+
+  .sidebar-footer {
+    padding: 10px 12px;
+    border-top: 1px solid var(--line-soft);
+    background: #f8fafc;
+    font-size: 11px;
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .sys-default-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    font-weight: 600;
+    color: var(--ink-2);
+  }
+
+  /* ================= 右侧聊天主区域 ================= */
+  .chat-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    background: #fff;
+  }
+  .chat-topbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--line-soft);
+    background: #fff;
+  }
+  .chat-agent-title {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+  }
+  .chat-agent-title h3 {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 740;
+  }
+  .chat-agent-sub {
+    font-size: 11.5px;
+    color: var(--ink-3);
+  }
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    position: relative;
+  }
+
+  /* 方案 C 顶栏异常胶囊 */
+  .topbar-status-capsule {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 11.5px;
+    font-weight: 650;
+    border: 1px solid var(--amber-line);
+    background: var(--amber-soft);
+    color: var(--amber);
+    transition: all .12s;
+  }
+  .topbar-status-capsule.err {
+    border-color: var(--rose-line);
+    background: var(--rose-soft);
+    color: var(--rose);
+  }
+  .topbar-status-capsule:hover { filter: brightness(.97); }
+  .capsule-popover {
+    position: absolute;
+    right: 0;
+    top: calc(100% + 8px);
+    width: 340px;
+    z-index: 40;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    box-shadow: var(--shadow-pop);
+    padding: 12px 14px;
+  }
+  .capsule-popover h4 {
+    margin: 0 0 6px;
+    font-size: 12.5px;
+    font-weight: 730;
+  }
+  .capsule-popover p {
+    margin: 0 0 10px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+    line-height: 1.6;
+  }
+
+  /* 对话消息流 */
+  .chat-messages {
+    flex: 1;
+    padding: 18px 22px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    background: linear-gradient(180deg, #fafcff 0%, #ffffff 120px);
+  }
+  .msg-row {
+    display: flex;
+    gap: 10px;
+    max-width: 88%;
+  }
+  .msg-row.user {
+    align-self: flex-end;
+    flex-direction: row-reverse;
+  }
+  .msg-bubble {
+    padding: 10px 14px;
+    border-radius: 13px;
+    font-size: 13px;
+    line-height: 1.65;
+  }
+  .msg-row.user .msg-bubble {
+    background: var(--primary);
+    color: #fff;
+    border-bottom-right-radius: 4px;
+  }
+  .msg-row.assistant {
+    align-self: flex-start;
+    width: 100%;
+    max-width: 92%;
+  }
+  .msg-row.assistant .msg-bubble {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-top-left-radius: 4px;
+    box-shadow: var(--shadow-sm);
+    flex: 1;
+  }
+  .assistant-av {
+    width: 28px; height: 28px;
+    border-radius: 8px;
+    flex: none;
+    display: grid;
+    place-items: center;
+    background: var(--primary-soft);
+    color: var(--primary-dark);
+    font-size: 12px;
+    font-weight: 800;
+    border: 1px solid var(--primary-line);
+    margin-top: 2px;
+  }
+
+  /* 执行过程动态时间线 */
+  .timeline-box {
+    margin-bottom: 10px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: #f8fafc;
+    overflow: hidden;
+  }
+  .timeline-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 7px 11px;
+    font-size: 11.5px;
+    font-weight: 680;
+    color: var(--ink-2);
+    border-bottom: 1px solid var(--line-soft);
+    background: #f1f5f9;
+  }
+  .timeline-steps {
+    padding: 8px 11px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .t-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .t-icon {
+    width: 16px; height: 16px;
+    border-radius: 50%;
+    display: inline-grid;
+    place-items: center;
+    font-size: 10px;
+    font-weight: 800;
+    flex: none;
+    margin-top: 2px;
+  }
+  .t-icon.ok { background: var(--emerald-soft); color: var(--emerald); border: 1px solid var(--emerald-line); }
+  .t-icon.warn { background: var(--amber-soft); color: var(--amber); border: 1px solid var(--amber-line); }
+  .t-icon.err { background: var(--rose-soft); color: var(--rose); border: 1px solid var(--rose-line); }
+  .t-icon.spin {
+    border: 2px solid #bfdbfe;
+    border-top-color: var(--primary);
+    animation: spin .8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* 运行动态内嵌回退横幅 */
+  .live-fallback-pill {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+    padding: 8px 11px;
+    border-radius: 9px;
+    background: var(--amber-soft);
+    border: 1px solid var(--amber-line);
+    color: #92400e;
+    font-size: 12px;
+  }
+  .live-fallback-pill strong { font-weight: 720; }
+
+  /* 回答顶部引用块（现有 + 优化对比） */
+  .answer-fallback-quote {
+    margin: 0 0 10px;
+    padding: 7px 11px;
+    border-left: 3px solid #f59e0b;
+    background: #fffbeb;
+    border-radius: 0 8px 8px 0;
+    font-size: 12px;
+    color: #92400e;
+  }
+
+  /* 彻底不可用可恢复错误卡 */
+  .recovery-card {
+    border: 1px solid var(--rose-line);
+    background: linear-gradient(180deg, #fff5f6 0%, #ffffff 70%);
+    border-radius: 12px;
+    padding: 13px 15px;
+  }
+  .recovery-card-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 740;
+    color: var(--rose);
+    margin-bottom: 5px;
+  }
+  .recovery-card p {
+    margin: 0 0 10px;
+    font-size: 12px;
+    color: var(--ink-2);
+    line-height: 1.6;
+  }
+  .recovery-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  /* ================= 输入框区域 + 顶部贴合横幅 ================= */
+  .composer-area {
+    padding: 0 18px 16px;
+    background: #fff;
+  }
+
+  /* 横幅样式（输入框正上方紧贴） */
+  .input-banner {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 9px 13px;
+    margin-bottom: -1px;
+    border: 1px solid var(--amber-line);
+    border-radius: 12px 12px 0 0;
+    background: linear-gradient(90deg, #fffbeb 0%, #fef9e7 100%);
+    color: #92400e;
+    font-size: 12px;
+    position: relative;
+    z-index: 2;
+  }
+  .input-banner.severity-err {
+    border-color: var(--rose-line);
+    background: linear-gradient(90deg, #fff1f2 0%, #fff5f6 100%);
+    color: #9f1239;
+  }
+  .input-banner.severity-ok {
+    border-color: var(--emerald-line);
+    background: linear-gradient(90deg, #ecfdf5 0%, #f0fdf4 100%);
+    color: #065f46;
+  }
+  .banner-left {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+  }
+  .banner-ico {
+    font-size: 14px;
+    line-height: 1.4;
+    flex: none;
+  }
+  .banner-title {
+    font-weight: 720;
+    line-height: 1.45;
+  }
+  .banner-sub {
+    margin-top: 2px;
+    font-size: 11.5px;
+    opacity: .9;
+    line-height: 1.5;
+  }
+  .banner-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex: none;
+    flex-wrap: wrap;
+  }
+
+  /* 通用按钮 */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 11px;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 650;
+    border: 1px solid transparent;
+    transition: all .12s;
+    white-space: nowrap;
+  }
+  .btn-primary {
+    background: var(--primary);
+    color: #fff;
+  }
+  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-amber {
+    background: #fff;
+    border-color: #f59e0b;
+    color: #b45309;
+  }
+  .btn-amber:hover { background: #fef3c7; }
+  .btn-rose {
+    background: var(--rose-bright);
+    color: #fff;
+  }
+  .btn-rose:hover { background: #be123c; }
+  .btn-ghost {
+    background: #fff;
+    border-color: var(--line);
+    color: var(--ink-2);
+  }
+  .btn-ghost:hover { background: var(--surface-2); border-color: #cbd5e1; }
+  .btn-link {
+    padding: 4px 6px;
+    color: var(--primary-dark);
+    font-weight: 650;
+  }
+  .btn-link:hover { text-decoration: underline; }
+
+  /* 输入框本体 */
+  .composer-box {
+    position: relative;
+    border: 1px solid #cbd5e1;
+    border-radius: 13px;
+    background: #fff;
+    padding: 10px 12px 9px;
+    transition: border-color .14s, box-shadow .14s;
+  }
+  .composer-box.has-top-banner {
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+  .composer-box:focus-within {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px rgba(22, 119, 255, .1);
+  }
+  .composer-box.locked {
+    background: #f8fafc;
+    border-color: var(--rose-line);
+  }
+  .composer-textarea {
+    width: 100%;
+    min-height: 46px;
+    max-height: 110px;
+    border: 0;
+    outline: none;
+    resize: none;
+    background: transparent;
+    font-size: 13px;
+    line-height: 1.55;
+    color: var(--ink);
+  }
+  .composer-textarea:disabled { color: var(--ink-4); cursor: not-allowed; }
+  .composer-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line-soft);
+  }
+  .toolbar-left {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    position: relative;
+  }
+
+  /* 模型选择芯片 */
+  .model-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: 999px;
+    border: 1px solid var(--line);
+    background: var(--surface-2);
+    color: var(--ink-2);
+    font-size: 11.5px;
+    font-weight: 620;
+    transition: all .12s;
+  }
+  .model-chip:hover { border-color: #94a3b8; background: #fff; }
+  .model-chip.chip-warn {
+    border-color: #f59e0b;
+    background: var(--amber-soft);
+    color: var(--amber);
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, .14);
+  }
+  .model-chip.chip-err {
+    border-color: var(--rose-bright);
+    background: var(--rose-soft);
+    color: var(--rose);
+    box-shadow: 0 0 0 2px rgba(225, 29, 72, .14);
+  }
+  .model-chip.chip-override {
+    border-color: var(--primary-line);
+    background: var(--primary-soft);
+    color: var(--primary-dark);
+  }
+
+  /* 模型切换弹出菜单 */
+  .model-popover {
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 8px);
+    width: 310px;
+    z-index: 60;
+    background: #fff;
+    border: 1px solid #cbd5e1;
+    border-radius: 12px;
+    box-shadow: var(--shadow-pop);
+    padding: 6px;
+  }
+  .model-popover-head {
+    padding: 5px 8px 6px;
+    font-size: 11px;
+    font-weight: 700;
+    color: var(--ink-3);
+    display: flex;
+    justify-content: space-between;
+  }
+  .model-opt {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    text-align: left;
+    padding: 7px 9px;
+    border-radius: 8px;
+    transition: background .1s;
+  }
+  .model-opt:hover { background: #f1f5f9; }
+  .model-opt.active { background: var(--primary-soft); }
+  .model-opt.disabled-opt {
+    opacity: .6;
+    cursor: not-allowed;
+    background: #fafafa;
+  }
+  .model-opt-name {
+    font-size: 12px;
+    font-weight: 660;
+    color: var(--ink);
+  }
+  .model-opt-id {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    color: var(--ink-4);
+  }
+
+  .send-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 9px;
+    background: var(--primary);
+    color: #fff;
+    font-size: 12px;
+    font-weight: 700;
+    transition: all .12s;
+  }
+  .send-btn:hover { background: var(--primary-hover); }
+  .send-btn.is-fallback-send {
+    background: #d97706;
+  }
+  .send-btn.is-fallback-send:hover { background: #b45309; }
+  .send-btn:disabled {
+    background: #cbd5e1;
+    color: #64748b;
+    cursor: not-allowed;
+  }
+
+  /* ================= 方案 D：六大提示触点图鉴 ================= */
+  .gallery-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+  }
+  @media (max-width: 960px) { .gallery-grid { grid-template-columns: 1fr; } }
+  .gallery-card {
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 16px 18px;
+    box-shadow: var(--shadow-sm);
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .gallery-card-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 10px;
+  }
+  .gallery-num {
+    font-size: 10.5px;
+    font-weight: 800;
+    color: var(--primary-dark);
+    background: var(--primary-soft);
+    border: 1px solid var(--primary-line);
+    border-radius: 999px;
+    padding: 1px 8px;
+    white-space: nowrap;
+  }
+  .gallery-card h3 {
+    margin: 0 0 3px;
+    font-size: 14.5px;
+    font-weight: 740;
+  }
+  .gallery-card .g-desc {
+    margin: 0;
+    font-size: 12px;
+    color: var(--ink-3);
+    line-height: 1.6;
+  }
+  .preview-stage {
+    padding: 12px;
+    border-radius: 11px;
+    background: #f8fafc;
+    border: 1px dashed #cbd5e1;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .g-meta {
+    margin-top: auto;
+    padding-top: 8px;
+    border-top: 1px solid var(--line-soft);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 14px;
+    font-size: 11.5px;
+    color: var(--ink-2);
+  }
+  .g-meta span b { color: var(--ink); }
+
+  /* 对比决策表 */
+  .compare-table-wrap {
+    margin-top: 22px;
+    background: #fff;
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+  }
+  .compare-table-head {
+    padding: 12px 16px;
+    border-bottom: 1px solid var(--line-soft);
+    font-size: 13.5px;
+    font-weight: 740;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+  }
+  table.cmp {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 12px;
+  }
+  table.cmp th, table.cmp td {
+    padding: 10px 14px;
+    text-align: left;
+    border-bottom: 1px solid var(--line-soft);
+    vertical-align: top;
+  }
+  table.cmp th {
+    background: #f8fafc;
+    color: var(--ink-3);
+    font-weight: 700;
+    font-size: 11.5px;
+  }
+  table.cmp tr:last-child td { border-bottom: 0; }
+  table.cmp td:first-child { font-weight: 700; color: var(--ink); white-space: nowrap; }
+
+  /* 轻量 Toast */
+  .toast {
+    position: fixed;
+    right: 22px;
+    bottom: 22px;
+    z-index: 120;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: #0f172a;
+    color: #fff;
+    font-size: 12px;
+    box-shadow: var(--shadow-pop);
+    opacity: 0;
+    transform: translateY(10px);
+    pointer-events: none;
+    transition: all .18s;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+</style>
+</head>
+<body>
+
+<!-- ==================== 顶部控制栏 ==================== -->
+<div class="proto-bar">
+  <div class="brand">
+    <span class="brand-mark">N</span>
+    <span>智能体模型不可用提示 · 交互原型</span>
+  </div>
+
+  <div class="bar-group">
+    <span class="bar-label">方案视角</span>
+    <div class="seg" id="schemeSeg">
+      <button data-scheme="A" class="on">方案 A · 轻量无打断 <em>推荐</em></button>
+      <button data-scheme="B">方案 B · 强感知拦截</button>
+      <button data-scheme="C">方案 C · 控件内联+顶栏</button>
+      <button data-scheme="D">全部 6 种提示组件图鉴</button>
+    </div>
+  </div>
+
+  <div class="bar-group bar-spacer">
+    <span class="bar-label">当前视角角色</span>
+    <div class="seg" id="roleSeg">
+      <button data-role="user" class="on">普通用户</button>
+      <button data-role="admin">管理员</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== 页面主体 ==================== -->
+<div class="page">
+  <div class="page-head">
+    <div>
+      <h1>智能体模型不可用：从列表、输入框到运行动态的全链路提示</h1>
+      <p>
+        点击上方切换 <b>3 套完整交互方案</b> 或查看 <b>6 种提示组件图鉴</b>；在下方工作台可直接切换不同智能体、模拟不同故障类型、点击「临时切换模型」或「发送消息」体验真实运行动态。
+      </p>
+    </div>
+  </div>
+
+  <!-- 方案说明区 -->
+  <div class="scheme-summary" id="schemeSummary"></div>
+
+  <!-- ================= 方案 A / B / C 交互工作台 ================= -->
+  <div id="interactiveStage">
+    <!-- 故障场景模拟控制 -->
+    <div class="sim-bar">
+      <span class="sim-label">快速模拟故障场景：</span>
+      <div class="pill-row" id="scenarioPills">
+        <button class="sim-pill active" data-agent="weekly-report">
+          <span class="dot dot-amber"></span>模型已禁用（可回退系统默认）
+        </button>
+        <button class="sim-pill" data-agent="overseas-cs">
+          <span class="dot dot-amber"></span>模型未注册（可回退系统默认）
+        </button>
+        <button class="sim-pill" data-agent="legal-review">
+          <span class="dot dot-rose"></span>凭据失效且无默认模型（彻底不可用）
+        </button>
+        <button class="sim-pill" data-agent="finance-bi">
+          <span class="dot dot-blue"></span>配置正常，发消息后上游 503 触发动态回退
+        </button>
+        <button class="sim-pill" data-agent="kb-helper">
+          <span class="dot dot-green"></span>完全正常智能体（对照）
+        </button>
+      </div>
+    </div>
+
+    <!-- 模拟聊天主窗口 -->
+    <div class="chat-shell">
+      <!-- 左侧：智能体列表 -->
+      <aside class="sidebar">
+        <div class="sidebar-head">
+          <div class="sidebar-head-top">
+            <span class="sidebar-title">智能体列表</span>
+            <span class="sidebar-count">共 5 个 · 3 个模型异常</span>
+          </div>
+          <input class="sidebar-search" id="agentSearch" type="text" placeholder="搜索智能体名称..." />
+        </div>
+
+        <div class="agent-list" id="agentList"></div>
+
+        <div class="sidebar-footer">
+          <span>系统默认模型</span>
+          <span class="sys-default-pill" id="sysDefaultIndicator">
+            <span class="dot dot-green"></span>DeepSeek-V3.2
+          </span>
+        </div>
+      </aside>
+
+      <!-- 右侧：聊天主区 -->
+      <section class="chat-main">
+        <header class="chat-topbar">
+          <div class="chat-agent-title">
+            <div class="agent-avatar" id="topAvatar">周</div>
+            <div>
+              <h3 id="topAgentName">研发周报助手</h3>
+              <div class="chat-agent-sub" id="topAgentSub">绑定模型：gpt-4o-mini · 通用对话助手</div>
+            </div>
+          </div>
+
+          <div class="topbar-right" id="topbarRight">
+            <!-- 方案 C 在这里放顶栏胶囊 -->
+          </div>
+        </header>
+
+        <!-- 对话区 -->
+        <div class="chat-messages" id="chatMessages"></div>
+
+        <!-- 输入区 + 贴合横幅 -->
+        <div class="composer-area">
+          <!-- 输入框上方贴合横幅（方案 A / B / 特殊场景） -->
+          <div id="inputBannerHost"></div>
+
+          <div class="composer-box" id="composerBox">
+            <textarea
+              class="composer-textarea"
+              id="composerInput"
+              placeholder="输入问题，按发送体验「主模型不可用 / 动态回退 / 报错恢复」完整效果..."
+            >帮我总结本周核心需求交付进度，按团队列出风险项。</textarea>
+
+            <div class="composer-toolbar">
+              <div class="toolbar-left">
+                <button class="model-chip" id="modelChipBtn" type="button"></button>
+                <div class="model-popover" id="modelPopover" hidden></div>
+                <span id="overrideResetHost"></span>
+              </div>
+
+              <button class="send-btn" id="sendBtn" type="button">发送</button>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+
+  <!-- ================= 方案 D：六大提示触点图鉴 ================= -->
+  <div id="galleryStage" hidden>
+    <div class="gallery-grid">
+
+      <!-- 触点 1：列表标识 -->
+      <div class="gallery-card">
+        <div class="gallery-card-head">
+          <div>
+            <h3>① 智能体列表标识（选之前就知道）</h3>
+            <p class="g-desc">解决当前「聊天页看不出智能体模型坏了，点进去发了才报错」的问题。下面提供 3 种轻重程度：</p>
+          </div>
+          <span class="gallery-num">触点 1</span>
+        </div>
+        <div class="preview-stage">
+          <div style="background:#fff;border:1px solid var(--line);border-radius:9px;padding:8px 10px;display:flex;align-items:center;gap:9px">
+            <div class="agent-avatar av-3" style="width:30px;height:30px;font-size:12px">周</div>
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;align-items:center;gap:6px">
+                <strong style="font-size:12.5px">研发周报助手</strong>
+                <span class="mini-tag warn">模型不可用</span>
+              </div>
+              <div style="font-size:11px;color:var(--ink-3)">样式 1（轻量）：正常可点，右侧柔和琥珀徽章</div>
+            </div>
+          </div>
+
+          <div style="background:#fff;border:1px solid var(--line);border-radius:9px;padding:8px 10px;display:flex;align-items:center;gap:9px">
+            <div class="agent-avatar av-2" style="width:30px;height:30px;font-size:12px">海
+              <span class="avatar-status-dot warn" style="border-color:#fff"></span>
+            </div>
+            <div style="flex:1;min-width:0">
+              <strong style="font-size:12.5px">海外客服专员</strong>
+              <div style="font-size:11px;color:var(--amber)">样式 2（极简）：头像角标圆点 + 副标题说明原因</div>
+            </div>
+          </div>
+
+          <div style="background:#fff5f5;border:1px solid var(--rose-line);border-radius:9px;padding:8px 10px;display:flex;align-items:center;gap:9px;opacity:.82">
+            <div class="agent-avatar av-5" style="width:30px;height:30px;font-size:12px">法
+              <span class="avatar-status-dot err" style="border-color:#fff5f5"></span>
+            </div>
+            <div style="flex:1;min-width:0">
+              <div style="display:flex;align-items:center;gap:6px">
+                <strong style="font-size:12.5px;color:#9f1239">法务合同审查</strong>
+                <span class="mini-tag err">模型已停用</span>
+              </div>
+              <div style="font-size:11px;color:var(--rose)">样式 3（强阻断）：整行降权描红，一眼区分不可用</div>
+            </div>
+          </div>
+        </div>
+        <div class="g-meta">
+          <span><b>数据源：</b>复用后端已有 <code>model_issue</code></span>
+          <span><b>适用：</b>侧栏智能体列表、智能体切换下拉、工作台卡片</span>
+        </div>
+      </div>
+
+      <!-- 触点 2：输入框上方贴合横幅 -->
+      <div class="gallery-card">
+        <div class="gallery-card-head">
+          <div>
+            <h3>② 输入框上方贴合横幅（发之前就给退路）</h3>
+            <p class="g-desc">紧贴输入框顶边融为一体，不占聊天内容区高度，按「能否回退系统模型」自动区分琥珀色 / 红色语义：</p>
+          </div>
+          <span class="gallery-num">触点 2</span>
+        </div>
+        <div class="preview-stage">
+          <div>
+            <div class="input-banner" style="border-radius:10px">
+              <div class="banner-left">
+                <span class="banner-ico">⚠️</span>
+                <div>
+                  <div class="banner-title">绑定的模型 <code>gpt-4o-mini</code> 已禁用</div>
+                  <div class="banner-sub">发送时将自动使用系统默认模型 <b>DeepSeek-V3.2</b>，也可手动临时切换。</div>
+                </div>
+              </div>
+              <div class="banner-actions">
+                <button class="btn btn-amber" onclick="showToast('打开临时模型选择器')">切换模型 ▾</button>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div class="input-banner severity-err" style="border-radius:10px">
+              <div class="banner-left">
+                <span class="banner-ico">⛔</span>
+                <div>
+                  <div class="banner-title">当前模型 <code>claude-3.5</code> 凭据失效，且系统未配置可用默认模型</div>
+                  <div class="banner-sub">请先临时选择一个可用模型后再发送，或联系管理员修复模型凭据。</div>
+                </div>
+              </div>
+              <div class="banner-actions">
+                <button class="btn btn-rose" onclick="showToast('弹出可用模型列表')">选择可用模型</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="g-meta">
+          <span><b>亮点：</b>用户视线天然聚焦在输入框，转化率最高</span>
+          <span><b>消失时机：</b>临时切到可用模型后立刻变为绿色「已临时切换」或收起</span>
+        </div>
+      </div>
+
+      <!-- 触点 3：输入框内模型芯片原地告警 -->
+      <div class="gallery-card">
+        <div class="gallery-card-head">
+          <div>
+            <h3>③ 模型选择芯片原地警示（零额外高度）</h3>
+            <p class="g-desc">把告警直接做在输入框底栏的模型选择器本身，点击原地切换，适合极简主义或不希望输入框变高的场景：</p>
+          </div>
+          <span class="gallery-num">触点 3</span>
+        </div>
+        <div class="preview-stage">
+          <div style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px">
+            <div style="color:var(--ink-4);font-size:12px;margin-bottom:10px">输入问题...</div>
+            <div style="display:flex;align-items:center;justify-content:space-between;border-top:1px solid var(--line-soft);padding-top:8px">
+              <div style="display:flex;gap:6px;align-items:center">
+                <button class="model-chip chip-warn" onclick="showToast('直接原地展开可用模型列表')">⚠️ gpt-4o-mini · 已禁用 ▾</button>
+                <span style="font-size:11px;color:var(--ink-3)">发送将回退 DeepSeek-V3.2</span>
+              </div>
+              <button class="send-btn is-fallback-send" style="height:28px;font-size:11.5px">用默认模型发送</button>
+            </div>
+          </div>
+          <div style="background:#fff;border:1px solid var(--rose-line);border-radius:10px;padding:10px 12px">
+            <div style="display:flex;align-items:center;justify-content:space-between">
+              <button class="model-chip chip-err" onclick="showToast('请先选择可用模型')">⛔ claude-3.5 · 凭据不可用 ▾</button>
+              <button class="send-btn" disabled style="height:28px;font-size:11.5px">请先切换模型</button>
+            </div>
+          </div>
+        </div>
+        <div class="g-meta">
+          <span><b>优点：</b>所见即所改，零视觉冗余</span>
+          <span><b>注意：</b>对不熟悉底部工具栏的新用户不如横幅醒目</span>
+        </div>
+      </div>
+
+      <!-- 触点 4：对话顶栏状态胶囊 / 全局通知条 -->
+      <div class="gallery-card">
+        <div class="gallery-card-head">
+          <div>
+            <h3>④ 对话顶栏异常胶囊（低侵入持续可见）</h3>
+            <p class="g-desc">挂在智能体名称右侧，适合历史会话回看或中途模型被管理员停用时提醒，点击展开详情与排查入口：</p>
+          </div>
+          <span class="gallery-num">触点 4</span>
+        </div>
+        <div class="preview-stage">
+          <div style="background:#fff;border:1px solid var(--line);border-radius:10px;padding:10px 12px;display:flex;align-items:center;justify-content:space-between">
+            <div style="display:flex;align-items:center;gap:8px">
+              <div class="agent-avatar av-3" style="width:28px;height:28px;font-size:12px">周</div>
+              <div>
+                <div style="font-size:12.5px;font-weight:700">研发周报助手</div>
+                <div style="font-size:10.5px;color:var(--ink-3)">已发布版本 v3 · 绑定 gpt-4o-mini</div>
+              </div>
+            </div>
+            <button class="topbar-status-capsule" onclick="showToast('展开详情：模型已禁用，可临时切换或前往模型管理')">⚠️ 模型异常 · 点击处理 ▾</button>
+          </div>
+        </div>
+        <div class="g-meta">
+          <span><b>优点：</b>不挤压输入框与消息流，老会话打开也能看到</span>
+          <span><b>组合建议：</b>常与「触点 3 芯片警示」配对（即方案 C）</span>
+        </div>
+      </div>
+
+      <!-- 触点 5：运行动态时间线 + 回复顶部标注 -->
+      <div class="gallery-card">
+        <div class="gallery-card-head">
+          <div>
+            <h3>⑤ 动态执行流实时切换条 + 正文标注</h3>
+            <p class="g-desc">针对「发前正常，但实际调用上游 API 超时 / 503 / 限流」：执行过程中实时亮黄提示已自动切换，回答顶部持久化留痕：</p>
+          </div>
+          <span class="gallery-num">触点 5</span>
+        </div>
+        <div class="preview-stage">
+          <div class="timeline-box" style="margin:0">
+            <div class="timeline-head">
+              <span>执行过程 · 已自动切换备用模型</span>
+              <span style="color:var(--amber);font-weight:700">Fallback 已触发</span>
+            </div>
+            <div class="timeline-steps">
+              <div class="t-step">
+                <span class="t-icon err">✕</span>
+                <span>调用主模型 <code>gpt-4o</code> 失败（上游服务 503 超时）</span>
+              </div>
+              <div class="t-step">
+                <span class="t-icon warn">⇄</span>
+                <span><strong>已自动回退</strong>至系统默认模型 <code>DeepSeek-V3.2</code> 继续生成</span>
+              </div>
+              <div class="t-step">
+                <span class="t-icon ok">✓</span>
+                <span>回答生成完成（耗时 1.8s）</span>
+              </div>
+            </div>
+          </div>
+          <div class="answer-fallback-quote" style="margin:0">
+            ⚠️ 主模型 <code>gpt-4o</code> 暂时不可用，本次回答已自动由系统默认模型 <code>DeepSeek-V3.2</code> 生成。
+          </div>
+        </div>
+        <div class="g-meta">
+          <span><b>现状基础：</b>后端已有 <code>model_fallback</code> 事件，只需把样式升级成清晰的状态条</span>
+        </div>
+      </div>
+
+      <!-- 触点 6：彻底失败时的可恢复操作卡 -->
+      <div class="gallery-card">
+        <div class="gallery-card-head">
+          <div>
+            <h3>⑥ 可恢复错误卡（把死胡同变成一键重试）</h3>
+            <p class="g-desc">当主模型与默认模型都不可用，或禁止自动回退时，不再只显示一段报错文字，而是直接给用户「换模型重发本条消息」：</p>
+          </div>
+          <span class="gallery-num">触点 6</span>
+        </div>
+        <div class="preview-stage">
+          <div class="recovery-card">
+            <div class="recovery-card-head">⛔ 模型调用失败：绑定模型「claude-3.5-sonnet」凭据已失效</div>
+            <p>该智能体绑定的模型凭据校验未通过，且当前未开启自动回退。你可以临时更换为其他可用模型立即重试上一条提问。</p>
+            <div class="recovery-actions">
+              <button class="btn btn-primary" onclick="showToast('已用系统默认模型 DeepSeek-V3.2 重试上一条问题')">用 DeepSeek-V3.2 重试</button>
+              <button class="btn btn-ghost" onclick="showToast('选择其他可用模型并重试')">换其他模型重试 ▾</button>
+              <button class="btn btn-link" onclick="showToast('跳转至模型管理页面')">去模型管理修复 →</button>
+            </div>
+          </div>
+        </div>
+        <div class="g-meta">
+          <span><b>价值：</b>用户不用复制重写提示词，点一下即可无缝恢复</span>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- ================= 方案对比汇总表 ================= -->
+  <div class="compare-table-wrap">
+    <div class="compare-table-head">
+      <span>方案横向对比与推荐决策</span>
+      <span style="font-size:11.5px;color:var(--ink-3);font-weight:500">可整套采用，也可从「6 种组件图鉴」自由混搭</span>
+    </div>
+    <table class="cmp">
+      <thead>
+        <tr>
+          <th>维度</th>
+          <th>方案 A · 轻量无打断（推荐）</th>
+          <th>方案 B · 强感知拦截</th>
+          <th>方案 C · 控件内联+顶栏</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>智能体列表</td>
+          <td>正常保留 + 柔和「模型不可用」小徽章，可自由切换</td>
+          <td>异常项降权置灰/描红 + 状态点 + 原因副标题</td>
+          <td>头像右下角极简状态圆点 + 悬停原因（列表最干净）</td>
+        </tr>
+        <tr>
+          <td>发消息前提示</td>
+          <td><b>输入框上方贴合横幅</b>：可回退显示琥珀色，无退路显示红色</td>
+          <td><b>双行警示横幅 + 锁定发送按钮</b>，必须先切换/确认模型</td>
+          <td>顶栏状态胶囊 + <b>输入框内模型芯片红/橙高亮</b>（零额外高度）</td>
+        </tr>
+        <tr>
+          <td>直接点击发送</td>
+          <td>若有默认模型可退：直接以默认模型执行（并动态提示）；无退路才拦截</td>
+          <td>无论是否有默认模型，均需先点「用默认模型」或「切换模型」解锁</td>
+          <td>可发送（按钮文案明确写「用默认模型发送」），无退路则禁用</td>
+        </tr>
+        <tr>
+          <td>运行中动态 &amp; 失败恢复</td>
+          <td colspan="3">三套方案均建议统一搭配：<b>运行时间线实时回退条</b> + <b>正文顶部引用留痕</b> + <b>失败时可一键「换模型重试」错误卡</b></td>
+        </tr>
+        <tr>
+          <td>适用团队风格</td>
+          <td>追求「不打断工作流 + 透明告知」，大多数企业团队首选</td>
+          <td>严格管控成本/合规（绝不允许用户没确认就悄悄换模型）</td>
+          <td>追求界面极简、输入框空间紧凑，用户已熟悉模型选择器</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const AVAILABLE_MODELS = [
+  { id: 'deepseek-v3.2', name: 'DeepSeek-V3.2', badge: '系统默认', active: true },
+  { id: 'qwen-max-2026', name: 'Qwen-Max', badge: '可用', active: true },
+  { id: 'glm-4.7-plus', name: 'GLM-4.7 Plus', badge: '可用', active: true },
+  { id: 'gpt-4o-mini', name: 'GPT-4o Mini', badge: '已禁用', active: false },
+];
+
+const AGENTS = [
+  {
+    id: 'weekly-report',
+    name: '研发周报助手',
+    avatar: '周',
+    avClass: 'av-3',
+    model: 'gpt-4o-mini',
+    modelLabel: 'GPT-4o Mini',
+    desc: '汇总 Jira / Git 提交，自动生成部门周报',
+    issue: {
+      code: 'disabled',
+      label: '模型已禁用',
+      message: '绑定的模型 gpt-4o-mini 已在模型管理中禁用',
+      canFallback: true,
+      fallbackModel: 'DeepSeek-V3.2',
+      fallbackId: 'deepseek-v3.2',
+    },
+    runtimeFail: false,
+  },
+  {
+    id: 'overseas-cs',
+    name: '海外客服专员',
+    avatar: '海',
+    avClass: 'av-2',
+    model: 'claude-3.5-haiku',
+    modelLabel: 'claude-3.5-haiku',
+    desc: '多语言工单分类与标准回复起草',
+    issue: {
+      code: 'unregistered',
+      label: '模型未注册',
+      message: '绑定的模型 claude-3.5-haiku 未在当前环境注册',
+      canFallback: true,
+      fallbackModel: 'DeepSeek-V3.2',
+      fallbackId: 'deepseek-v3.2',
+    },
+    runtimeFail: false,
+  },
+  {
+    id: 'legal-review',
+    name: '法务合同审查',
+    avatar: '法',
+    avClass: 'av-5',
+    model: 'claude-3.5-sonnet',
+    modelLabel: 'Claude 3.5 Sonnet',
+    desc: '识别采购与保密协议中的风险条款',
+    issue: {
+      code: 'credential_unavailable',
+      label: '凭据失效',
+      message: '模型引用的 API 凭据已过期，且当前无可用系统默认模型',
+      canFallback: false,
+      fallbackModel: null,
+      fallbackId: null,
+    },
+    runtimeFail: false,
+  },
+  {
+    id: 'finance-bi',
+    name: '财务经营分析助手',
+    avatar: '财',
+    avClass: '',
+    model: 'gpt-4o',
+    modelLabel: 'GPT-4o',
+    desc: 'ChatBI 经营指标查询与异常归因分析',
+    issue: null,
+    runtimeFail: true,
+    fallbackModel: 'DeepSeek-V3.2',
+  },
+  {
+    id: 'kb-helper',
+    name: '企业知识库问答',
+    avatar: '知',
+    avClass: 'av-4',
+    model: 'deepseek-v3.2',
+    modelLabel: 'DeepSeek-V3.2',
+    desc: '检索制度文档、产研规范与入职手册',
+    issue: null,
+    runtimeFail: false,
+  },
+];
+
+const SCHEMES = {
+  A: {
+    title: '方案 A · 轻量无打断（推荐）',
+    badge: '默认平衡',
+    desc: '列表用柔和徽章提前提示但不锁死选择；进入会话后在输入框正上方紧贴一条紧凑横幅：如果系统默认模型可用，说明「发送将自动回退」并给出一键切换按钮；如果彻底没有可用退路，再标红提示先选模型。',
+    pro: '既有明显预期管理，又不打断高频用户的正常提问节奏；复用后端已有的 model_issue，改动克制。',
+    con: '输入框上方会多占约 46px 高度（切换到可用模型后自动收起）。',
+  },
+  B: {
+    title: '方案 B · 强感知拦截',
+    badge: '零静默切换',
+    desc: '列表里直接降权描红；进入会话后输入框上方展示双行警示横幅并锁定发送按钮——即便是可回退场景，也要求用户显式点一次「确认使用默认模型」或「切换可用模型」再发，彻底避免“我以为在用 A 模型实际跑了 B”。',
+    pro: '合规与成本边界最清晰，绝不会在用户没注意时默默切模型，也不会白白发出去再报错。',
+    con: '多一次确认点击；对只想快速提问的普通业务同学略显打扰。',
+  },
+  C: {
+    title: '方案 C · 控件内联 + 顶栏胶囊',
+    badge: '极简零高度',
+    desc: '列表只用极简状态圆点保持清爽；不额外加输入横幅，而是直接把输入框内的「模型选择芯片」高亮为琥珀/红色警示态，同时在聊天顶栏挂一个可展开的状态胶囊，做到「哪里有问题就亮哪里，点它原地修」。',
+    pro: '不挤压任何垂直聊天空间，交互链路最短（点亮着的芯片直接选新模型）。',
+    con: '对不关注输入框底栏小芯片的普通用户，第一眼不如横幅醒目。',
+  },
+  D: {
+    title: '全部 6 种提示组件图鉴',
+    badge: '自由组合',
+    desc: '把整个生命周期里可以落地的 6 个触点全部拆开平铺展示：列表标识、输入横幅、内联芯片、顶栏胶囊、运行动态回退条、可恢复错误卡。你可以直接挑最顺眼的几个组合起来落地。',
+    pro: '一览所有设计武器，方便按角色/页面做精细取舍。',
+    con: '注意克制叠加：同一屏建议最多同时出现 2 处强提示，避免“到处都在报警”。',
+  },
+};
+
+const state = {
+  scheme: 'A',
+  role: 'user',
+  agentId: 'weekly-report',
+  search: '',
+  overrides: {},          // agentId -> { id, name }
+  confirmedFallback: {},  // agentId -> true (方案 B 解锁用)
+  popoverOpen: false,
+  capsuleOpen: false,
+  running: false,
+  messagesByAgent: {},
+};
+
+function currentAgent() {
+  return AGENTS.find(a => a.id === state.agentId) || AGENTS[0];
+}
+
+function effectiveIssue(agent) {
+  if (!agent.issue) return null;
+  if (state.overrides[agent.id]) return null;
+  return agent.issue;
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => el.classList.remove('show'), 2600);
+}
+
+function renderSummary() {
+  const s = SCHEMES[state.scheme];
+  document.getElementById('schemeSummary').innerHTML = `
+    <div>
+      <h2>${s.title} <span class="scheme-badge">${s.badge}</span></h2>
+      <p>${s.desc}</p>
+    </div>
+    <div class="tradeoff-grid">
+      <div class="tradeoff-box pro"><strong>✓ 优势</strong>${s.pro}</div>
+      <div class="tradeoff-box con"><strong>△ 取舍</strong>${s.con}</div>
+    </div>
+  `;
+}
+
+function renderAgentList() {
+  const list = document.getElementById('agentList');
+  const q = state.search.trim().toLowerCase();
+  const filtered = AGENTS.filter(a => !q || a.name.toLowerCase().includes(q) || a.desc.toLowerCase().includes(q));
+
+  list.innerHTML = filtered.map(a => {
+    const issue = effectiveIssue(a);
+    const isSelected = a.id === state.agentId;
+    const isHardErr = issue && !issue.canFallback;
+    const isDimmed = state.scheme === 'B' && Boolean(issue);
+
+    let dotHtml = '';
+    if (issue && (state.scheme === 'B' || state.scheme === 'C')) {
+      dotHtml = `<span class="avatar-status-dot ${isHardErr ? 'err' : 'warn'}" title="${issue.message}"></span>`;
+    } else if (!issue && state.scheme === 'C') {
+      dotHtml = `<span class="avatar-status-dot ok" title="模型就绪"></span>`;
+    }
+
+    let badgeHtml = '';
+    if (issue && state.scheme === 'A') {
+      badgeHtml = `<span class="mini-tag ${isHardErr ? 'err' : 'warn'}" title="${issue.message}">${isHardErr ? '不可用' : '模型异常'}</span>`;
+    } else if (issue && state.scheme === 'B') {
+      badgeHtml = `<span class="mini-tag ${isHardErr ? 'err' : 'warn'}">${issue.label}</span>`;
+    } else if (state.overrides[a.id]) {
+      badgeHtml = `<span class="mini-tag muted">已切临时模型</span>`;
+    }
+
+    let subText = a.desc;
+    let subClass = '';
+    if (issue && state.scheme === 'B') {
+      subText = `${issue.label}：${a.model}`;
+      subClass = isHardErr ? 'issue-text-err' : 'issue-text-warn';
+    } else if (a.runtimeFail && isSelected) {
+      subText = '配置正常 · 发送后演示运行时上游 503 回退';
+    }
+
+    return `
+      <button class="agent-item ${isSelected ? 'selected' : ''} ${isDimmed ? 'dimmed' : ''}" data-select-agent="${a.id}" type="button">
+        <div class="agent-avatar ${a.avClass}">
+          ${a.avatar}
+          ${dotHtml}
+        </div>
+        <div class="agent-meta">
+          <div class="agent-name-row">
+            <span class="agent-name">${a.name}</span>
+            ${badgeHtml}
+          </div>
+          <div class="agent-desc ${subClass}">${subText}</div>
+        </div>
+      </button>
+    `;
+  }).join('');
+
+  list.querySelectorAll('[data-select-agent]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.agentId = btn.dataset.selectAgent;
+      state.popoverOpen = false;
+      state.capsuleOpen = false;
+      renderAll();
+    });
+  });
+
+  // 更新底部的系统默认模型指示
+  const agent = currentAgent();
+  const sysEl = document.getElementById('sysDefaultIndicator');
+  if (agent.id === 'legal-review') {
+    sysEl.innerHTML = `<span class="dot dot-rose"></span>未配置 / 不可用`;
+  } else {
+    sysEl.innerHTML = `<span class="dot dot-green"></span>DeepSeek-V3.2`;
+  }
+}
+
+function renderTopbar() {
+  const a = currentAgent();
+  const issue = effectiveIssue(a);
+  const override = state.overrides[a.id];
+
+  const av = document.getElementById('topAvatar');
+  av.className = `agent-avatar ${a.avClass}`;
+  av.textContent = a.avatar;
+  document.getElementById('topAgentName').textContent = a.name;
+
+  const modelDesc = override
+    ? `当前临时模型：${override.name}（原配置 ${a.model}）`
+    : `绑定模型：${a.model} · ${a.desc}`;
+  document.getElementById('topAgentSub').textContent = modelDesc;
+
+  const right = document.getElementById('topbarRight');
+  if (state.scheme === 'C' && issue) {
+    const isHardErr = !issue.canFallback;
+    right.innerHTML = `
+      <button class="topbar-status-capsule ${isHardErr ? 'err' : ''}" id="capsuleBtn" type="button">
+        ${isHardErr ? '⛔' : '⚠️'} ${issue.label} · 详情 ▾
+      </button>
+      <div class="capsule-popover" id="capsulePop" ${state.capsuleOpen ? '' : 'hidden'}>
+        <h4>${isHardErr ? '⛔ 模型不可用（无系统默认模型可回退）' : '⚠️ 智能体绑定模型不可用'}</h4>
+        <p>${issue.message}。${issue.canFallback ? `若直接发送，系统会自动回退至 <b>${issue.fallbackModel}</b>；你也可以在下方模型芯片原地切换。` : '请先在下方模型选择器中临时指定一个可用模型。'}</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-primary" id="capSwitchBtn" type="button">临时切换模型</button>
+          ${state.role === 'admin' ? `<button class="btn btn-ghost" id="capAdminBtn" type="button">去模型管理修复</button>` : ''}
+        </div>
+      </div>
+    `;
+    document.getElementById('capsuleBtn').addEventListener('click', () => {
+      state.capsuleOpen = !state.capsuleOpen;
+      renderTopbar();
+    });
+    const sw = document.getElementById('capSwitchBtn');
+    if (sw) sw.addEventListener('click', () => {
+      state.capsuleOpen = false;
+      state.popoverOpen = true;
+      renderAll();
+    });
+    const adm = document.getElementById('capAdminBtn');
+    if (adm) adm.addEventListener('click', () => showToast('管理员跳转：系统设置 → 模型管理 / 智能体版本配置'));
+  } else if (override) {
+    right.innerHTML = `<span class="mini-tag" style="background:var(--primary-soft);color:var(--primary-dark);border:1px solid var(--primary-line)">会话临时模型已生效</span>`;
+  } else {
+    right.innerHTML = '';
+  }
+}
+
+function renderBannerAndComposer() {
+  const a = currentAgent();
+  const issue = effectiveIssue(a);
+  const override = state.overrides[a.id];
+  const confirmed = Boolean(state.confirmedFallback[a.id]);
+  const bannerHost = document.getElementById('inputBannerHost');
+  const composerBox = document.getElementById('composerBox');
+  const textarea = document.getElementById('composerInput');
+  const sendBtn = document.getElementById('sendBtn');
+
+  let bannerHtml = '';
+  let lockSend = false;
+  let sendLabel = '发送';
+  let sendClass = 'send-btn';
+
+  if (issue) {
+    const isHardErr = !issue.canFallback;
+
+    if (state.scheme === 'A') {
+      bannerHtml = `
+        <div class="input-banner ${isHardErr ? 'severity-err' : ''}">
+          <div class="banner-left">
+            <span class="banner-ico">${isHardErr ? '⛔' : '⚠️'}</span>
+            <div>
+              <div class="banner-title">${issue.message}</div>
+              <div class="banner-sub">
+                ${isHardErr
+                  ? '系统默认模型同样不可用，请先临时选择一个可用模型后再发送。'
+                  : `发送时将自动回退至系统默认模型 <b>${issue.fallbackModel}</b>；你也可以先手动临时切换模型。`}
+              </div>
+            </div>
+          </div>
+          <div class="banner-actions">
+            <button class="btn ${isHardErr ? 'btn-rose' : 'btn-amber'}" id="bannerSwitchBtn" type="button">
+              ${isHardErr ? '选择可用模型' : '临时切换模型 ▾'}
+            </button>
+            ${state.role === 'admin' ? `<button class="btn btn-ghost" id="bannerAdminBtn" type="button">去修复配置</button>` : ''}
+          </div>
+        </div>
+      `;
+      if (isHardErr) {
+        lockSend = true;
+        sendLabel = '请先选模型';
+      } else {
+        sendLabel = `用 ${issue.fallbackModel} 发送`;
+        sendClass = 'send-btn is-fallback-send';
+      }
+    } else if (state.scheme === 'B') {
+      if (confirmed && !isHardErr) {
+        bannerHtml = `
+          <div class="input-banner severity-ok">
+            <div class="banner-left">
+              <span class="banner-ico">✓</span>
+              <div>
+                <div class="banner-title">已确认本会话使用系统默认模型 <b>${issue.fallbackModel}</b> 替代 <code>${a.model}</code></div>
+              </div>
+            </div>
+            <div class="banner-actions">
+              <button class="btn btn-ghost" id="bannerSwitchBtn" type="button">换其他模型</button>
+            </div>
+          </div>
+        `;
+        sendLabel = '发送';
+      } else {
+        bannerHtml = `
+          <div class="input-banner severity-err">
+            <div class="banner-left">
+              <span class="banner-ico">⛔</span>
+              <div>
+                <div class="banner-title">发送已暂停：${issue.message}</div>
+                <div class="banner-sub">
+                  ${isHardErr
+                    ? '当前无可用系统默认模型，请选择其他可用模型以解锁对话。'
+                    : `为避免未确认即切换模型，请先选择「临时切换模型」或确认改用系统默认模型 <b>${issue.fallbackModel}</b>。`}
+                </div>
+              </div>
+            </div>
+            <div class="banner-actions">
+              ${!isHardErr ? `<button class="btn btn-primary" id="bannerConfirmFallbackBtn" type="button">改用 ${issue.fallbackModel}</button>` : ''}
+              <button class="btn ${isHardErr ? 'btn-rose' : 'btn-ghost'}" id="bannerSwitchBtn" type="button">选择其他模型 ▾</button>
+              ${state.role === 'admin' ? `<button class="btn btn-link" id="bannerAdminBtn" type="button">去模型管理 →</button>` : ''}
+            </div>
+          </div>
+        `;
+        lockSend = true;
+        sendLabel = '请先处理模型';
+      }
+    } else if (state.scheme === 'C') {
+      // 方案 C：不放额外输入横幅（除非彻底不可用时只靠芯片和发送按钮反馈）
+      if (isHardErr) {
+        lockSend = true;
+        sendLabel = '请先切换模型';
+      } else {
+        sendLabel = `用 ${issue.fallbackModel} 发送`;
+        sendClass = 'send-btn is-fallback-send';
+      }
+    }
+  } else if (override) {
+    if (state.scheme === 'A' || state.scheme === 'B') {
+      bannerHtml = `
+        <div class="input-banner severity-ok">
+          <div class="banner-left">
+            <span class="banner-ico">✓</span>
+            <div>
+              <div class="banner-title">已临时切换为可用模型 <b>${override.name}</b>，当前可正常对话</div>
+              <div class="banner-sub">仅对本会话生效，不影响该智能体原有版本配置（<code>${a.model}</code>）。</div>
+            </div>
+          </div>
+          <div class="banner-actions">
+            <button class="btn btn-ghost" id="bannerResetOverrideBtn" type="button">恢复原绑定</button>
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  bannerHost.innerHTML = bannerHtml;
+  composerBox.classList.toggle('has-top-banner', Boolean(bannerHtml));
+  composerBox.classList.toggle('locked', lockSend && state.scheme === 'B');
+  textarea.disabled = lockSend && state.scheme === 'B';
+  sendBtn.disabled = lockSend || state.running;
+  sendBtn.className = sendClass;
+  sendBtn.textContent = state.running ? '生成中...' : sendLabel;
+
+  // 绑定横幅按钮
+  const swBtn = document.getElementById('bannerSwitchBtn');
+  if (swBtn) swBtn.addEventListener('click', () => {
+    state.popoverOpen = !state.popoverOpen;
+    renderModelChipAndPopover();
+  });
+  const cfBtn = document.getElementById('bannerConfirmFallbackBtn');
+  if (cfBtn) cfBtn.addEventListener('click', () => {
+    state.confirmedFallback[a.id] = true;
+    showToast(`已解锁：本会话将使用系统默认模型 ${issue.fallbackModel}`);
+    renderAll();
+  });
+  const rstBtn = document.getElementById('bannerResetOverrideBtn');
+  if (rstBtn) rstBtn.addEventListener('click', () => {
+    delete state.overrides[a.id];
+    delete state.confirmedFallback[a.id];
+    renderAll();
+  });
+  const admBtn = document.getElementById('bannerAdminBtn');
+  if (admBtn) admBtn.addEventListener('click', () => {
+    showToast('管理员跳转：打开「模型管理」启用或修复模型凭据');
+  });
+
+  renderModelChipAndPopover();
+}
+
+function renderModelChipAndPopover() {
+  const a = currentAgent();
+  const issue = effectiveIssue(a);
+  const override = state.overrides[a.id];
+  const chip = document.getElementById('modelChipBtn');
+  const pop = document.getElementById('modelPopover');
+  const resetHost = document.getElementById('overrideResetHost');
+
+  chip.className = 'model-chip';
+  if (override) {
+    chip.classList.add('chip-override');
+    chip.innerHTML = `✨ ${override.name}（临时）▾`;
+    resetHost.innerHTML = state.scheme === 'C'
+      ? `<button class="btn-link" style="font-size:11px" id="chipResetBtn" type="button">恢复原配置</button>`
+      : '';
+    const r = document.getElementById('chipResetBtn');
+    if (r) r.addEventListener('click', () => {
+      delete state.overrides[a.id];
+      renderAll();
+    });
+  } else if (issue) {
+    const isHardErr = !issue.canFallback;
+    chip.classList.add(isHardErr ? 'chip-err' : 'chip-warn');
+    chip.innerHTML = `${isHardErr ? '⛔' : '⚠️'} ${a.model} · ${issue.label} ▾`;
+    resetHost.innerHTML = state.scheme === 'C' && issue.canFallback
+      ? `<span style="font-size:11px;color:var(--amber)">直接发送将自动回退 ${issue.fallbackModel}</span>`
+      : '';
+  } else {
+    chip.innerHTML = `🤖 ${a.modelLabel} ▾`;
+    resetHost.innerHTML = '';
+  }
+
+  pop.hidden = !state.popoverOpen;
+  if (state.popoverOpen) {
+    pop.innerHTML = `
+      <div class="model-popover-head">
+        <span>选择本会话临时模型</span>
+        <span style="font-weight:500">仅当前会话生效</span>
+      </div>
+      ${AVAILABLE_MODELS.map(m => {
+        const isCurrent = override ? override.id === m.id : a.model === m.id;
+        return `
+          <button class="model-opt ${isCurrent ? 'active' : ''} ${!m.active ? 'disabled-opt' : ''}" data-pick-model="${m.id}" type="button" ${!m.active ? 'disabled' : ''}>
+            <div>
+              <div class="model-opt-name">${m.name}</div>
+              <div class="model-opt-id">${m.id}</div>
+            </div>
+            <span class="mini-tag ${m.active ? (m.badge === '系统默认' ? 'muted' : '') : 'err'}" style="${m.active && m.badge !== '系统默认' ? 'background:var(--emerald-soft);color:var(--emerald);border:1px solid var(--emerald-line)' : ''}">${m.badge}</span>
+          </button>
+        `;
+      }).join('')}
+    `;
+    pop.querySelectorAll('[data-pick-model]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const chosen = AVAILABLE_MODELS.find(m => m.id === btn.dataset.pickModel);
+        if (!chosen || !chosen.active) return;
+        state.overrides[a.id] = chosen;
+        state.popoverOpen = false;
+        showToast(`已为「${a.name}」临时切换模型：${chosen.name}`);
+        renderAll();
+      });
+    });
+  }
+}
+
+function renderMessages() {
+  const a = currentAgent();
+  const host = document.getElementById('chatMessages');
+  const msgs = state.messagesByAgent[a.id] || [];
+
+  if (!msgs.length) {
+    const issue = effectiveIssue(a);
+    let hint = `你可以直接点击下方「发送」按钮，体验 <b>${a.name}</b> 在当前方案下的真实交互与动态提示效果。`;
+    if (a.runtimeFail) {
+      hint = `该智能体<b>发前配置完全正常</b>，点击「发送」可模拟主模型 <code>gpt-4o</code> 上游 503 超时后，实时触发系统默认模型回退的动态效果。`;
+    } else if (issue && !issue.canFallback) {
+      hint = `该智能体处于<b>「绑定凭据失效 + 无系统默认模型」</b>的极端场景，可体验强提示与选模型后恢复发送，或切换方案 A/B/C 对比拦截力度。`;
+    }
+    host.innerHTML = `
+      <div class="msg-row assistant">
+        <div class="assistant-av">${a.avatar}</div>
+        <div class="msg-bubble">
+          <div style="font-weight:700;margin-bottom:4px">你好，我是 ${a.name}</div>
+          <div style="color:var(--ink-2);font-size:12.5px">${hint}</div>
+        </div>
+      </div>
+    `;
+    return;
+  }
+
+  host.innerHTML = msgs.map((m, idx) => {
+    if (m.role === 'user') {
+      return `<div class="msg-row user"><div class="msg-bubble">${escapeHtml(m.text)}</div></div>`;
+    }
+    return `
+      <div class="msg-row assistant">
+        <div class="assistant-av">${a.avatar}</div>
+        <div class="msg-bubble">${m.html}</div>
+      </div>
+    `;
+  }).join('');
+
+  host.querySelectorAll('[data-retry-default]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.overrides[a.id] = AVAILABLE_MODELS[0];
+      showToast('已切换到 DeepSeek-V3.2 并重新发送');
+      renderAll();
+      simulateSend(true);
+    });
+  });
+  host.querySelectorAll('[data-retry-pick]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.popoverOpen = true;
+      renderModelChipAndPopover();
+    });
+  });
+  host.scrollTop = host.scrollHeight;
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function simulateSend(fromRetry = false) {
+  if (state.running) return;
+  const a = currentAgent();
+  const input = document.getElementById('composerInput');
+  const text = input.value.trim() || '帮我总结本周核心需求交付进度，按团队列出风险项。';
+  const issue = effectiveIssue(a);
+  const override = state.overrides[a.id];
+
+  if (!state.messagesByAgent[a.id]) state.messagesByAgent[a.id] = [];
+  if (!fromRetry) {
+    state.messagesByAgent[a.id].push({ role: 'user', text });
+  }
+
+  state.running = true;
+  const msgEntry = { role: 'assistant', html: '' };
+  state.messagesByAgent[a.id].push(msgEntry);
+
+  // 情况 1：用户已临时切换可用模型，或完全正常且不模拟运行时故障
+  if (override || (!issue && !a.runtimeFail)) {
+    const usedModel = override ? override.name : a.modelLabel;
+    msgEntry.html = `
+      <div class="timeline-box">
+        <div class="timeline-head"><span>执行过程 · ${usedModel}</span><span style="color:var(--primary)">生成中…</span></div>
+        <div class="timeline-steps">
+          <div class="t-step"><span class="t-icon spin"></span><span>正在调用模型 <code>${usedModel}</code> 生成回复…</span></div>
+        </div>
+      </div>
+    `;
+    renderAll();
+    setTimeout(() => {
+      msgEntry.html = `
+        <div class="timeline-box">
+          <div class="timeline-head"><span>执行过程 · ${usedModel}</span><span style="color:var(--emerald)">已完成 · 1.2s</span></div>
+          <div class="timeline-steps">
+            <div class="t-step"><span class="t-icon ok">✓</span><span>模型 <code>${usedModel}</code> 正常响应，无回退</span></div>
+          </div>
+        </div>
+        <div>本周核心需求交付整体平稳：<b>平台研发组</b>完成模型健康检测上线（进度 100%）；<b>数据中台组</b>完成报表订阅重构（进度 90%，待压测验收）。</div>
+      `;
+      state.running = false;
+      renderAll();
+    }, 650);
+    return;
+  }
+
+  // 情况 2：配置有 issue 且可回退，或者配置正常但运行时上游 503 触发动态回退
+  if ((issue && issue.canFallback) || a.runtimeFail) {
+    const primary = a.model;
+    const fallback = (issue && issue.fallbackModel) || a.fallbackModel || 'DeepSeek-V3.2';
+    const failReason = a.runtimeFail
+      ? `上游服务返回 503 Service Unavailable（响应超时）`
+      : issue.message;
+
+    // 阶段 1：尝试主模型
+    msgEntry.html = `
+      <div class="timeline-box">
+        <div class="timeline-head"><span>执行过程</span><span style="color:var(--primary)">调用主模型中…</span></div>
+        <div class="timeline-steps">
+          <div class="t-step"><span class="t-icon spin"></span><span>正在请求主模型 <code>${primary}</code>…</span></div>
+        </div>
+      </div>
+    `;
+    renderAll();
+
+    // 阶段 2：主模型失败 -> 动态亮黄切换提示
+    setTimeout(() => {
+      msgEntry.html = `
+        <div class="timeline-box">
+          <div class="timeline-head"><span>执行过程</span><span style="color:var(--amber)">已切换备用模型</span></div>
+          <div class="timeline-steps">
+            <div class="t-step"><span class="t-icon err">✕</span><span>主模型 <code>${primary}</code> 不可用（${failReason}）</span></div>
+            <div class="t-step"><span class="t-icon warn">⇄</span><span><b>已自动回退</b>至系统默认模型 <code>${fallback}</code>，正在继续生成…</span></div>
+          </div>
+        </div>
+        <div class="live-fallback-pill">
+          <span>⚠️</span>
+          <span>主模型 <code>${primary}</code> 暂不可用，正在由系统默认模型 <strong>${fallback}</strong> 为你继续回答…</span>
+        </div>
+      `;
+      renderMessages();
+    }, 650);
+
+    // 阶段 3：回退模型完成生成 + 持久化顶部引用块
+    setTimeout(() => {
+      msgEntry.html = `
+        <div class="timeline-box">
+          <div class="timeline-head"><span>执行过程 · 已自动回退</span><span style="color:var(--amber)">由 ${fallback} 完成 · 1.9s</span></div>
+          <div class="timeline-steps">
+            <div class="t-step"><span class="t-icon err">✕</span><span>主模型 <code>${primary}</code> 不可用（${failReason}）</span></div>
+            <div class="t-step"><span class="t-icon warn">⇄</span><span>已自动回退至系统默认模型 <code>${fallback}</code></span></div>
+            <div class="t-step"><span class="t-icon ok">✓</span><span>备用模型回复生成完成</span></div>
+          </div>
+        </div>
+        <div class="answer-fallback-quote">
+          ⚠️ 主模型 <code>${primary}</code> 不可用，本次回答已自动由系统默认模型 <code>${fallback}</code> 生成。
+        </div>
+        <div>
+          本周重点交付与风险摘要如下：<br/>
+          1. <b>平台研发组</b>：已完成智能体模型可用性检测与异常透出，进入联调阶段。<br/>
+          2. <b>风险提示</b>：海外网关偶发 503 抖动，建议在「模型管理」检查备用通道配置。
+        </div>
+      `;
+      state.running = false;
+      renderAll();
+    }, 1500);
+    return;
+  }
+
+  // 情况 3：彻底不可用（演示可恢复错误卡）
+  msgEntry.html = `
+    <div class="recovery-card">
+      <div class="recovery-card-head">⛔ 模型不可用：${issue.message}</div>
+      <p>当前未配置可用的系统默认模型，本次请求未能发送。你可以直接切换为其他可用模型并重试刚才的问题。</p>
+      <div class="recovery-actions">
+        <button class="btn btn-primary" data-retry-default type="button">切换为 DeepSeek-V3.2 并重试</button>
+        <button class="btn btn-ghost" data-retry-pick type="button">选择其他模型 ▾</button>
+        ${state.role === 'admin' ? `<button class="btn btn-link" onclick="showToast('跳转模型管理修复凭据')" type="button">去模型管理修复 →</button>` : ''}
+      </div>
+    </div>
+  `;
+  state.running = false;
+  renderAll();
+}
+
+function renderAll() {
+  renderSummary();
+  const isGallery = state.scheme === 'D';
+  document.getElementById('interactiveStage').hidden = isGallery;
+  document.getElementById('galleryStage').hidden = !isGallery;
+  if (!isGallery) {
+    document.querySelectorAll('#scenarioPills .sim-pill').forEach(b => {
+      b.classList.toggle('active', b.dataset.agent === state.agentId);
+    });
+    renderAgentList();
+    renderTopbar();
+    renderBannerAndComposer();
+    renderMessages();
+  }
+}
+
+// 绑定顶部控制栏
+document.getElementById('schemeSeg').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-scheme]');
+  if (!btn) return;
+  state.scheme = btn.dataset.scheme;
+  state.popoverOpen = false;
+  state.capsuleOpen = false;
+  document.querySelectorAll('#schemeSeg button').forEach(b => b.classList.toggle('on', b === btn));
+  renderAll();
+});
+
+document.getElementById('roleSeg').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-role]');
+  if (!btn) return;
+  state.role = btn.dataset.role;
+  document.querySelectorAll('#roleSeg button').forEach(b => b.classList.toggle('on', b === btn));
+  renderAll();
+});
+
+document.getElementById('scenarioPills').addEventListener('click', e => {
+  const btn = e.target.closest('button[data-agent]');
+  if (!btn) return;
+  state.agentId = btn.dataset.agent;
+  state.popoverOpen = false;
+  state.capsuleOpen = false;
+  document.querySelectorAll('#scenarioPills .sim-pill').forEach(b => b.classList.toggle('active', b === btn));
+  renderAll();
+});
+
+document.getElementById('agentSearch').addEventListener('input', e => {
+  state.search = e.target.value;
+  renderAgentList();
+});
+
+document.getElementById('modelChipBtn').addEventListener('click', () => {
+  state.popoverOpen = !state.popoverOpen;
+  renderModelChipAndPopover();
+});
+
+document.getElementById('sendBtn').addEventListener('click', () => simulateSend(false));
+
+// 点击空白处关闭模型弹层
+document.addEventListener('click', e => {
+  if (!state.popoverOpen) return;
+  if (!e.target.closest('#modelChipBtn') && !e.target.closest('#modelPopover') && !e.target.closest('#bannerSwitchBtn') && !e.target.closest('#capSwitchBtn')) {
+    state.popoverOpen = false;
+    renderModelChipAndPopover();
+  }
+});
+
+renderAll();
+</script>
+</body>
+</html>

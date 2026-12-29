@@ -40,6 +40,7 @@ class RuntimeModelInfo:
     source: str
     phase: str = "primary_agent"
     is_fallback: bool = False
+    fallback_reason: Optional[str] = None
     resolution_status: str = "direct"
     api_key: Optional[str] = None
     base_url: Optional[str] = None
@@ -59,6 +60,11 @@ class RuntimeModelInfo:
     # 内部字段：注册模型记录本身，供 get_configured_llm 按当前用户解析
     # custom_headers。禁止进入 public_dict / 观测载荷；repr 也不输出。
     registered_model: Any = field(default=None, repr=False, compare=False)
+    # 内部字段：已在解析期校验并解密的自定义请求头（None 表示尚未解析，() 表示无自定义头）。
+    # 禁止进入 public_dict / 观测载荷；repr 也不输出。
+    resolved_custom_headers: Optional[tuple[tuple[str, str], ...]] = field(
+        default=None, repr=False, compare=False
+    )
 
     def public_dict(self) -> Dict[str, object]:
         payload: Dict[str, object] = {
@@ -98,6 +104,8 @@ class RuntimeModelInfo:
             )
         if self.api_protocol != "chat_completions":
             payload["api_protocol"] = self.api_protocol
+        if self.fallback_reason:
+            payload["fallback_reason"] = self.fallback_reason
         return payload
 
 
@@ -112,6 +120,272 @@ async def _lookup_registered_model(model: str):
         raise
 
 
+async def _probe_custom_headers_credential_issue(
+    raw_custom_headers: Any,
+    *,
+    target_url: Optional[str],
+) -> Optional[str]:
+    """无解密、不写审计流水的自定义请求头健康探测（供 RouteStep 预解析使用）。
+
+    与 ``agent_model_health.load_model_registry`` 保持同源口径：
+    校验密文结构与凭据可用性/域名白名单，但不触发凭据明文解密和流水写入。
+    """
+    from app.services.ai.model_custom_headers import (
+        decrypt_model_custom_headers,
+        normalize_model_custom_headers,
+    )
+
+    try:
+        if isinstance(raw_custom_headers, str):
+            entries = decrypt_model_custom_headers(raw_custom_headers)
+        elif isinstance(raw_custom_headers, (list, tuple)):
+            entries = normalize_model_custom_headers(raw_custom_headers)
+        else:
+            entries = []
+    except ValueError as exc:
+        return str(exc)
+
+    header_cids = [
+        (str(entry.get("name") or "").strip(), str(entry.get("credential_id") or "").strip())
+        for entry in entries
+        if isinstance(entry, dict) and str(entry.get("credential_id") or "").strip()
+    ]
+    if not header_cids:
+        return None
+
+    from sqlalchemy import select
+    from app.core.orm import AsyncSessionLocal
+    from app.models.secret import UserSecret
+    from app.services.ai.model_credential_resolver import (
+        _read_allow_external_host,
+        model_credential_issue,
+    )
+
+    allow_external = await _read_allow_external_host()
+    cids = {cid for _, cid in header_cids}
+    async with AsyncSessionLocal() as session:
+        secrets = (
+            await session.execute(select(UserSecret).where(UserSecret.id.in_(cids)))
+        ).scalars().all()
+    by_id = {str(secret.id): secret for secret in secrets}
+    for header_name, header_cid in header_cids:
+        issue = model_credential_issue(
+            by_id.get(header_cid),
+            target_url=target_url,
+            allow_external_host=allow_external,
+            check_host=True,
+        )
+        if issue:
+            label = f"自定义请求头「{header_name}」" if header_name else "自定义请求头"
+            return f"{label}{issue}"
+    return None
+
+
+async def _build_registered_runtime_model_info(
+    *,
+    registered: Any,
+    configured_model: str,
+    source: str,
+    phase: str,
+    is_fallback: bool,
+    fallback_reason: Optional[str],
+    resolution_status: str,
+    execution_options: Optional[Dict[str, object]],
+    get_val: Any,
+    probe_only: bool = False,
+) -> RuntimeModelInfo:
+    reasoning_overrides = {
+        key: (
+            (execution_options or {}).get(key)
+            if key in (execution_options or {})
+            else get_execution_option(key, UNSET)
+        )
+        for key in ("thinking_enable", "reasoning_effort")
+    }
+    credential_error: str | None = None
+    from app.utils.model_providers import resolve_effective_llm_base_url
+
+    system_base_url = str(get_val("llm_base_url", None) or "").strip()
+    if not system_base_url:
+        try:
+            from app.core.config import settings
+
+            system_base_url = str(getattr(settings, "LLM_BASE_URL", None) or "").strip()
+        except Exception:
+            system_base_url = ""
+    effective_base_url = resolve_effective_llm_base_url(
+        getattr(registered, "provider", None),
+        getattr(registered, "api_base_url", None),
+        system_base_url,
+    )
+    try:
+        resolved_api_key = await resolve_model_api_key(
+            registered,
+            target_url=effective_base_url,
+            expose_credential_name=False,
+        )
+    except ModelCredentialError as exc:
+        # 凭据引用失败不能悄悄回退到手填 api_key / 系统默认密钥。把原因挂在
+        # RuntimeModelInfo 上，由真正要创建 LLM 的 get_configured_llm 统一抛出。
+        resolved_api_key = None
+        credential_error = str(exc)
+        logger.warning(
+            "Model credential unavailable model=%s: %s",
+            configured_model,
+            credential_error,
+        )
+    effective_model_id = str(getattr(registered, "model_id", None) or configured_model)
+    resolved_custom_headers: Optional[tuple[tuple[str, str], ...]] = None
+    raw_custom_headers = getattr(registered, "custom_headers", None)
+    if credential_error is None and raw_custom_headers:
+        if probe_only:
+            header_issue = await _probe_custom_headers_credential_issue(
+                raw_custom_headers,
+                target_url=effective_base_url,
+            )
+            if header_issue:
+                credential_error = header_issue
+                logger.warning(
+                    "Model custom headers credential unavailable (probe) model=%s: %s",
+                    configured_model,
+                    credential_error,
+                )
+        else:
+            from app.services.ai.model_custom_headers import resolve_model_custom_headers
+
+            try:
+                header_map = await resolve_model_custom_headers(
+                    raw_custom_headers,
+                    target_url=effective_base_url,
+                    model_ref=effective_model_id,
+                )
+                resolved_custom_headers = tuple(
+                    (str(key), str(value)) for key, value in (header_map or {}).items()
+                )
+            except (ModelCredentialError, ValueError) as exc:
+                credential_error = str(exc)
+                logger.warning(
+                    "Model custom headers credential unavailable model=%s: %s",
+                    configured_model,
+                    credential_error,
+                )
+    elif credential_error is None and not probe_only:
+        resolved_custom_headers = ()
+    thinking_capable = bool(getattr(registered, "thinking_enable", False))
+    reasoning_defaults = resolve_reasoning_settings(
+        thinking_enable=thinking_capable,
+        reasoning_effort=getattr(registered, "reasoning_effort", None),
+        thinking_only=bool(getattr(registered, "thinking_only", False)),
+        allow_disable_thinking=bool(getattr(registered, "allow_disable_thinking", True)),
+        supported_reasoning_efforts=getattr(registered, "supported_reasoning_efforts", None),
+        overrides=reasoning_overrides,
+    )
+    return RuntimeModelInfo(
+        configured_model=configured_model,
+        effective_model_id=effective_model_id,
+        source=source,
+        phase=phase,
+        is_fallback=is_fallback,
+        fallback_reason=fallback_reason,
+        resolution_status=resolution_status,
+        api_key=resolved_api_key,
+        credential_error=credential_error,
+        base_url=effective_base_url,
+        context_size=getattr(registered, "context_size", None),
+        max_output_tokens=getattr(registered, "max_output_tokens", None),
+        provider=getattr(registered, "provider", None),
+        api_protocol=str(
+            getattr(registered, "api_protocol", None) or "chat_completions"
+        ),
+        thinking_enable=reasoning_defaults.thinking_enable,
+        thinking_capable=thinking_capable,
+        reasoning_effort=reasoning_defaults.reasoning_effort,
+        thinking_only=bool(getattr(registered, "thinking_only", False)),
+        allow_disable_thinking=bool(getattr(registered, "allow_disable_thinking", True)),
+        supported_reasoning_efforts=tuple(
+            normalize_legacy_supported_reasoning_efforts(
+                getattr(registered, "supported_reasoning_efforts", None)
+            )
+        ),
+        registered_model=registered,
+        resolved_custom_headers=resolved_custom_headers,
+    )
+
+
+async def _try_fallback_to_system_default_model(
+    *,
+    configured_model: str,
+    fallback_reason: str,
+    phase: str,
+    execution_options: Optional[Dict[str, object]],
+    get_val: Any,
+    probe_only: bool = False,
+) -> Optional[RuntimeModelInfo]:
+    """智能体绑定模型不可用时，尝试解析健康的系统默认 LLM 模型。
+
+    仅在系统默认模型已配置、与失败主模型不同、且本身在注册表中存在、已启用、
+    凭据与 API Key 均可用时返回回退结果；否则返回 None，由调用方按原失败处理。
+    """
+    default_model = str(get_val("llm_model_name", "") or "").strip()
+    if not default_model:
+        try:
+            from app.core.config import settings
+
+            default_model = str(getattr(settings, "LLM_MODEL_NAME", "") or "").strip()
+        except Exception:
+            default_model = ""
+    if not default_model or default_model == configured_model:
+        return None
+
+    try:
+        default_registered = await _lookup_registered_model(default_model)
+    except Exception as exc:
+        logger.warning(
+            "System default model '%s' unavailable while falling back from '%s': %s",
+            default_model,
+            configured_model,
+            exc,
+        )
+        return None
+
+    if default_registered is None:
+        return None
+
+    fallback_info = await _build_registered_runtime_model_info(
+        registered=default_registered,
+        configured_model=configured_model,
+        source="system_default",
+        phase=phase,
+        is_fallback=True,
+        fallback_reason=fallback_reason,
+        resolution_status="fallback_system_default",
+        execution_options=execution_options,
+        get_val=get_val,
+        probe_only=probe_only,
+    )
+    if fallback_info.credential_error:
+        return None
+
+    global_api_key = str(get_val("llm_api_key", "") or "").strip()
+    if not global_api_key:
+        try:
+            from app.core.config import settings
+
+            global_api_key = str(getattr(settings, "LLM_API_KEY", "") or "").strip()
+        except Exception:
+            global_api_key = ""
+    if not fallback_info.api_key and not global_api_key:
+        return None
+
+    logger.warning(
+        "Agent configured model '%s' unavailable (%s); falling back to system default model '%s'",
+        configured_model,
+        fallback_reason,
+        fallback_info.effective_model_id,
+    )
+    return fallback_info
+
+
 async def resolve_runtime_model_info(
     *,
     config: Optional[ChatConfig] = None,
@@ -119,6 +393,7 @@ async def resolve_runtime_model_info(
     execution_options: Optional[Dict[str, object]] = None,
     phase: str = "primary_agent",
     is_fallback: bool = False,
+    probe_only: bool = False,
 ) -> RuntimeModelInfo:
     """Resolve the public, effective model identity using the LLM priority order."""
     llm_config = await ConfigService.get_all_from_db()
@@ -143,7 +418,30 @@ async def resolve_runtime_model_info(
 
     try:
         registered = await _lookup_registered_model(configured_model)
-    except ModelRegistryError:
+    except ModelRegistryError as exc:
+        if source == "agent_config":
+            from app.services.ai.model_registry import (
+                ModelDisabledError,
+                ModelNameAmbiguousError,
+            )
+
+            reason = (
+                "已禁用"
+                if isinstance(exc, ModelDisabledError)
+                else "存在多个同名记录"
+                if isinstance(exc, ModelNameAmbiguousError)
+                else "不可用"
+            )
+            fallback_info = await _try_fallback_to_system_default_model(
+                configured_model=configured_model,
+                fallback_reason=reason,
+                phase=phase,
+                execution_options=execution_options,
+                get_val=get_val,
+                probe_only=probe_only,
+            )
+            if fallback_info is not None:
+                return fallback_info
         raise
     except Exception:
         return RuntimeModelInfo(
@@ -156,83 +454,62 @@ async def resolve_runtime_model_info(
         )
 
     if registered is not None:
-        reasoning_overrides = {
-            key: (
-                (execution_options or {}).get(key)
-                if key in (execution_options or {})
-                else get_execution_option(key, UNSET)
-            )
-            for key in ("thinking_enable", "reasoning_effort")
-        }
-        credential_error: str | None = None
-        from app.utils.model_providers import resolve_effective_llm_base_url
-
-        system_base_url = str(get_val("llm_base_url", None) or "").strip()
-        if not system_base_url:
-            try:
-                from app.core.config import settings
-
-                system_base_url = str(getattr(settings, "LLM_BASE_URL", None) or "").strip()
-            except Exception:
-                system_base_url = ""
-        effective_base_url = resolve_effective_llm_base_url(
-            getattr(registered, "provider", None),
-            getattr(registered, "api_base_url", None),
-            system_base_url,
-        )
-        try:
-            resolved_api_key = await resolve_model_api_key(
-                registered,
-                target_url=effective_base_url,
-                expose_credential_name=False,
-            )
-        except ModelCredentialError as exc:
-            # 凭据引用失败不能悄悄回退到手填 api_key / 系统默认密钥。把原因挂在
-            # RuntimeModelInfo 上，由真正要创建 LLM 的 get_configured_llm 统一抛出。
-            resolved_api_key = None
-            credential_error = str(exc)
-            logger.warning(
-                "Model credential unavailable model=%s: %s",
-                configured_model,
-                credential_error,
-            )
-        thinking_capable = bool(getattr(registered, "thinking_enable", False))
-        reasoning_defaults = resolve_reasoning_settings(
-            thinking_enable=thinking_capable,
-            reasoning_effort=getattr(registered, "reasoning_effort", None),
-            thinking_only=bool(getattr(registered, "thinking_only", False)),
-            allow_disable_thinking=bool(getattr(registered, "allow_disable_thinking", True)),
-            supported_reasoning_efforts=getattr(registered, "supported_reasoning_efforts", None),
-            overrides=reasoning_overrides,
-        )
-        return RuntimeModelInfo(
+        info = await _build_registered_runtime_model_info(
+            registered=registered,
             configured_model=configured_model,
-            effective_model_id=str(getattr(registered, "model_id", None) or configured_model),
             source=source,
             phase=phase,
             is_fallback=is_fallback,
+            fallback_reason=None,
             resolution_status="registry_resolved",
-            api_key=resolved_api_key,
-            credential_error=credential_error,
-            base_url=effective_base_url,
-            context_size=getattr(registered, "context_size", None),
-            max_output_tokens=getattr(registered, "max_output_tokens", None),
-            provider=getattr(registered, "provider", None),
-            api_protocol=str(
-                getattr(registered, "api_protocol", None) or "chat_completions"
-            ),
-            thinking_enable=reasoning_defaults.thinking_enable,
-            thinking_capable=thinking_capable,
-            reasoning_effort=reasoning_defaults.reasoning_effort,
-            thinking_only=bool(getattr(registered, "thinking_only", False)),
-            allow_disable_thinking=bool(getattr(registered, "allow_disable_thinking", True)),
-            supported_reasoning_efforts=tuple(
-                normalize_legacy_supported_reasoning_efforts(
-                    getattr(registered, "supported_reasoning_efforts", None)
-                )
-            ),
-            registered_model=registered,
+            execution_options=execution_options,
+            get_val=get_val,
+            probe_only=probe_only,
         )
+        if info.credential_error and source == "agent_config":
+            fallback_info = await _try_fallback_to_system_default_model(
+                configured_model=configured_model,
+                fallback_reason="引用的凭据不可用",
+                phase=phase,
+                execution_options=execution_options,
+                get_val=get_val,
+                probe_only=probe_only,
+            )
+            if fallback_info is not None:
+                return fallback_info
+        if not info.api_key and not info.credential_error and source == "agent_config":
+            global_api_key = str(get_val("llm_api_key", "") or "").strip()
+            if not global_api_key:
+                try:
+                    from app.core.config import settings
+
+                    global_api_key = str(getattr(settings, "LLM_API_KEY", "") or "").strip()
+                except Exception:
+                    global_api_key = ""
+            if not global_api_key:
+                fallback_info = await _try_fallback_to_system_default_model(
+                    configured_model=configured_model,
+                    fallback_reason="未配置 API Key",
+                    phase=phase,
+                    execution_options=execution_options,
+                    get_val=get_val,
+                    probe_only=probe_only,
+                )
+                if fallback_info is not None:
+                    return fallback_info
+        return info
+
+    if source == "agent_config":
+        fallback_info = await _try_fallback_to_system_default_model(
+            configured_model=configured_model,
+            fallback_reason="未在当前环境注册",
+            phase=phase,
+            execution_options=execution_options,
+            get_val=get_val,
+            probe_only=probe_only,
+        )
+        if fallback_info is not None:
+            return fallback_info
 
     return RuntimeModelInfo(
         configured_model=configured_model,
@@ -332,8 +609,13 @@ class AgentConfigProvider:
         api_protocol = getattr(runtime_model_info, "api_protocol", None) or "chat_completions"
         if api_protocol != "chat_completions":
             llm_kwargs["api_protocol"] = api_protocol
-        # 测试/旧调用方的轻量 runtime info 可能没有该字段；缺省按「非登记模型」处理。
-        if getattr(runtime_model_info, "registered_model", None) is not None:
+        # 优先复用解析期已校验并解密好的 custom_headers，避免重复查库与重复解密；
+        # 测试/旧调用方的轻量 runtime info 若未带该字段则退回现场解析。
+        cached_headers = getattr(runtime_model_info, "resolved_custom_headers", None)
+        if cached_headers is not None:
+            if cached_headers:
+                llm_kwargs["custom_headers"] = dict(cached_headers)
+        elif getattr(runtime_model_info, "registered_model", None) is not None:
             from app.services.ai.model_custom_headers import resolve_model_custom_headers
 
             custom_headers = await resolve_model_custom_headers(
@@ -367,13 +649,20 @@ class AgentConfigProvider:
         3. System Defaults
         """
         if config and config.synthesis_model_name:
-            # Use synthesis-specific overrides
-            return await AgentConfigProvider.get_configured_llm(
-                streaming=streaming,
-                config=config,
-                model_override=config.synthesis_model_name,
-                temp_override=config.synthesis_temperature
-            )
+            # Use synthesis-specific overrides; if synthesis model is unavailable, fall back to primary/default.
+            try:
+                return await AgentConfigProvider.get_configured_llm(
+                    streaming=streaming,
+                    config=config,
+                    model_override=config.synthesis_model_name,
+                    temp_override=config.synthesis_temperature
+                )
+            except (ModelRegistryError, ModelCredentialError, ValueError) as exc:
+                logger.warning(
+                    "Synthesis model '%s' unavailable (%s); falling back to primary/default model",
+                    config.synthesis_model_name,
+                    exc,
+                )
         
         # Default fallback to primary model
         return await AgentConfigProvider.get_configured_llm(

@@ -237,6 +237,10 @@ class AgentModelIssue(BaseModel):
     code: str
     message: str
     model_name: str = ""
+    # 系统默认 LLM 模型是否健康可作为自动回退目标（聊天页横幅与发送按钮据此区分可回退 vs 需先切模型）
+    fallback_available: Optional[bool] = None
+    fallback_model_id: Optional[str] = None
+    fallback_model_name: Optional[str] = None
 
 
 class AgentToolIssue(BaseModel):
