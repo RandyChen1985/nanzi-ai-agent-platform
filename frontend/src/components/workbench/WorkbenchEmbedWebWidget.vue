@@ -430,8 +430,13 @@ const isPlatformShare = computed(() => {
 })
 
 // 禁止弹窗逃逸沙箱，并搭配 referrerpolicy="no-referrer"。
-// 同源 /s/ 分享页需要加载同源 SPA 与鉴权接口（二层文件预览 iframe 已在 SharedFile.vue 独立沙箱化）。
-const iframeSandbox = "allow-scripts allow-same-origin allow-forms allow-popups"
+// 同源 /s/ 分享页需要加载同源 SPA 与鉴权接口（二层文件预览 iframe 已在 SharedFile.vue 独立沙箱化）；
+// 仅对平台分享页开放 allow-downloads（由后端 allow_download 门控兜底），外部网页保持禁止下载。
+const iframeSandbox = computed(() =>
+  isPlatformShare.value
+    ? "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+    : "allow-scripts allow-same-origin allow-forms allow-popups",
+)
 
 const resolvedUrl = computed(() => {
   const base = openExternalUrl.value

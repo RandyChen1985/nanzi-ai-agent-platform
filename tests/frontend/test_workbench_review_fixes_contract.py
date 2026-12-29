@@ -69,6 +69,16 @@ def test_url_guard_blocks_control_chars_and_same_site_downgrade():
     assert "恢复预设高度" in drawer
 
 
+def test_embed_web_allows_downloads_only_for_platform_share():
+    embed = _read("components/workbench/WorkbenchEmbedWebWidget.vue")
+    assert "allow-popups-to-escape-sandbox" not in embed
+    assert "const iframeSandbox = computed(() =>" in embed
+    assert "isPlatformShare.value" in embed
+    assert '"allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"' in embed
+    assert '"allow-scripts allow-same-origin allow-forms allow-popups"' in embed
+    assert ':sandbox="iframeSandbox"' in embed
+
+
 def test_all_workbench_modals_guard_escape_during_ime_composition():
     for rel in (
         "components/workbench/WorkbenchWidgetConfigDrawer.vue",
