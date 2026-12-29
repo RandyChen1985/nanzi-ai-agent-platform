@@ -43,7 +43,7 @@ def test_browser_panel_explains_screenshot_surface_and_hides_internal_targets():
     assert "远程页面截图" in source
     assert "不是网页本体" in source
     assert "点击、滚轮、键盘会转发到远程浏览器" in source
-    assert "每 5 秒自动刷新" in source
+    assert "每 3 秒自动刷新" in source
     # 人工接管 / 验证码 / 手动暂停等"刷新暂停"状态下必须保留手动拉取一次画面的入口
     assert "⟳ 刷新画面" in source
     assert "controlOwner === 'human' || captchaDetected || autoRefreshPaused" in source
@@ -153,7 +153,10 @@ def test_browser_panel_opens_immediately_with_loading_stages_and_reuses_viewer_s
     assert "正在准备服务端浏览器" in panel
     assert "正在连接实时画面" in panel
     assert "snapshotRequestInFlight" in panel
-    assert "if (snapshotRequestInFlight.value) return" in panel
+    # 在途请求仍阻止并发取帧；事件驱动调用（queueIfBusy）只标记一帧待补，不并发发送
+    assert "if (snapshotRequestInFlight.value) {" in panel
+    assert "if (queueIfBusy) {" in panel
+    assert "snapshotRequestPending = true;" in panel
     assert "browserPanelOpening" in embed
     assert "browserPanelVisible.value = true" in embed
     assert "browserSessionId.value && browserViewerToken.value" in embed
@@ -194,10 +197,10 @@ def test_browser_panel_does_not_request_duplicate_initial_snapshot_and_reports_d
 
     assert "client.send(JSON.stringify({ type: 'snapshot' }));" not in on_open
     assert "if (socket.value !== client) return;" in on_open
-    assert "BROWSER_PANEL_REFRESH_INTERVAL_MS = 5000" in source
-    # 轮询间隔改为自适应：空闲 5s，AI 有动作时临时提频。间隔统一由 currentPollIntervalMs() 决定，
+    assert "BROWSER_PANEL_REFRESH_INTERVAL_MS = 3000" in source
+    # 轮询间隔改为自适应：空闲 3s，AI 有动作时临时提频。间隔统一由 currentPollIntervalMs() 决定，
     # 因此不再直接以固定常量建定时器。
-    assert "setInterval(requestSnapshot, currentPollIntervalMs())" in source
+    assert "setInterval(() => requestSnapshot(), currentPollIntervalMs())" in source
     assert "浏览器连接已断开" in source
 
 
@@ -627,7 +630,7 @@ def test_browser_panel_honours_external_refresh_signal_during_human_control():
     assert "controlOwner.value === 'human'" not in block, (
         "外部刷新信号不应因人工接管而被丢弃"
     )
-    assert "requestSnapshot()" in block
+    assert "requestSnapshotThrottled()" in block
 
 
 def test_browser_panel_pauses_polling_while_tab_hidden():
@@ -657,13 +660,13 @@ def test_browser_panel_pauses_polling_while_tab_hidden():
 def test_browser_panel_uses_active_burst_interval_after_ai_actions():
     """AI 一动就把画面节奏提上来，但必须是有界窗口，且不得反复重建定时器。
 
-    固定 5 秒最尴尬的地方是"最该看的那一刻反而最慢"：AI 刚点击/跳转，用户正盯着
+    固定轮询最尴尬的地方是"最该看的那一刻反而最慢"：AI 刚点击/跳转，用户正盯着
     面板，却要等满一整个周期。这里在 ai_action 后开一个 10 秒活跃窗口、间隔降到
-    1.2 秒，窗口结束自动降回 5 秒。
+    0.8 秒，窗口结束自动降回 3 秒。
     """
     source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
 
-    assert "const BROWSER_PANEL_ACTIVE_INTERVAL_MS = 1200;" in source
+    assert "const BROWSER_PANEL_ACTIVE_INTERVAL_MS = 800;" in source
     assert "const BROWSER_PANEL_ACTIVE_BURST_MS = 10000;" in source
     assert "const currentPollIntervalMs = () =>" in source
     assert "const enterActiveBurst = () =>" in source
@@ -684,6 +687,58 @@ def test_browser_panel_uses_active_burst_interval_after_ai_actions():
     assert source.count("clearTimeout(activeBurstTimer);") >= 2, (
         "stopPolling 路径与 closeSocket/卸载路径都应清理活跃窗口定时器"
     )
+
+
+def test_browser_panel_triggers_immediate_throttled_snapshot_on_ai_action():
+    """AI 动作事件应立即触发画面刷新（带最小间隔节流），不必干等下一个轮询周期。"""
+    source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
+
+    # 空闲节奏 3s、活跃节奏 800ms、人工交互补帧 350ms；全部比原来更跟手
+    assert "const BROWSER_PANEL_REFRESH_INTERVAL_MS = 3000;" in source
+    assert "const BROWSER_PANEL_ACTIVE_INTERVAL_MS = 800;" in source
+    assert "const INTERACTION_SNAPSHOT_DELAY_MS = 350;" in source
+    assert "const SNAPSHOT_EVENT_MIN_GAP_MS = 300;" in source
+    assert "const requestSnapshotThrottled = () =>" in source
+    assert "const isAutoSnapshotPaused = () =>" in source
+    assert "let snapshotRequestPending = false;" in source
+    assert "const flushPendingSnapshotRequest = () =>" in source
+
+    # ai_action 到达时立即触发（动作开始与结束都要追帧）
+    ai_action_block = source.split("} else if (payload.type === 'ai_action') {", 1)[1][:1200]
+    assert ai_action_block.count("requestSnapshotThrottled();") >= 2
+    assert "if (!isAutoSnapshotPaused()) {" in ai_action_block
+
+    # 在途请求期间到来的刷新需求不能丢：标记 pending，当前帧回来后立刻补一帧
+    request_block = source.split("const requestSnapshot = (", 1)[1].split("\n};", 1)[0]
+    assert "queueIfBusy = false" in request_block
+    assert "if (queueIfBusy) {" in request_block
+    assert "snapshotRequestPending = true;" in request_block
+    # 真正发起/排队取帧后要清掉挂起的节流定时器，避免同一窗口再发一帧
+    assert "stopSnapshotThrottle();" in request_block
+    assert "lastSnapshotRequestAt = Date.now();" in request_block
+    snapshot_block = source.split("} else if (payload.type === 'snapshot' && payload.snapshot) {", 1)[1]
+    snapshot_block = snapshot_block.split("} else if (payload.type === 'error') {", 1)[0]
+    assert "flushPendingSnapshotRequest();" in snapshot_block
+    flush_block = source.split("const flushPendingSnapshotRequest = () => {", 1)[1].split("\n};", 1)[0]
+    assert "isAutoSnapshotPaused()" in flush_block
+
+    # 手动刷新按钮必须显式排队；轮询与验证码探针走默认不排队
+    assert '@click="requestSnapshot(true)"' in source
+    assert "setInterval(() => requestSnapshot(), currentPollIntervalMs())" in source
+    probe_block = source.split("const startCaptchaResultProbe = () => {", 1)[1].split("\n};", 1)[0]
+    assert "requestSnapshot();" in probe_block
+    assert "requestSnapshot(true)" not in probe_block
+
+    # error / 断连 / 关闭三条路径都要清理待补帧标记与节流定时器
+    error_block = source.split("} else if (payload.type === 'error') {", 1)[1].split("client.onerror", 1)[0]
+    assert "snapshotRequestPending = false;" in error_block
+    assert "stopSnapshotThrottle();" in error_block
+    onclose_block = source.split("client.onclose = () => {", 1)[1].split("\n  };", 1)[0]
+    assert "snapshotRequestPending = false;" in onclose_block
+    assert "stopSnapshotThrottle();" in onclose_block
+    close_socket_block = source.split("const closeSocket = () => {", 1)[1].split("\n};", 1)[0]
+    assert "snapshotRequestPending = false;" in close_socket_block
+    assert "stopSnapshotThrottle();" in close_socket_block
 
 
 def test_browser_panel_stops_probe_and_resumes_polling_after_captcha_resolves():
@@ -708,3 +763,53 @@ def test_embed_chat_attach_browser_session_is_idempotent_for_same_open_session()
     assert "browserViewerToken.value" in attach_block
     assert "browserPanelVisible.value" in attach_block
     assert "attachingBrowserSession" in attach_block, "飞行中的同会话附着请求也应去重复用"
+
+
+def test_browser_panel_immediate_snapshot_respects_pause_hidden_and_interaction_guards():
+    """即时追帧与节流定时器不得绕过暂停自动刷新 / 标签页隐藏 / 人工操作中 / 人工验证码四类停刷条件。"""
+    source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
+
+    helper = source.split("const isAutoSnapshotPaused = () =>", 1)[1].split(";", 1)[0]
+    assert "autoRefreshPaused.value" in helper
+    assert "interactionInProgress.value" in helper
+    assert "pageHidden" in helper
+    assert "captchaDetected.value && controlOwner.value === 'human'" in helper
+    throttled = source.split("const requestSnapshotThrottled = () => {", 1)[1].split("\n};", 1)[0]
+    assert "isAutoSnapshotPaused()" in throttled
+    # 到点后重新走同一入口，重新评估停刷态与最小间隔，避免双发
+    assert "requestSnapshotThrottled();" in throttled
+    hidden_block = source.split("const handleVisibilityChange = () => {", 1)[1].split("\n};", 1)[0]
+    assert "stopSnapshotThrottle();" in hidden_block
+    assert "snapshotRequestPending = false;" in hidden_block
+    pause_auto = source.split("const pauseAutoRefresh = () => {", 1)[1].split("\n};", 1)[0]
+    assert "stopSnapshotThrottle();" in pause_auto
+    assert "snapshotRequestPending = false;" in pause_auto
+    pause_interaction = source.split("const pauseForInteraction = () => {", 1)[1].split("\n};", 1)[0]
+    assert "stopSnapshotThrottle();" in pause_interaction
+    assert "snapshotRequestPending = false;" in pause_interaction
+    captcha_branch = source.split("} else if (payload.type === 'captcha') {", 1)[1][:900]
+    assert "stopSnapshotThrottle();" in captcha_branch
+    assert "snapshotRequestPending = false;" in captcha_branch
+    captcha_snapshot_block = source.split("if (payload.snapshot.page_state === 'captcha') {", 1)[1][:500]
+    assert "stopSnapshotThrottle();" in captcha_snapshot_block
+    assert "snapshotRequestPending = false;" in captcha_snapshot_block
+
+
+def test_browser_panel_snapshot_in_flight_has_timeout_fallback():
+    """某次取帧请求无响应时前端必须超时自恢复，否则 in-flight 会永久挡住后续轮询。"""
+    source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
+
+    assert "const SNAPSHOT_REQUEST_TIMEOUT_MS = 12000;" in source
+    assert "const clearSnapshotRequestTimeout = () => {" in source
+    request_block = source.split("const requestSnapshot = (", 1)[1].split("\n};", 1)[0]
+    assert "snapshotRequestTimeoutTimer = setTimeout(" in request_block
+    assert "if (!snapshotRequestInFlight.value) return;" in request_block
+    snapshot_block = source.split("} else if (payload.type === 'snapshot' && payload.snapshot) {", 1)[1]
+    snapshot_block = snapshot_block.split("} else if (payload.type === 'error') {", 1)[0]
+    assert "clearSnapshotRequestTimeout();" in snapshot_block
+    error_block = source.split("} else if (payload.type === 'error') {", 1)[1].split("client.onerror", 1)[0]
+    assert "clearSnapshotRequestTimeout();" in error_block
+    onclose_block = source.split("client.onclose = () => {", 1)[1].split("\n  };", 1)[0]
+    assert "clearSnapshotRequestTimeout();" in onclose_block
+    close_socket_block = source.split("const closeSocket = () => {", 1)[1].split("\n};", 1)[0]
+    assert "clearSnapshotRequestTimeout();" in close_socket_block
