@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, status, Response, Header, Request, BackgroundTasks, File, UploadFile
+from fastapi.responses import JSONResponse
 import logging
 import re
 from typing import Any, Dict, Optional
@@ -654,7 +655,9 @@ async def login(
     }
 
 class TwoFactorLoginRequest(BaseModel):
-    two_factor_token: str = Field(..., description="两步验证临时凭证")
+    # OAuth2 登录的待验证票据只放在 HttpOnly Cookie 里，请求体允许留空；
+    # 本地密码登录仍按原方式在请求体里传 two_factor_token。
+    two_factor_token: str = Field("", description="两步验证临时凭证（OAuth2 流程可留空）")
     code: str = Field(..., description="Google 身份验证器 6 位动态验证码")
 
 @router.post("/login/2fa", summary="两步验证二次登录")
@@ -667,8 +670,32 @@ async def two_factor_login(
     """
     两步验证登录接口 (使用 6 位 TOTP 动态码验证)
     """
+    from app.services.ldap_config import BUILTIN_PROTECTED_USERS
+    from app.services.oauth2_login import (
+        OAUTH2_2FA_COOKIE_NAME,
+        OAUTH2_2FA_COOKIE_PATH,
+        OAuth2AuthError,
+        OAuth2LoginService,
+        consume_oauth2_pending_context,
+    )
+
+    def _oauth2_2fa_error_response(status_code: int, detail: str) -> JSONResponse:
+        err_resp = JSONResponse(status_code=status_code, content={"detail": detail})
+        err_resp.delete_cookie(
+            OAUTH2_2FA_COOKIE_NAME,
+            path=OAUTH2_2FA_COOKIE_PATH,
+            secure=_is_secure_request(http_request),
+            httponly=True,
+            samesite="lax",
+        )
+        return err_resp
+
+    provided_token = (request.two_factor_token or "").strip()
+    pending_cookie = http_request.cookies.get(OAUTH2_2FA_COOKIE_NAME) or ""
+    two_factor_token = provided_token or pending_cookie
+    cookie_driven_oauth2 = bool(pending_cookie and not provided_token)
     user = await AuthService.verify_and_consume_2fa_pending_token(
-        request.two_factor_token,
+        two_factor_token,
         request.code,
         db=db
     )
@@ -678,7 +705,7 @@ async def two_factor_login(
         await LoginLogService.record(
             # 票据里存着 user_id，尽量记真实登录名 —— 用固定占位会让
             # 「按用户名查登录轨迹」在这条断掉。
-            user_name=(await AuthService.peek_2fa_pending_username(request.two_factor_token, db=db)) or "(2fa_pending)",
+            user_name=(await AuthService.peek_2fa_pending_username(two_factor_token, db=db)) or "(2fa_pending)",
             auth_method="2fa",
             success=False,
             reason="2fa_failed",
@@ -690,16 +717,102 @@ async def two_factor_login(
             detail="动态验证码错误或已失效，请重新输入"
         )
 
+    user_id = int(user["user_id"])
+    user_name = (user.get("user_name") or "")[:64]
+    # 不能只按「票据来自 Cookie 还是请求体」判定 OAuth2 流程：OAuth2 与本地 2FA
+    # 共用 auth:2fa_pending 键空间，若有人把 Cookie 里的票据抄进请求体提交，
+    # 这里按 Redis 中是否存在 auth:oauth2:2fa_context 强制识别，防止绕过保护账号检查与延迟绑定。
+    oauth2_context = None
+    try:
+        oauth2_context = await consume_oauth2_pending_context(
+            await get_redis(), two_factor_token
+        )
+    except Exception:  # noqa: BLE001 - Redis 异常仅对 Cookie 驱动的 OAuth2 fail-closed
+        logger.warning("读取 OAuth2 2FA 待绑定上下文失败", exc_info=True)
+        oauth2_context = None
+
+    is_oauth2_two_factor = cookie_driven_oauth2 or (oauth2_context is not None)
+    if is_oauth2_two_factor:
+        # OAuth2 首次绑定延后到平台 2FA 成功：上下文必须存在且绑定在此时才提交。
+        # 没有上下文时不能悄悄跳过，否则该身份以后每次都要重新过 2FA，却永远绑不上。
+        if oauth2_context is None or int(oauth2_context.get("user_id") or 0) != user_id:
+            await LoginLogService.record(
+                user_name=user_name or "(2fa_pending)",
+                user_id=user_id,
+                auth_method="2fa",
+                success=False,
+                reason="oauth2_invalid_state",
+                client_ip=_client_ip(http_request),
+                user_agent=_user_agent(http_request),
+            )
+            return _oauth2_2fa_error_response(
+                status.HTTP_401_UNAUTHORIZED,
+                "OAuth2 两步验证状态已失效，请重新登录",
+            )
+
+        # 已有绑定的账号在进入 2FA 窗口期内若被提权为系统管理员，仍必须拦下。
+        if (
+            user_name.strip().lower() in BUILTIN_PROTECTED_USERS
+            or str(user.get("role") or "").strip().lower() == "admin"
+        ):
+            await LoginLogService.record(
+                user_name=user_name or "(2fa_pending)",
+                user_id=user_id,
+                auth_method="2fa",
+                success=False,
+                reason="protected_account",
+                client_ip=_client_ip(http_request),
+                user_agent=_user_agent(http_request),
+            )
+            return _oauth2_2fa_error_response(
+                status.HTTP_403_FORBIDDEN,
+                "该账号不支持 OAuth2 登录，请使用本地账号",
+            )
+
+        provider = str(oauth2_context.get("provider") or "")
+        subject = str(oauth2_context.get("subject") or "")
+        if provider and subject:
+            try:
+                await OAuth2LoginService.finalize_pending_binding(
+                    db,
+                    user_id=user_id,
+                    provider=provider,
+                    subject=subject,
+                )
+            except OAuth2AuthError as exc:
+                logger.warning("OAuth2 2FA 绑定提交失败: %s", exc.reason)
+                await LoginLogService.record(
+                    user_name=user_name or "(2fa_pending)",
+                    user_id=user_id,
+                    auth_method="2fa",
+                    success=False,
+                    reason=exc.reason,
+                    client_ip=_client_ip(http_request),
+                    user_agent=_user_agent(http_request),
+                )
+                return _oauth2_2fa_error_response(
+                    status.HTTP_409_CONFLICT,
+                    "OAuth2 身份绑定失败，请重新登录",
+                )
+
     await LoginLogService.record(
-        user_name=(user.get("user_name") or "")[:64],
-        user_id=int(user["user_id"]),
+        user_name=user_name,
+        user_id=user_id,
         auth_method="2fa",
         success=True,
         client_ip=_client_ip(http_request),
         user_agent=_user_agent(http_request),
     )
+    if pending_cookie:
+        # OAuth2 的临时票据只在 Cookie 中；验证成功后立即清理，避免重复提交。
+        response.delete_cookie(
+            OAUTH2_2FA_COOKIE_NAME,
+            path=OAUTH2_2FA_COOKIE_PATH,
+            secure=_is_secure_request(http_request),
+            httponly=True,
+            samesite="lax",
+        )
     
-    user_id = int(user["user_id"])
     api_key = await AuthService.get_decrypted_api_key(user_id, db=db)
     if not api_key:
         raise HTTPException(500, "User has no valid API Key for session")
@@ -1186,6 +1299,30 @@ async def logout(
     # 门户登出后请求会回落到嵌入身份，造成身份串号。
     response.delete_cookie(key=PORTAL_SESSION_COOKIE_NAME)
     response.delete_cookie(key=EMBED_SESSION_COOKIE_NAME)
+    from app.services.oauth2_login import (
+        OAUTH2_2FA_COOKIE_NAME,
+        OAUTH2_2FA_COOKIE_PATH,
+        OAUTH2_PENDING_CONTEXT_PREFIX,
+    )
+
+    pending_oauth2_token = http_request.cookies.get(OAUTH2_2FA_COOKIE_NAME) or ""
+    if pending_oauth2_token:
+        try:
+            redis = await get_redis()
+            if redis is not None:
+                await redis.delete(
+                    f"{OAUTH2_PENDING_CONTEXT_PREFIX}{pending_oauth2_token}",
+                    f"auth:2fa_pending:{pending_oauth2_token}",
+                )
+        except Exception:  # noqa: BLE001 - 清理失败不能阻断本地 Cookie 删除
+            logger.warning("登出时清理 OAuth2 2FA 临时状态失败", exc_info=True)
+        response.delete_cookie(
+            OAUTH2_2FA_COOKIE_NAME,
+            path=OAUTH2_2FA_COOKIE_PATH,
+            secure=_is_secure_request(http_request),
+            httponly=True,
+            samesite="lax",
+        )
     return {"status": "success", "message": "Logged out successfully"}
 
 
@@ -1965,12 +2102,35 @@ async def get_public_config(
         ldap_login_available = False
         ldap_enabled_flag = False
 
+    # OAuth2 登录入口是否可用：开关打开 + 必填配置齐全 + 平台有对外地址
+    # （回调地址由对外地址生成）。读取失败同样降级为不可用，不能让公开接口 500。
+    oauth2_enabled_flag = False
+    oauth2_available = False
+    try:
+        from app.services.app_public_url_service import get_app_public_url
+        from app.services.oauth2_config import (
+            load_oauth2_config,
+            oauth2_login_available as is_oauth2_login_available,
+        )
+
+        oauth2_cfg = await load_oauth2_config()
+        oauth2_enabled_flag = bool(oauth2_cfg.enabled)
+        oauth2_available = is_oauth2_login_available(
+            oauth2_cfg, await get_app_public_url()
+        )
+    except Exception:  # noqa: BLE001
+        logger.warning(
+            "读取 OAuth2 配置失败，公开配置降级为「OAuth2 不可用」", exc_info=True
+        )
+
     return {
         "status": "success",
         "data": {
             "yovole_sso_enabled": sso_enabled,
             "ldap_enabled": ldap_enabled_flag,
             "ldap_login_available": ldap_login_available,
+            "oauth2_enabled": oauth2_enabled_flag,
+            "oauth2_login_available": oauth2_available,
             "sso_login_type": sso_capabilities["default_type"],
             "sso_login_enabled_types": sso_capabilities["enabled_types"],
             "hide_login_apikey": hide_login_apikey,

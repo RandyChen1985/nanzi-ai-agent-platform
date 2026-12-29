@@ -17,6 +17,19 @@ interface WorkbenchDialogFocusOptions {
 
 let scrollLockCount = 0
 let previousBodyOverflow = ""
+const activeDialogTrapStack: symbol[] = []
+
+/** 供 ConfirmModal 等顶层弹窗登记自己处于最顶层，暂停底层工作台弹窗的 Tab 焦点劫持。 */
+export function pushExternalDialogTrap(token: symbol): void {
+  const idx = activeDialogTrapStack.indexOf(token)
+  if (idx >= 0) activeDialogTrapStack.splice(idx, 1)
+  activeDialogTrapStack.push(token)
+}
+
+export function popExternalDialogTrap(token: symbol): void {
+  const idx = activeDialogTrapStack.indexOf(token)
+  if (idx >= 0) activeDialogTrapStack.splice(idx, 1)
+}
 
 function lockBodyScroll(): void {
   if (typeof document === "undefined") return
@@ -43,6 +56,7 @@ function unlockBodyScroll(): void {
 export function useWorkbenchDialogFocus(options: WorkbenchDialogFocusOptions): void {
   let active = false
   let returnFocus: HTMLElement | null = null
+  const trapToken = Symbol("workbench-dialog-trap")
 
   const focusableElements = (): HTMLElement[] => {
     const dialog = options.dialog.value
@@ -70,6 +84,7 @@ export function useWorkbenchDialogFocus(options: WorkbenchDialogFocusOptions): v
   const activate = (): void => {
     if (active || typeof document === "undefined") return
     active = true
+    pushExternalDialogTrap(trapToken)
     returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
     lockBodyScroll()
     void nextTick(focusInitial)
@@ -78,6 +93,7 @@ export function useWorkbenchDialogFocus(options: WorkbenchDialogFocusOptions): v
   const deactivate = (): void => {
     if (!active) return
     active = false
+    popExternalDialogTrap(trapToken)
     unlockBodyScroll()
     const target = returnFocus
     returnFocus = null
@@ -89,6 +105,8 @@ export function useWorkbenchDialogFocus(options: WorkbenchDialogFocusOptions): v
 
   const handleKeydown = (event: KeyboardEvent): void => {
     if (!active || event.key !== "Tab" || event.isComposing) return
+    // 仅栈顶弹窗响应焦点陷阱，防止底层弹窗把焦点从顶层 ConfirmModal 中抢走。
+    if (activeDialogTrapStack[activeDialogTrapStack.length - 1] !== trapToken) return
     const dialog = options.dialog.value
     if (!dialog) return
     const elements = focusableElements()

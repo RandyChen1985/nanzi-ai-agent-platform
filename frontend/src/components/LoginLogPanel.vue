@@ -28,6 +28,7 @@
       >
         <option value="">全部方式</option>
         <option value="ldap">LDAP 登录</option>
+        <option value="oauth2">OAuth2 登录</option>
         <option value="sso">SSO 登录</option>
         <option value="local">本地账号</option>
         <option value="apikey">API Key</option>
@@ -267,11 +268,23 @@ const REASON_OPTIONS = [
   { value: "not_provisioned", label: "未开通账号" },
   { value: "account_disabled", label: "账号已禁用" },
   { value: "account_disabled_in_dir", label: "目录已停用该账号" },
-  { value: "protected_account", label: "保护账号不允许目录登录" },
+  { value: "protected_account", label: "保护账号不允许此登录方式" },
   { value: "dir_unreachable", label: "目录服务不可达" },
   { value: "bad_config", label: "登录服务配置有误" },
   { value: "filter_ambiguous", label: "检索到多个同名账号" },
   { value: "login_disabled", label: "LDAP 登录已关闭" },
+  { value: "oauth2_cancelled", label: "已取消 OAuth2 授权" },
+  { value: "oauth2_invalid_state", label: "OAuth2 登录请求已失效" },
+  { value: "oauth2_not_configured", label: "OAuth2 登录未配置完整" },
+  { value: "oauth2_invalid_request", label: "OAuth2 授权回调参数不完整" },
+  { value: "oauth2_provider_error", label: "身份提供方返回错误" },
+  { value: "oauth2_token_exchange_failed", label: "换取访问令牌失败" },
+  { value: "oauth2_userinfo_failed", label: "读取 OAuth2 用户信息失败" },
+  { value: "oauth2_invalid_identity", label: "OAuth2 用户信息缺少身份标识" },
+  { value: "oauth2_temporarily_unavailable", label: "OAuth2 登录暂时不可用" },
+  { value: "oauth2_provision_failed", label: "OAuth2 自动创建账号失败" },
+  { value: "oauth2_email_not_verified", label: "OAuth2 邮箱未验证" },
+  { value: "oauth2_account_conflict", label: "OAuth2 匹配到多个候选账号" },
   { value: "too_many_requests", label: "登录过于频繁" },
   { value: "invalid_api_key", label: "无效的 API Key" },
   { value: "2fa_failed", label: "两步验证失败" },
@@ -285,6 +298,7 @@ const REASON_LABELS: Record<string, string> = Object.fromEntries(
 
 const METHOD_LABELS: Record<string, string> = {
   ldap: "LDAP",
+  oauth2: "OAuth2",
   sso: "SSO",
   local: "本地",
   apikey: "API Key",
@@ -294,6 +308,7 @@ const METHOD_LABELS: Record<string, string> = {
 
 const METHOD_CLASSES: Record<string, string> = {
   ldap: "bg-violet-50 text-violet-600 border-violet-200",
+  oauth2: "bg-teal-50 text-teal-700 border-teal-200",
   sso: "bg-primary/10 text-primary border-primary/20",
   local: "bg-gray-100 text-gray-500 border-gray-200",
   apikey: "bg-amber-50 text-amber-700 border-amber-200",

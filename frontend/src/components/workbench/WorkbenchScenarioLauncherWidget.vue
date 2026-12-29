@@ -25,6 +25,22 @@
     </div>
 
     <div class="flex flex-1 flex-col justify-between p-3.5">
+      <div
+        v-if="errorMsg"
+        class="mb-2 flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1 break-words">{{ errorMsg }}</span>
+        <button
+          type="button"
+          class="shrink-0 font-semibold underline disabled:opacity-50"
+          :disabled="loading"
+          @click="loadAll"
+        >
+          重试
+        </button>
+      </div>
+
       <div v-if="loading && !entries.length" class="grid grid-cols-2 gap-2">
         <div class="h-16 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
         <div class="h-16 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
@@ -61,7 +77,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
@@ -85,6 +101,8 @@ const emit = defineEmits<{
 const loading = ref(false)
 const scenarios = ref<LauncherEntry[]>([])
 const commands = ref<LauncherEntry[]>([])
+const errorMsg = ref("")
+let loadSeq = 0
 
 const mode = computed(() => props.widget.config?.mode || "all")
 const limit = computed(() => Math.max(4, Math.min(12, props.widget.config?.limit || 6)))
@@ -101,17 +119,21 @@ function launch(item: LauncherEntry) {
     return
   }
   if (item.scenarioId) {
-    emit("navigate", `/dashboard/scenario-templates/${item.scenarioId}`, false)
+    emit("navigate", `/dashboard/scenario-templates/${encodeURIComponent(item.scenarioId)}`, false)
   }
 }
 
 async function loadAll() {
+  const seq = ++loadSeq
   loading.value = true
+  errorMsg.value = ""
   try {
     const [scRes, cmdRes] = await Promise.allSettled([
       axios.get("/api/portal/scenario-templates"),
       axios.get("/api/portal/slash-commands/"),
     ])
+    if (seq !== loadSeq) return
+    const failedParts: string[] = []
     if (scRes.status === "fulfilled") {
       const list = scRes.value.data?.data || []
       scenarios.value = Array.isArray(list)
@@ -124,6 +146,8 @@ async function loadAll() {
             scenarioId: String(s.id),
           }))
         : []
+    } else if (mode.value !== "commands") {
+      failedParts.push("场景模板")
     }
     if (cmdRes.status === "fulfilled") {
       const list = Array.isArray(cmdRes.value.data) ? cmdRes.value.data : cmdRes.value.data?.data || []
@@ -143,9 +167,14 @@ async function loadAll() {
               }
             })
         : []
+    } else if (mode.value !== "scenarios") {
+      failedParts.push("快捷指令")
+    }
+    if (failedParts.length) {
+      errorMsg.value = `暂时无法加载${failedParts.join("与")}`
     }
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -158,5 +187,9 @@ if (refreshToken) {
 
 onMounted(() => {
   void loadAll()
+})
+
+onBeforeUnmount(() => {
+  loadSeq += 1
 })
 </script>

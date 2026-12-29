@@ -86,8 +86,64 @@
   </section>
 </template>
 
+<script lang="ts">
+import { ref } from "vue"
+
+const PIN_STORAGE_KEY = "workbench_pinned_agent_ids"
+const sharedPinnedIds = ref<string[]>([])
+let sharedPinnedOwner = ""
+
+function currentPinOwner(): string {
+  if (typeof window === "undefined") return ""
+  try {
+    const raw = localStorage.getItem("user_info")
+    if (!raw) return ""
+    const parsed = JSON.parse(raw)
+    return String(parsed?.user_id ?? parsed?.id ?? "")
+  } catch {
+    return ""
+  }
+}
+
+function pinStorageKeyFor(owner: string): string {
+  return owner ? `${PIN_STORAGE_KEY}:${owner}` : PIN_STORAGE_KEY
+}
+
+function syncSharedPinnedIds(): void {
+  if (typeof window === "undefined") return
+  const owner = currentPinOwner()
+  sharedPinnedOwner = owner
+  try {
+    const scopedKey = pinStorageKeyFor(owner)
+    let raw = localStorage.getItem(scopedKey)
+    if (raw === null && owner) {
+      const legacyRaw = localStorage.getItem(PIN_STORAGE_KEY)
+      if (legacyRaw !== null) {
+        raw = legacyRaw
+        // 一次性迁移旧无后缀键到当前账号专属键并删除旧键，避免后续换号跨账号读取。
+        try {
+          localStorage.setItem(scopedKey, legacyRaw)
+          localStorage.removeItem(PIN_STORAGE_KEY)
+        } catch {
+          // 存储不可用时仅在本次会话内存中生效
+        }
+      }
+    }
+    const parsed = raw ? JSON.parse(raw) : []
+    sharedPinnedIds.value = Array.isArray(parsed) ? parsed.map(String) : []
+  } catch {
+    sharedPinnedIds.value = []
+  }
+}
+
+if (typeof window !== "undefined") {
+  syncSharedPinnedIds()
+  window.addEventListener("nanzi:user-info-updated", syncSharedPinnedIds)
+}
+</script>
+
 <script setup lang="ts">
-import { computed, ref } from "vue"
+import { computed, onMounted } from "vue"
 import type { WorkbenchAgent } from "@/types/workbench"
 import { agentOwnAvatarUrl } from "@/utils/agentAvatar"
 
@@ -99,29 +155,19 @@ defineEmits<{
 
 const initial = (name: string) => (name || "助").trim().charAt(0).toUpperCase() || "助"
 
-const PIN_STORAGE_KEY = "workbench_pinned_agent_ids"
-const loadPinnedIds = (): string[] => {
-  try {
-    const raw = localStorage.getItem(PIN_STORAGE_KEY)
-    return raw ? (JSON.parse(raw) as (string | number)[]).map(String) : []
-  } catch {
-    return []
-  }
-}
-
-const pinnedIds = ref<string[]>(loadPinnedIds())
-
-const isPinned = (id: string | number) => pinnedIds.value.includes(String(id))
+const isPinned = (id: string | number) => sharedPinnedIds.value.includes(String(id))
 
 const togglePin = (id: string | number) => {
+  const owner = currentPinOwner()
+  if (owner !== sharedPinnedOwner) syncSharedPinnedIds()
   const sid = String(id)
-  if (pinnedIds.value.includes(sid)) {
-    pinnedIds.value = pinnedIds.value.filter((item) => item !== sid)
+  if (sharedPinnedIds.value.includes(sid)) {
+    sharedPinnedIds.value = sharedPinnedIds.value.filter((item) => item !== sid)
   } else {
-    pinnedIds.value.push(sid)
+    sharedPinnedIds.value = [...sharedPinnedIds.value, sid]
   }
   try {
-    localStorage.setItem(PIN_STORAGE_KEY, JSON.stringify(pinnedIds.value))
+    localStorage.setItem(pinStorageKeyFor(owner), JSON.stringify(sharedPinnedIds.value))
   } catch {
     // localStorage 不可用（隐私模式）时忽略，置顶只影响本次会话
   }
@@ -134,5 +180,9 @@ const sortedAgents = computed(() => {
     const bPin = b?.id != null && isPinned(b.id) ? 1 : 0
     return bPin - aPin
   })
+})
+
+onMounted(() => {
+  if (currentPinOwner() !== sharedPinnedOwner) syncSharedPinnedIds()
 })
 </script>

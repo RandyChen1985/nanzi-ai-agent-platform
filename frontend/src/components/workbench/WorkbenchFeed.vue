@@ -2,7 +2,7 @@
   <section>
     <div class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
       <div v-if="!hideHeader" class="border-b border-gray-100 px-3.5 pt-3 dark:border-gray-800">
-        <WorkbenchSectionHeader title="最近活动">
+        <WorkbenchSectionHeader :title="title || '最近活动'">
           <template #action>
             <span class="text-[11.5px] text-gray-400 dark:text-gray-500">{{ totalLabel }}</span>
           </template>
@@ -115,7 +115,7 @@ import WorkbenchSectionHeader from "./WorkbenchSectionHeader.vue"
 
 type FeedFilter = "all" | "conversation" | "report" | "task"
 
-const props = defineProps<{ items: WorkbenchItem[]; hideHeader?: boolean }>()
+const props = defineProps<{ items: WorkbenchItem[]; title?: string; hideHeader?: boolean }>()
 defineEmits<{
   (event: "open-item", item: WorkbenchItem): void
   (event: "view-all", filter: FeedFilter): void

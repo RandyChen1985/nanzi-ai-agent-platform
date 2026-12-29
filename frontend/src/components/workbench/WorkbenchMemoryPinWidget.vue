@@ -24,17 +24,29 @@
     </div>
 
     <div class="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
-      <div v-if="errorMsg" class="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
-        {{ errorMsg }}
+      <div
+        v-if="errorMsg"
+        class="flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1 break-words">{{ errorMsg }}</span>
+        <button
+          type="button"
+          class="shrink-0 font-semibold underline disabled:opacity-50"
+          :disabled="loading"
+          @click="loadMemory"
+        >
+          重试
+        </button>
       </div>
 
-      <div v-else-if="loading && !entries.length" class="space-y-2">
+      <div v-if="loading && !entries.length" class="space-y-2">
         <div class="h-9 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
         <div class="h-9 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
       </div>
 
       <div
-        v-else
+        v-else-if="!unavailable || entries.length"
         class="space-y-1.5 overflow-y-auto pr-0.5"
         :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-48'"
       >
@@ -49,9 +61,10 @@
           </div>
           <button
             type="button"
-            class="shrink-0 rounded p-0.5 text-gray-400 hover:text-red-500 focus-visible:opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+            class="shrink-0 rounded p-0.5 text-gray-400 hover:text-red-500 focus-visible:opacity-100 disabled:opacity-40 sm:opacity-0 sm:group-hover:opacity-100"
             title="删除记忆"
             aria-label="删除记忆"
+            :disabled="deletingKeys.has(item.key)"
             @click="deletePref(item.key)"
           >
             <svg class="h-3 w-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -111,6 +124,7 @@ const unavailable = ref(false)
 const errorMsg = ref("")
 const newKey = ref("")
 const newVal = ref("")
+const deletingKeys = ref<Set<string>>(new Set())
 let loadSeq = 0
 
 async function loadMemory() {
@@ -148,6 +162,7 @@ async function addPref() {
   const value = newVal.value.trim()
   if (!key || !value) return
   saving.value = true
+  errorMsg.value = ""
   try {
     await axios.put("/api/portal/memory/my/ltm", { key, value })
     newKey.value = ""
@@ -161,11 +176,20 @@ async function addPref() {
 }
 
 async function deletePref(key: string) {
+  if (deletingKeys.value.has(key)) return
+  const next = new Set(deletingKeys.value)
+  next.add(key)
+  deletingKeys.value = next
+  errorMsg.value = ""
   try {
     await axios.delete(`/api/portal/memory/my/ltm/${encodeURIComponent(key)}`)
     entries.value = entries.value.filter((item) => item.key !== key)
   } catch {
     errorMsg.value = "删除记忆失败"
+  } finally {
+    const after = new Set(deletingKeys.value)
+    after.delete(key)
+    deletingKeys.value = after
   }
 }
 

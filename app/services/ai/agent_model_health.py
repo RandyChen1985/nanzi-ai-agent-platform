@@ -24,17 +24,56 @@ MODEL_ISSUE_LABELS = {
 
 
 @dataclass(frozen=True)
+class HealthyDefaultModel:
+    """系统默认 LLM 模型健康可用时的对外展示信息。"""
+
+    model_id: str
+    display_name: str
+
+
+@dataclass(frozen=True)
 class ModelIssue:
     code: str
     message: str
     model_name: str
+    fallback_available: Optional[bool] = None
+    fallback_model_id: Optional[str] = None
+    fallback_model_name: Optional[str] = None
 
-    def to_dict(self) -> dict[str, str]:
-        return {
+    def with_fallback(
+        self,
+        fallback: Optional[HealthyDefaultModel],
+    ) -> "ModelIssue":
+        """返回附加了系统默认模型可回退信息的新实例。"""
+        if fallback is None:
+            return ModelIssue(
+                code=self.code,
+                message=self.message,
+                model_name=self.model_name,
+                fallback_available=False,
+                fallback_model_id=None,
+                fallback_model_name=None,
+            )
+        return ModelIssue(
+            code=self.code,
+            message=self.message,
+            model_name=self.model_name,
+            fallback_available=True,
+            fallback_model_id=fallback.model_id,
+            fallback_model_name=fallback.display_name,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
             "code": self.code,
             "message": self.message,
             "model_name": self.model_name,
         }
+        if self.fallback_available is not None:
+            payload["fallback_available"] = self.fallback_available
+            payload["fallback_model_id"] = self.fallback_model_id
+            payload["fallback_model_name"] = self.fallback_model_name
+        return payload
 
 
 @dataclass(frozen=True)
@@ -269,10 +308,47 @@ async def load_model_registry(session: Any) -> ModelRegistrySnapshot:
 
 
 async def load_global_llm_api_key() -> bool:
-    """全局回落凭据是否存在（模型记录缺 key 时运行时用的就是它）。"""
+    """全局回落凭据是否存在（模型记录缺 key 时运行时用的就是它）。
+
+    与 ``get_default_llm_model`` / ``get_llm_async`` 保持一致：DB ``llm_api_key`` 优先，
+    为空时回落环境变量 ``LLM_API_KEY``。
+    """
     from app.services.config_service import ConfigService
 
-    return bool(str(await ConfigService.get("llm_api_key") or "").strip())
+    if str(await ConfigService.get("llm_api_key") or "").strip():
+        return True
+    try:
+        from app.core.config import settings
+
+        return bool(str(getattr(settings, "LLM_API_KEY", "") or "").strip())
+    except Exception:
+        return False
+
+
+def resolve_healthy_default_model(
+    default_model_name: Optional[str],
+    *,
+    registry: ModelRegistrySnapshot,
+    has_global_api_key: bool,
+) -> Optional[HealthyDefaultModel]:
+    """基于已有模型表快照判断系统默认模型是否健康可用，可用时返回 model_id 与展示名。"""
+    name = str(default_model_name or "").strip()
+    if not name:
+        return None
+    if (
+        evaluate_model_issue(
+            name,
+            registry=registry,
+            has_global_api_key=has_global_api_key,
+        )
+        is not None
+    ):
+        return None
+    entry, ambiguous = registry.resolve(name)
+    if ambiguous or entry is None:
+        return None
+    display_name = entry.name or entry.model_id
+    return HealthyDefaultModel(model_id=entry.model_id, display_name=display_name)
 
 
 async def load_default_model_issue(session: Any) -> Optional[ModelIssue]:

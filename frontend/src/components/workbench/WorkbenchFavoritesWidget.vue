@@ -148,7 +148,7 @@
         type="button"
         class="pointer-events-auto shrink-0 rounded-md bg-violet-600 px-2 py-1 text-[10.5px] font-semibold text-white transition-colors hover:bg-violet-700 disabled:cursor-not-allowed disabled:opacity-40"
         :disabled="!canImportFavorites"
-        :title="canImportFavorites ? '把全部收藏加入快捷入口' : '请等待两个收藏来源都加载成功，或先重试失败的来源'"
+        :title="importButtonTitle"
         @click="importFavorites"
       >
         加入快捷入口
@@ -158,7 +158,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { useToast } from "@/composables/useToast"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
@@ -338,8 +338,13 @@ async function loadReports() {
   }
 }
 
+let knowledgeAbortController: AbortController | null = null
+
 async function loadKnowledge() {
   const seq = ++knowledgeSeq
+  knowledgeAbortController?.abort()
+  const controller = new AbortController()
+  knowledgeAbortController = controller
   knowledgeRemovedDuringLoad = new Set<string>()
   knowledgeLoading.value = true
   knowledgeError.value = ""
@@ -351,10 +356,12 @@ async function loadKnowledge() {
     let page = 1
     let truncatedByDuplicatePage = false
     while (page <= 100) {
+      if (seq !== knowledgeSeq || controller.signal.aborted) return
       const response = await axios.get("/api/portal/ragflow/datasets", {
         params: { favorite: 1, page, page_size: 5000, include_missing: 0 },
+        signal: controller.signal,
       })
-      if (seq !== knowledgeSeq) return
+      if (seq !== knowledgeSeq || controller.signal.aborted) return
       const raw = response.data?.data
       const batch = Array.isArray(raw) ? raw : []
       let addedInPage = 0
@@ -397,10 +404,14 @@ async function loadKnowledge() {
       ? knowledgeFavorites.value.length
       : Math.max(0, total - removedVisibleCount)
     knowledgeLoaded.value = true
+    if (truncatedByDuplicatePage) {
+      knowledgeError.value = "知识库收藏分页数据出现重复，结果可能不完整，请点击刷新重试"
+    }
   } catch (error: any) {
-    if (seq !== knowledgeSeq) return
+    if (seq !== knowledgeSeq || controller.signal.aborted) return
     knowledgeError.value = apiError(error, "暂时无法获取收藏的知识库")
   } finally {
+    if (knowledgeAbortController === controller) knowledgeAbortController = null
     if (seq === knowledgeSeq) knowledgeLoading.value = false
   }
 }
@@ -470,7 +481,22 @@ if (refreshToken) {
   })
 }
 
+const importButtonTitle = computed(() => {
+  if (canImportFavorites.value) return "把全部收藏加入快捷入口"
+  if (knowledgeLoaded.value && !knowledgeComplete.value) {
+    return "知识库收藏尚未完整加载（分页不完整），请先刷新知识库收藏后再导入"
+  }
+  return "请等待两个收藏来源都加载成功，或先重试失败的来源"
+})
+
 onMounted(() => {
   void reloadAll()
+})
+
+onBeforeUnmount(() => {
+  reportsSeq += 1
+  knowledgeSeq += 1
+  knowledgeAbortController?.abort()
+  knowledgeAbortController = null
 })
 </script>

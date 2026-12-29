@@ -31,7 +31,8 @@ FOCUS_CAS_ATTEMPTS = 5
 MAX_WIDGET_ID_CHARS = 64
 PERSONAL_STATE_ACTIVE_TTL_SECONDS = 180 * 86400
 PERSONAL_STATE_EXPIRE_TTL_SECONDS = 7 * 86400
-PERSONAL_LAYOUT_WIDGETS_CACHE_TTL_SECONDS = 7 * 86400
+# 个人卡片归属缓存仅作热路径加速；即使极端故障未同步删键，5 分钟内也会自然过期回源 DB。
+PERSONAL_LAYOUT_WIDGETS_CACHE_TTL_SECONDS = 300
 PERSONAL_LAYOUT_VERSION_TTL_SECONDS = 180 * 86400
 PERSONAL_WIDGET_TYPES = frozenset({"notes", "focus_countdown"})
 _PERSONAL_LEGACY_FAMILIES = ("todos", "milestones", "focus")
@@ -582,6 +583,21 @@ async def sync_personal_widget_layout_state(
         refresh_ttls=True,
         failure_message="工作台个人卡片状态版本发生并发冲突，请稍后重试",
     )
+
+
+async def invalidate_personal_widget_layout_cache(
+    redis: Any,
+    user_id: int,
+) -> None:
+    """删除个人卡片 id -> type 缓存，强制下次请求回源数据库。"""
+    if redis is None:
+        return
+    try:
+        await redis.delete(_layout_widgets_cache_key(user_id))
+    except Exception:
+        logger.warning(
+            "删除工作台个人卡片归属缓存失败 user_id=%s", user_id, exc_info=True
+        )
 
 
 async def get_cached_personal_widget_layout_snapshot(

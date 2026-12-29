@@ -3,8 +3,7 @@ import { ref, reactive, onMounted, onUnmounted, watch, computed, nextTick } from
 import { useRouter, useRoute } from 'vue-router'
 import axios from 'axios'
 import { useBranding } from '../composables/useBranding'
-import { persistUserInfo } from '../utils/userSession'
-import { clearNavigationSnapshot } from '../composables/useNavigation'
+import { clearUserSession, persistUserInfo } from '../utils/userSession'
 import { applyProModeDefaultTheme, applyUserModeDefaultTheme, resolveInitialUiMode } from '../composables/useUiMode'
 import { useLoginTheme } from '../composables/useLoginTheme'
 import {
@@ -150,7 +149,7 @@ const isBezelPanel = computed(() => {
 // ---------------------------------------------------------------------------
 // 认证表单核心状态（保持与既有业务契约完全一致）
 // ---------------------------------------------------------------------------
-const activeTab = ref<'ldap' | 'sso' | 'password' | 'apikey'>('password')
+const activeTab = ref<'ldap' | 'oauth2' | 'sso' | 'password' | 'apikey'>('password')
 const ssoEnabled = ref(false)
 const apiKey = ref('')
 const username = ref('')
@@ -195,6 +194,11 @@ const iconUrl = computed(() => branding.value.icon_url)
 const showCopyright = computed(() => branding.value.enabled && !!(branding.value.copyright_text || '').trim())
 const copyrightText = computed(() => (branding.value.copyright_text || '').trim())
 const showSsoFromBranding = computed(() => !branding.value.hide_login_sso)
+type TwoFactorSource = 'local' | 'oauth2'
+const twoFactorSource = ref<TwoFactorSource>('local')
+const twoFactorBackLabel = computed(() =>
+    twoFactorSource.value === 'oauth2' ? '← 返回 OAuth2 登录' : '← 返回修改账号密码',
+)
 
 // Clear form when switching tabs
 watch(activeTab, () => {
@@ -205,6 +209,7 @@ watch(activeTab, () => {
     isTwoFactorStep.value = false
     twoFactorCode.value = ''
     twoFactorToken.value = ''
+    twoFactorSource.value = 'local'
     // 切 Tab 等价于离开注册流程，避免「SSO 登录」Tab 下还停在注册表单
     isRegisterStep.value = false
     registerSuccess.value = false
@@ -218,10 +223,11 @@ const twoFactorToken = ref('')
 const twoFactorUsername = ref('')
 const twoFactorCode = ref('')
 
-const handleLoginSuccess = (userData: any) => {
-    // 上一个身份可能留下了侧栏快照（同一浏览器直接换账号登录，或上次没走登出）：
-    // 先清掉，否则新用户首屏会先闪出别人的菜单，再被后台校验结果替换。
-    clearNavigationSnapshot()
+const handleLoginSuccess = (userData: any, returnPathOverride?: string) => {
+    // 同一浏览器直接换账号登录（例如管理员在系统配置里测试 OAuth2 登录换为普通用户）：
+    // 先清理旧身份的内存缓存与本地副本（导航快照、工作台状态、MCP 令牌、审批偏好等），
+    // 再落盘新身份快照，避免旧用户状态串入新会话。
+    clearUserSession()
     persistUserInfo(userData, { authVerified: true })
     // 凭据由后端下发的 HttpOnly Cookie 承载，不再写入 localStorage：
     // 落在 localStorage 的只是 JS 可读的副本，任何一次 XSS 都能带走它。
@@ -232,11 +238,13 @@ const handleLoginSuccess = (userData: any) => {
     // 这里只能同步判断：登录当下还没拉 `/portal-prefs`，等接口回来再决定落地页会先
     // 跳一次再跳一次。所以先看本机缓存里这个人上次选的模式，没有则按角色给默认，
     // 真正的权威值随后由 Dashboard 的 `ensureUiMode()` 覆盖。
-    const returnPath = typeof route.query.next === 'string'
-      && route.query.next.startsWith('/')
-      && !route.query.next.startsWith('//')
-      ? route.query.next
-      : ''
+    const returnPath = typeof returnPathOverride === 'string'
+      ? returnPathOverride
+      : (typeof route.query.next === 'string'
+        && route.query.next.startsWith('/')
+        && !route.query.next.startsWith('//')
+        ? route.query.next
+        : '')
     const uiMode = resolveInitialUiMode(userData?.role)
     // 两种模式各自的默认主题：用户模式亮色、专业模式深色
     if (uiMode === 'user') applyUserModeDefaultTheme()
@@ -258,11 +266,24 @@ const handleLoginSuccess = (userData: any) => {
     }
 }
 
-const cancelTwoFactor = () => {
+const cancelTwoFactor = async () => {
+    const wasOauth2 = twoFactorSource.value === 'oauth2'
+    twoFactorSource.value = 'local'
     isTwoFactorStep.value = false
     twoFactorToken.value = ''
     twoFactorCode.value = ''
     error.value = ''
+    if (wasOauth2) {
+        try {
+            await axios.post('/api/portal/auth/oauth2/2fa/cancel')
+        } catch {
+            // Cookie 与临时票据都有短 TTL；清理接口失败不阻断用户返回登录页。
+        }
+        activeTab.value = oauth2LoginAvailable.value
+            ? 'oauth2'
+            : ((loginTabs.value[0]?.id as any) || 'password')
+        await clearOAuth2RouteQuery()
+    }
 }
 
 const handleTwoFactorLogin = async () => {
@@ -278,12 +299,38 @@ const handleTwoFactorLogin = async () => {
             code: twoFactorCode.value.trim()
         })
         if (response.data?.status === 'success') {
-            handleLoginSuccess(response.data.data)
+            if (twoFactorSource.value === 'oauth2') {
+                const nextPath = oauth2NextPath.value
+                await clearOAuth2RouteQuery(true)
+                handleLoginSuccess(response.data.data, nextPath)
+            } else {
+                handleLoginSuccess(response.data.data)
+            }
         }
     } catch (e: any) {
         console.error('2FA Login Error:', e)
+        const statusCode = e.response?.status
         const serverDetail = e.response?.data?.detail
-        error.value = typeof serverDetail === 'string' ? serverDetail : '动态验证码错误或已过期，请重试'
+        const message = typeof serverDetail === 'string' ? serverDetail : '动态验证码错误或已过期，请重试'
+        // OAuth2 2FA 遇到 403（保护账号）/ 409（绑定冲突）或上下文已失效时，后端已销毁票据并清除
+        // Cookie，继续留在 2FA 输入框无法重试成功，自动退回登录页并展示服务端错误。
+        const unrecoverableOAuth2TwoFactor =
+            twoFactorSource.value === 'oauth2'
+            && (
+                statusCode === 403
+                || statusCode === 409
+                || (statusCode === 401 && typeof serverDetail === 'string' && serverDetail.includes('两步验证状态已失效'))
+            )
+        if (unrecoverableOAuth2TwoFactor) {
+            twoFactorSource.value = 'local'
+            isTwoFactorStep.value = false
+            twoFactorToken.value = ''
+            twoFactorCode.value = ''
+            await clearOAuth2RouteQuery()
+            await showOAuth2Error(message)
+        } else {
+            error.value = message
+        }
     } finally {
         loading.value = false
     }
@@ -308,21 +355,75 @@ const hideLoginApiKey = ref(true)
  */
 const LOGIN_TAB_OPTIONS = [
     { id: 'ldap', name: 'LDAP 登录' },
+    { id: 'oauth2', name: 'OAuth2 登录' },
     { id: 'sso', name: 'SSO 登录' },
     { id: 'password', name: '本地账号' },
     { id: 'apikey', name: 'API Key' },
 ] as const
+
+/** 页签区宽度有限：视觉上用短标签，title / aria-label 里保留完整名称。 */
+const loginTabLabel = (tab: { name: string }) => tab.name.replace(/\s*登录$/, '')
 
 /**
  * LDAP 是否可登：必须「开关开 + 四项必填配齐」。
  * 只在 enabled 时渲染会出现「点了必然失败」的 Tab，比不渲染更糟。
  */
 const ldapLoginAvailable = ref(false)
+const oauth2LoginAvailable = ref(false)
+
+/** OAuth2 失败原因码 → 登录页可读中文。后端只传原因码，不把内部细节带到页面。 */
+const OAUTH2_ERROR_MESSAGES: Record<string, string> = {
+    oauth2_cancelled: '已取消 OAuth2 授权',
+    oauth2_invalid_state: 'OAuth2 登录请求已失效，请重新发起',
+    oauth2_not_configured: 'OAuth2 登录尚未配置完整，请联系管理员',
+    oauth2_invalid_request: 'OAuth2 授权回调参数不完整，请重新登录',
+    oauth2_provider_error: 'OAuth2 身份提供方返回错误，请稍后重试',
+    oauth2_token_exchange_failed: 'OAuth2 登录：换取访问令牌失败，请稍后重试',
+    oauth2_userinfo_failed: 'OAuth2 登录：读取用户信息失败，请稍后重试',
+    oauth2_invalid_identity: 'OAuth2 返回的用户信息缺少身份标识，请联系管理员',
+    oauth2_temporarily_unavailable: 'OAuth2 登录暂时不可用，请稍后重试',
+    oauth2_provision_failed: 'OAuth2 自动创建账号失败，请联系管理员',
+    oauth2_email_not_verified: 'OAuth2 返回的邮箱尚未验证，无法用于登录',
+    oauth2_account_conflict: '平台存在多个同名候选账号，请联系管理员处理后再登录',
+    protected_account: '该账号不支持 OAuth2 登录，请使用本地账号',
+    not_provisioned: '该 OAuth2 账号尚未开通平台账号，请联系管理员',
+    account_disabled: '账号已被禁用，请联系管理员',
+    pending_review: '账号正在审核中，请等待管理员审核通过后再登录',
+}
+
+// 成功回调由后端 302 到这里换会话。必须在 setup 阶段就进入完成态：
+// 若等 onMounted 拉完品牌/公开配置再置 true，第一帧会先画出登录表单，看起来像闪回登录页。
+const oauth2Completing = ref(
+    route.query.oauth2 === '1' || route.query.oauth2_2fa === '1'
+)
+
+const oauth2NextPath = computed(() => {
+    const raw = route.query.next
+    if (
+        typeof raw === 'string'
+        && raw.startsWith('/')
+        && !raw.startsWith('//')
+        && !raw.includes('\\')
+        && !/[\r\n]/.test(raw)
+    ) return raw
+    return ''
+})
+
+/** 清理 OAuth2 临时 query；成功后连 next 也去掉，避免浏览器后退重新触发自动登录。 */
+const clearOAuth2RouteQuery = async (dropNext = false) => {
+    const query = { ...route.query } as Record<string, any>
+    delete query.oauth2
+    delete query.oauth2_2fa
+    delete query.oauth2_error
+    if (dropNext) delete query.next
+    await router.replace({ path: route.path, query })
+}
 
 const loginTabs = computed(() =>
     LOGIN_TAB_OPTIONS.filter(
         (t) =>
             (t.id !== 'ldap' || ldapLoginAvailable.value)
+            && (t.id !== 'oauth2' || oauth2LoginAvailable.value)
             && (t.id !== 'sso' || (ssoEnabled.value && showSsoFromBranding.value))
             && (t.id !== 'apikey' || !hideLoginApiKey.value),
     ),
@@ -552,11 +653,13 @@ const handleRegister = async () => {
 }
 
 const panelTitle = computed(() => {
+    if (oauth2Completing.value) return '正在完成 OAuth2 登录'
     if (isTwoFactorStep.value) return '两步验证'
     if (isRegisterStep.value) return registerSuccess.value ? '申请已提交' : '申请账号'
     return '登录工作台'
 })
 const panelSubtitle = computed(() => {
+    if (oauth2Completing.value) return '正在验证身份并建立会话，请稍候'
     if (isTwoFactorStep.value) return '该账号已启用两步验证保护，请输入动态验证码'
     if (isRegisterStep.value) {
         return registerSuccess.value
@@ -606,6 +709,7 @@ const fetchPublicConfig = async () => {
                 setPlatformTimezone(tz)
             }
             ldapLoginAvailable.value = response.data.data?.ldap_login_available === true
+            oauth2LoginAvailable.value = response.data.data?.oauth2_login_available === true
             if (hideLoginApiKey.value && activeTab.value === 'apikey') {
                 activeTab.value = 'password'
             }
@@ -624,6 +728,87 @@ const fetchPublicConfig = async () => {
         console.error('获取公开配置失败:', e)
     } finally {
         if (!configLoaded) hideLoginApiKey.value = false
+    }
+}
+
+/**
+ * 处理 OAuth2 回调落回登录页的三种 query：
+ *   oauth2=1        授权已完成，用会话 Cookie 拉取 /me 后走既有登录成功逻辑；
+ *   oauth2_2fa=1    平台 2FA 待验证，票据只在 HttpOnly Cookie 里，这里只取用户名；
+ *   oauth2_error=xx 失败原因码，映射成登录页可读文案。
+ */
+const showOAuth2Error = async (message: string) => {
+    // activeTab watcher 会清空 error；先切到 OAuth2 页签并等 watch 跑完，再显示文案。
+    if (oauth2LoginAvailable.value && activeTab.value !== 'oauth2') {
+        activeTab.value = 'oauth2'
+        await nextTick()
+    }
+    error.value = message
+}
+
+const handleOAuth2Redirect = async () => {
+    const oauth2 = route.query.oauth2
+    const oauth2TwoFactor = route.query.oauth2_2fa
+    const oauth2Error = route.query.oauth2_error
+
+    if (oauth2 === '1') {
+        oauth2Completing.value = true
+        loading.value = true
+        try {
+            const response = await axios.get('/api/portal/auth/me')
+            if (response.data?.status === 'success' && response.data.data) {
+                const nextPath = oauth2NextPath.value
+                await clearOAuth2RouteQuery(true)
+                handleLoginSuccess(response.data.data, nextPath)
+            } else {
+                await showOAuth2Error('OAuth2 登录已完成，但读取账号信息失败，请刷新重试')
+                await clearOAuth2RouteQuery()
+            }
+        } catch (e: any) {
+            console.error('OAuth2 session bootstrap error:', e)
+            await showOAuth2Error(
+                e.response?.data?.detail || 'OAuth2 登录已完成，但读取账号信息失败，请刷新重试',
+            )
+            await clearOAuth2RouteQuery()
+        } finally {
+            oauth2Completing.value = false
+            loading.value = false
+        }
+        return
+    }
+
+    if (oauth2TwoFactor === '1') {
+        oauth2Completing.value = true
+        loading.value = true
+        try {
+            const response = await axios.get('/api/portal/auth/oauth2/2fa-context')
+            if (response.data?.status === 'success') {
+                twoFactorSource.value = 'oauth2'
+                isTwoFactorStep.value = true
+                twoFactorToken.value = ''
+                twoFactorUsername.value = response.data.data?.user_name || ''
+                twoFactorCode.value = ''
+                error.value = ''
+            } else {
+                await showOAuth2Error('两步验证已失效，请重新登录')
+                await clearOAuth2RouteQuery()
+            }
+        } catch (e: any) {
+            console.error('OAuth2 2FA context error:', e)
+            await showOAuth2Error(e.response?.data?.detail || '两步验证已失效，请重新登录')
+            await clearOAuth2RouteQuery()
+        } finally {
+            oauth2Completing.value = false
+            loading.value = false
+        }
+        return
+    }
+
+    if (typeof oauth2Error === 'string' && oauth2Error) {
+        await clearOAuth2RouteQuery()
+        await showOAuth2Error(
+            OAUTH2_ERROR_MESSAGES[oauth2Error] || 'OAuth2 登录失败，请稍后重试',
+        )
     }
 }
 
@@ -667,7 +852,8 @@ onMounted(async () => {
     if (branding.value.hide_login_sso && activeTab.value === 'sso') {
         activeTab.value = 'password'
     }
-    fetchPublicConfig()
+    await fetchPublicConfig()
+    await handleOAuth2Redirect()
 })
 
 watch(() => branding.value.hide_login_sso, (hide) => {
@@ -687,7 +873,17 @@ const handleLogin = async () => {
     let payload: any = {}
     let endpoint = '/api/portal/auth/login'
 
-    if (activeTab.value === 'apikey') {
+    if (activeTab.value === 'oauth2') {
+        if (!oauth2LoginAvailable.value) { error.value = 'OAuth2 登录尚未配置完整，请联系管理员'; return }
+        const next = oauth2NextPath.value
+        loading.value = true
+        window.location.assign(
+            next
+                ? `/api/portal/auth/oauth2/login?next=${encodeURIComponent(next)}`
+                : '/api/portal/auth/oauth2/login'
+        )
+        return
+    } else if (activeTab.value === 'apikey') {
         if (!apiKey.value) { error.value = '请提供访问凭证'; return }
         payload = { api_key: apiKey.value }
     } else if (activeTab.value === 'password') {
@@ -718,6 +914,7 @@ const handleLogin = async () => {
     try {
         const response = await axios.post(endpoint, payload)
         if (response.data?.status === 'two_factor_required') {
+            twoFactorSource.value = 'local'
             isTwoFactorStep.value = true
             twoFactorToken.value = response.data.data?.two_factor_token || ''
             twoFactorUsername.value = response.data.data?.user_name || username.value
@@ -750,6 +947,22 @@ const handleLogin = async () => {
     :class="[`login-theme-${activeThemeId}`, activeThemeMeta.isLightStage ? 'is-light-stage' : 'is-dark-stage']"
     :data-login-theme="activeThemeId"
   >
+    <!-- OAuth2 回调换会话：首帧就接管整页，避免先渲染登录表单再跳后台 -->
+    <div
+      v-if="oauth2Completing"
+      data-oauth2-handoff
+      role="status"
+      aria-live="polite"
+      class="fixed inset-0 z-[190] flex flex-col items-center justify-center bg-slate-950 text-white"
+    >
+      <span
+        class="h-8 w-8 rounded-full border-2 border-white/20 border-t-white animate-spin"
+        aria-hidden="true"
+      ></span>
+      <p class="mt-4 text-sm font-semibold">正在完成 OAuth2 登录</p>
+      <p class="mt-1 text-xs text-slate-400">正在验证身份并建立会话，请稍候…</p>
+    </div>
+
     <!-- 8 套主题统一 Canvas 视觉引擎 -->
     <LoginThemeBackdrop
       :theme="activeThemeId"
@@ -1040,23 +1253,35 @@ const handleLogin = async () => {
 
               <!-- 常规登录 Tabs：仅在非 2FA、非注册阶段且有多种登录方式时展示 -->
               <div
-                v-if="!isTwoFactorStep && !isRegisterStep && loginTabs.length > 1"
-                class="flex gap-1 rounded-xl bg-slate-900/[0.055] border border-slate-900/[0.07] p-1 mb-5 xl:mb-6"
+                v-if="!isTwoFactorStep && !isRegisterStep && !oauth2Completing && loginTabs.length > 1"
+                class="flex gap-1 overflow-x-auto rounded-xl bg-slate-900/[0.055] border border-slate-900/[0.07] p-1 mb-5 xl:mb-6"
               >
-                <button
+              <button
                   v-for="tab in loginTabs"
                   :key="tab.id"
                   type="button"
                   @click="activeTab = tab.id as any"
-                  class="flex-1 rounded-lg py-2 px-2.5 text-xs sm:text-[13px] font-medium transition-all cursor-pointer"
+                  :title="tab.name"
+                  :aria-label="tab.name"
+                  class="min-w-[3.5rem] flex-1 whitespace-nowrap rounded-lg py-2 px-1 text-[11px] sm:px-1.5 sm:text-[13px] font-medium transition-all cursor-pointer"
                   :class="activeTab === tab.id ? 'bg-white/95 text-slate-950 font-semibold shadow-sm' : 'text-slate-500 hover:text-slate-800'"
                 >
-                  {{ tab.name }}
+                  {{ loginTabLabel(tab) }}
                 </button>
               </div>
 
+              <!-- OAuth2 回调完成中：只显示进度，避免用户在会话建立期间重复提交 -->
+              <div
+                v-if="oauth2Completing"
+                class="rounded-xl border border-slate-900/10 bg-white/70 px-4 py-6 text-center animate-fade-slide-up"
+              >
+                <span class="inline-block w-5 h-5 border-2 border-slate-900/20 border-t-slate-900 rounded-full animate-spin"></span>
+                <p class="mt-3 text-sm font-semibold text-slate-800">正在完成 OAuth2 登录</p>
+                <p class="mt-1 text-xs text-slate-500">正在验证身份并建立会话，请稍候…</p>
+              </div>
+
               <!-- 常规登录表单 -->
-              <form v-if="!isTwoFactorStep && !isRegisterStep" @submit.prevent="handleLogin" class="space-y-4 xl:space-y-5">
+              <form v-if="!isTwoFactorStep && !isRegisterStep && !oauth2Completing" @submit.prevent="handleLogin" class="space-y-4 xl:space-y-5">
                 <div class="space-y-4">
                   <div v-if="activeTab === 'password' || activeTab === 'sso' || activeTab === 'ldap'" class="space-y-4 animate-fade-slide-up">
                     <!-- SSO 凭据方式切换：后台只开了一种就不渲染（一个选项的切换器没意义），
@@ -1136,6 +1361,32 @@ const handleLogin = async () => {
                       ></textarea>
                     </div>
                   </div>
+
+                  <div v-if="activeTab === 'oauth2'" class="animate-fade-slide-up space-y-3">
+                    <div class="rounded-xl border border-slate-900/10 bg-white/70 p-4">
+                      <div class="flex items-center gap-2">
+                        <span class="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-sky-300">
+                          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M12 3l7 4v5c0 5-3.5 8.5-7 9-3.5-.5-7-4-7-9V7l7-4z" />
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M9.5 12.5l1.8 1.8 3.7-4" />
+                          </svg>
+                        </span>
+                        <div>
+                          <p class="text-sm font-semibold text-slate-800">OAuth2 授权登录</p>
+                          <p class="text-[11px] text-slate-500">由企业身份提供方完成身份验证</p>
+                        </div>
+                      </div>
+                      <p class="mt-3 text-xs leading-relaxed text-slate-500">
+                        点击后将跳转到身份提供方的授权页面。登录成功后自动返回平台，平台不会接触你在身份提供方输入的密码。
+                      </p>
+                    </div>
+                    <div
+                      v-if="!oauth2LoginAvailable"
+                      class="rounded-lg border border-amber-200/80 bg-amber-50/90 p-3 text-[11px] text-amber-800"
+                    >
+                      OAuth2 登录尚未配置完整，请联系管理员。
+                    </div>
+                  </div>
                 </div>
 
                 <div v-if="error" class="p-3 bg-red-50/90 border border-red-200/80 text-red-700 text-xs rounded-xl flex items-center gap-2 animate-shake">
@@ -1147,10 +1398,10 @@ const handleLogin = async () => {
                   type="submit"
                   class="login-submit-btn w-full text-white rounded-xl py-3 text-sm font-semibold transition-all active:scale-[0.985] disabled:opacity-65 disabled:cursor-not-allowed flex justify-center items-center gap-2 cursor-pointer"
                   :class="`submit-${activeThemeMeta.submitVariant}`"
-                  :disabled="loading || (activeTab === 'sso' && !ssoAvailable) || (activeTab === 'ldap' && !ldapLoginAvailable)"
+                  :disabled="loading || (activeTab === 'sso' && !ssoAvailable) || (activeTab === 'ldap' && !ldapLoginAvailable) || (activeTab === 'oauth2' && !oauth2LoginAvailable)"
                 >
                   <span v-if="loading" class="w-4 h-4 border-2 border-white/30 border-t-white rounded-full animate-spin mr-1"></span>
-                  <span>{{ loading ? '连接中...' : (activeTab === 'sso' ? '统一认证登录' : activeTab === 'ldap' ? '使用企业账号登录' : activeTab === 'apikey' ? '使用密钥进入' : '进入工作台') }}</span>
+                  <span>{{ loading ? '连接中...' : (activeTab === 'sso' ? '统一认证登录' : activeTab === 'ldap' ? '使用企业账号登录' : activeTab === 'oauth2' ? '使用 OAuth2 登录' : activeTab === 'apikey' ? '使用密钥进入' : '进入工作台') }}</span>
                   <svg v-if="!loading" class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M5 12h14m-6-6l6 6-6 6" />
                   </svg>
@@ -1191,7 +1442,7 @@ const handleLogin = async () => {
               </form>
 
               <!-- 两步验证 (2FA) 动态码输入表单 -->
-              <form v-else-if="isTwoFactorStep" @submit.prevent="handleTwoFactorLogin" class="space-y-5 animate-fade-slide-up">
+              <form v-else-if="isTwoFactorStep && !oauth2Completing" @submit.prevent="handleTwoFactorLogin" class="space-y-5 animate-fade-slide-up">
                 <div class="p-3.5 bg-white/70 rounded-xl border border-slate-900/10 flex items-center gap-3">
                   <div class="w-9 h-9 rounded-lg bg-slate-900 text-sky-300 flex items-center justify-center flex-shrink-0 shadow-sm">
                     <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -1244,7 +1495,7 @@ const handleLogin = async () => {
                     @click="cancelTwoFactor"
                     class="text-xs text-slate-500 hover:text-slate-800 transition-colors inline-flex items-center gap-1 font-medium cursor-pointer"
                   >
-                    <span>← 返回修改账号密码</span>
+                    <span>{{ twoFactorBackLabel }}</span>
                   </button>
                 </div>
               </form>

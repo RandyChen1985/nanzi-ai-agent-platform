@@ -439,7 +439,7 @@
           @remove="removeWidget"
           @duplicate="duplicateWidget"
           @configure="openWidgetConfig"
-          @update-widget="updateWidget"
+          @update-widget="handleCanvasUpdateWidget"
           @open-catalog="catalogOpen = true"
           @open-item="openItem"
           @open-tasks="openTasks"
@@ -1152,7 +1152,21 @@ function syncPendingFocusDurationsFromViews() {
   }
 }
 
+function guardLayoutEditableOrToast(): boolean {
+  if (layoutLoadFailed.value && !editing.value) {
+    showToast({ title: "布局尚未加载成功，请先点击「重试加载布局」或「恢复默认」后再操作", type: "warning" })
+    return false
+  }
+  return true
+}
+
+function handleCanvasUpdateWidget(widget: WorkbenchWidget, autoSave?: boolean) {
+  if (!guardLayoutEditableOrToast()) return
+  updateWidget(widget, autoSave)
+}
+
 function openWidgetConfig(widget: WorkbenchWidget) {
+  if (!guardLayoutEditableOrToast()) return
   configSaveSeq += 1
   const focusState =
     widget.type === "focus_countdown" ? getWorkbenchPersonalState(widget.id) : undefined
@@ -1182,6 +1196,7 @@ function closeConfigDrawer() {
 }
 
 async function onSaveWidgetConfig(nextWidget: WorkbenchWidget) {
+  if (!guardLayoutEditableOrToast()) return
   const saveSeq = ++configSaveSeq
   const isFocusWidget = nextWidget.type === "focus_countdown"
   const minutes = Math.round(Number(nextWidget.config?.focus_minutes))
@@ -1334,7 +1349,7 @@ function handleWorkbenchKeydown(event: KeyboardEvent) {
     closeSaveTemplateDialog()
     return
   }
-  if (!editing.value || anyWorkbenchDialogOpen()) return
+  if (activeTab.value !== "workbench" || !editing.value || anyWorkbenchDialogOpen()) return
   const target = event.target as HTMLElement | null
   if (target?.closest("input, textarea, select, [contenteditable='true']")) return
   if (!event.metaKey && !event.ctrlKey) return
@@ -1766,6 +1781,7 @@ onBeforeRouteLeave(async () => {
 })
 
 async function pinShareToWorkbench(share: FileShareItem) {
+  if (!guardLayoutEditableOrToast()) return
   const widget = createDefaultWidget("embed_web")
   widget.title = share.file_name || "实时分享看板"
   widget.config = {

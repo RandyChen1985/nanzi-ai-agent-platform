@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { agentOwnAvatarUrl } from '@/utils/agentAvatar'
+import { getAgentModelIssueBadge } from '@/utils/agentModelIssue'
 
 type FilterCategory = 'all' | 'starred' | 'team' | 'system' | 'custom'
 
@@ -610,7 +611,7 @@ onUnmounted(() => {
                 ? 'bg-gray-100/90 dark:bg-gray-700/70'
                 : 'hover:bg-gray-50 dark:hover:bg-gray-700/50',
           ]"
-          :title="agent.description || agent.display_name"
+          :title="getAgentModelIssueBadge(agent.model_issue)?.tooltip || agent.description || agent.display_name"
           @mouseenter="focusedId = String(agent.id)"
           @click.stop="handleSelectExpert(agent.id)"
         >
@@ -645,6 +646,17 @@ onUnmounted(() => {
           </div>
 
           <div class="flex items-center gap-1 shrink-0">
+            <span
+              v-if="getAgentModelIssueBadge(agent.model_issue)"
+              data-testid="expert-model-issue-badge"
+              class="px-1.5 py-0.5 rounded text-[10px] font-semibold border whitespace-nowrap"
+              :class="getAgentModelIssueBadge(agent.model_issue)?.severity === 'error'
+                ? 'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70'
+                : 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800/70'"
+              :title="getAgentModelIssueBadge(agent.model_issue)?.tooltip"
+            >
+              {{ getAgentModelIssueBadge(agent.model_issue)?.label }}
+            </span>
             <span
               v-if="agent.is_expert_team_lead"
               class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300"

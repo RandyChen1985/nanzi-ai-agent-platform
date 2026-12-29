@@ -145,6 +145,14 @@ def test_widgets_whose_header_holds_content_controls_keep_them_reachable():
     embed = _read(WORKBENCH / "WorkbenchEmbedWebWidget.vue")
     assert 'data-testid="embed-hidden-header-actions"' in embed
     assert 'data-testid="embed-hidden-header-floating-actions"' in embed
+    floating = re.search(
+        r'<div[^>]*data-testid="embed-hidden-header-floating-actions"[^>]*>', embed, re.S
+    )
+    assert floating, "嵌入组件缺少隐藏头浮标"
+    floating_tag = floating.group(0)
+    assert "opacity-10" in floating_tag
+    assert "hover:opacity-100" in floating_tag
+    assert "focus-within:opacity-100" in floating_tag
 
     agents = _read(WORKBENCH / "WorkbenchAgents.vue")
     assert "first:border-t-0" in agents

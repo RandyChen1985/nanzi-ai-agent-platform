@@ -153,6 +153,7 @@ function previewColSpanClass(span: WorkbenchWidgetSpan): string {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === "Escape" && props.visible) emit("close")
 }
 

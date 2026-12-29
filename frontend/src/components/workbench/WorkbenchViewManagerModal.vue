@@ -212,6 +212,7 @@ function onNameChange(viewId: string, event: Event) {
     target.value = props.views.find((view) => view.id === viewId)?.name || ""
     return
   }
+  target.value = name
   emit("rename", viewId, name)
 }
 
@@ -222,6 +223,7 @@ function onNameEnter(event: KeyboardEvent) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing || event.keyCode === 229) return
   if (event.key === "Escape" && props.visible) emit("close")
 }
 

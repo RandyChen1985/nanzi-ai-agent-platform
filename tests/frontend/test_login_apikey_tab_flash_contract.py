@@ -66,7 +66,7 @@ def test_tab_strip_is_hidden_when_only_one_method_is_available():
     """
     source = _normalized()
 
-    assert 'v-if="!isTwoFactorStep && !isRegisterStep && loginTabs.length > 1"' in source
+    assert 'v-if="!isTwoFactorStep && !isRegisterStep && !oauth2Completing && loginTabs.length > 1"' in source
     # 副标题不能再说「选择认证方式」——此时没得选
     assert "loginTabs.value.length === 1" in source
 

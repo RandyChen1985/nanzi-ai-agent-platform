@@ -576,9 +576,11 @@ export function handleModelFallbackEvent<T extends AgentStreamMessage>(
 ): void {
   const primaryModel = String(data.primary_model || "unknown");
   const fallbackModel = String(data.fallback_model || "unknown");
+  const reason = String(data.reason || "").trim();
+  const reasonText = reason || "调用失败";
   const notice = String(
     data.content ||
-      `> 主模型 \`${primaryModel}\` 调用失败，本次回答由 fallback 模型 \`${fallbackModel}\` 生成。\n\n`,
+      `> ⚠️ 主模型 \`${primaryModel}\` ${reasonText}，本次回答由 fallback 模型 \`${fallbackModel}\` 生成。\n\n`,
   );
   if (!notice || msg.fallbackNotice === notice.trim()) return;
 
@@ -590,7 +592,7 @@ export function handleModelFallbackEvent<T extends AgentStreamMessage>(
   addLog(msg, {
     id: `model_fallback_${fallbackModel}`,
     title: "⚠️ 已切换 fallback 模型",
-    details: `主模型 ${primaryModel} 调用失败，当前回答由 fallback 模型 ${fallbackModel} 生成。`,
+    details: `主模型 ${primaryModel} ${reasonText}，当前回答由 fallback 模型 ${fallbackModel} 生成。`,
     status: "warning",
     category: "model",
   });

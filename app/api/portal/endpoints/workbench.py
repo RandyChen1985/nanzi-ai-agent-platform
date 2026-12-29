@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,6 +23,7 @@ from app.services.workbench_personal_state_service import (
     cache_personal_widget_layout_types,
     get_cached_personal_widget_layout_snapshot,
     get_personal_state,
+    invalidate_personal_widget_layout_cache,
 )
 from app.services.workbench_layout_service import (
     MAX_REPORT_METRICS_BATCH,
@@ -32,6 +33,8 @@ from app.services.workbench_layout_service import (
     WorkbenchLayoutValidationError,
     normalize_and_validate_layout,
     personal_widget_types_from_views,
+    pop_deferred_personal_actions,
+    run_deferred_personal_actions_now,
 )
 from app.services.workbench_template_service import WorkbenchTemplateService
 
@@ -89,21 +92,25 @@ async def _ensure_personal_widget_writable(
         )
     widget_type = _find_personal_widget_type(layout, widget_id)
     state_version = layout.get("_layout_state_version")
-    if redis is not None and state_version is not None:
-        written = await cache_personal_widget_layout_types(
-            redis,
-            user_id,
-            personal_widget_types_from_views(layout.get("views") or []),
-            version=state_version,
-        )
-        if not written:
-            # 读到的数据库快照可能已被更新的保存覆盖；回填被版本门控拒绝时，
-            # 必须以当前缓存中的完整快照为准，不能用旧快照授权已移除的卡片。
-            latest_snapshot = await get_cached_personal_widget_layout_snapshot(
-                redis, user_id
+    if redis is not None:
+        if state_version is not None:
+            written = await cache_personal_widget_layout_types(
+                redis,
+                user_id,
+                personal_widget_types_from_views(layout.get("views") or []),
+                version=state_version,
             )
-            if latest_snapshot is not None:
-                widget_type = latest_snapshot.widget_types.get(widget_id)
+            if not written:
+                # 读到的数据库快照可能已被更新的保存覆盖；回填被版本门控拒绝时，
+                # 必须以当前缓存中的完整快照为准，不能用旧快照授权已移除的卡片。
+                latest_snapshot = await get_cached_personal_widget_layout_snapshot(
+                    redis, user_id
+                )
+                if latest_snapshot is not None:
+                    widget_type = latest_snapshot.widget_types.get(widget_id)
+        elif layout.get("customized") is False:
+            # 布局行已重置删除时清理可能残留的旧归属缓存，避免重置失败回写导致脏缓存长期生效。
+            await invalidate_personal_widget_layout_cache(redis, user_id)
     if widget_type is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -181,6 +188,11 @@ async def save_workbench_layout(
             default_view_id=default_view_id,
             expected_revision=payload.revision,
         )
+        deferred_actions = pop_deferred_personal_actions(db)
+        if hasattr(db, "commit"):
+            await db.commit()
+        if deferred_actions:
+            await run_deferred_personal_actions_now(deferred_actions)
     except WorkbenchLayoutValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except WorkbenchLayoutConflictError as exc:
@@ -226,6 +238,11 @@ async def reset_workbench_layout(
         data = await WorkbenchLayoutService.reset_layout(
             db, user_id=user_id, expected_revision=revision
         )
+        deferred_actions = pop_deferred_personal_actions(db)
+        if hasattr(db, "commit"):
+            await db.commit()
+        if deferred_actions:
+            await run_deferred_personal_actions_now(deferred_actions)
     except WorkbenchLayoutConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except WorkbenchLayoutStorageUnavailableError as exc:
@@ -269,6 +286,8 @@ async def save_workbench_template(
         )
     except WorkbenchLayoutValidationError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except WorkbenchLayoutConflictError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     except WorkbenchLayoutStorageUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
@@ -282,7 +301,7 @@ async def save_workbench_template(
     summary="删除我的工作台模板",
 )
 async def delete_workbench_template(
-    template_id: int,
+    template_id: int = Path(..., ge=1, le=9223372036854775807),
     user_info: Dict[str, Any] = Depends(require_api_key),
     db: AsyncSession = Depends(get_db_session),
 ):
@@ -291,6 +310,10 @@ async def delete_workbench_template(
         deleted = await WorkbenchTemplateService.delete_template(
             db, user_id=user_id, template_id=template_id
         )
+    except WorkbenchLayoutConflictError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+        ) from exc
     except WorkbenchLayoutStorageUnavailableError as exc:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)

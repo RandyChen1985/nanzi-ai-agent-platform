@@ -716,10 +716,16 @@ def _build_model_config_log(
     def _model_text(label: str, info: RuntimeModelInfo) -> str:
         context_size = getattr(info, "context_size", None) or "未返回"
         output_tokens = getattr(info, "max_output_tokens", None) or "未返回"
+        fallback_suffix = ""
+        if getattr(info, "is_fallback", False):
+            reason = str(getattr(info, "fallback_reason", None) or "").strip()
+            fallback_suffix = (
+                f"，已自动回退（原因：{reason}）" if reason else "，已自动回退"
+            )
         return (
             f"{label}：{getattr(info, 'effective_model_id', None)}（配置：{getattr(info, 'configured_model', None)}，"
             f"来源：{getattr(info, 'source', None)}，上下文：{context_size}，"
-            f"最大输出：{output_tokens}，状态：{getattr(info, 'resolution_status', None)}）"
+            f"最大输出：{output_tokens}，状态：{getattr(info, 'resolution_status', None)}{fallback_suffix}）"
         )
 
     details = _model_text("主模型", runtime_model_info)
@@ -1393,6 +1399,7 @@ class AgentService:
                 execution_options=execution_options,
                 model_override=model_override,
                 phase=phase,
+                probe_only=True,
             )
         except Exception as exc:
             configured_model = str(

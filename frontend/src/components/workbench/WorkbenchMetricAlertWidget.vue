@@ -33,6 +33,21 @@
       <div v-if="notice" class="mb-2 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
         {{ notice }}
       </div>
+      <div
+        v-if="errorMsg"
+        class="mb-2 flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1 break-words">{{ errorMsg }}</span>
+        <button
+          type="button"
+          class="shrink-0 font-semibold underline disabled:opacity-50"
+          :disabled="loading"
+          @click="loadSubs"
+        >
+          重试
+        </button>
+      </div>
 
       <div v-if="loading && !subs.length" class="space-y-2">
         <div class="h-12 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
@@ -57,11 +72,11 @@
           <div class="flex shrink-0 items-center gap-1">
             <button
               type="button"
-              class="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-600 hover:border-primary/40 hover:text-primary dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-              :disabled="runningSubId === sub.subscription_id"
+              class="rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[11px] font-medium text-gray-600 hover:border-primary/40 hover:text-primary disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+              :disabled="runningSubIds.has(sub.subscription_id)"
               @click="runSub(sub)"
             >
-              {{ runningSubId === sub.subscription_id ? "巡检中…" : "巡检" }}
+              {{ runningSubIds.has(sub.subscription_id) ? "巡检中…" : "巡检" }}
             </button>
             <button
               v-if="sub.last_error"
@@ -84,7 +99,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
@@ -107,8 +122,10 @@ defineEmits<{
 
 const subs = ref<ReportSubscriptionItem[]>([])
 const loading = ref(false)
-const runningSubId = ref<number | null>(null)
+const runningSubIds = ref<Set<number>>(new Set())
 const notice = ref("")
+const errorMsg = ref("")
+let loadSeq = 0
 
 const limit = computed(() => Math.max(3, Math.min(12, props.widget.config?.limit || 5)))
 const visibleSubs = computed(() => subs.value.slice(0, limit.value))
@@ -127,28 +144,42 @@ function rowTone(sub: ReportSubscriptionItem): string {
 }
 
 async function loadSubs() {
+  const seq = ++loadSeq
   loading.value = true
+  errorMsg.value = ""
   try {
     const res = await axios.get("/api/v1/tasks/report-subscriptions")
+    if (seq !== loadSeq) return
     const raw = res.data?.data || []
     subs.value = Array.isArray(raw) ? raw : []
-  } catch {
-    subs.value = []
+  } catch (err: any) {
+    if (seq !== loadSeq) return
+    const detail = err?.response?.data?.detail
+    errorMsg.value =
+      typeof detail === "string" && detail.trim() ? detail : "暂时无法获取指标订阅监控"
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 async function runSub(sub: ReportSubscriptionItem) {
-  runningSubId.value = sub.subscription_id
+  if (runningSubIds.value.has(sub.subscription_id)) return
+  const next = new Set(runningSubIds.value)
+  next.add(sub.subscription_id)
+  runningSubIds.value = next
   notice.value = ""
+  errorMsg.value = ""
   try {
     await axios.post(`/api/v1/tasks/report-subscriptions/${sub.subscription_id}/run`)
     notice.value = `已触发「${sub.name}」立即巡检`
-  } catch {
-    notice.value = `触发「${sub.name}」巡检失败`
+  } catch (err: any) {
+    const detail = err?.response?.data?.detail
+    errorMsg.value =
+      typeof detail === "string" && detail.trim() ? detail : `触发「${sub.name}」巡检失败`
   } finally {
-    runningSubId.value = null
+    const after = new Set(runningSubIds.value)
+    after.delete(sub.subscription_id)
+    runningSubIds.value = after
   }
 }
 
@@ -161,5 +192,9 @@ if (refreshToken) {
 
 onMounted(() => {
   void loadSubs()
+})
+
+onBeforeUnmount(() => {
+  loadSeq += 1
 })
 </script>

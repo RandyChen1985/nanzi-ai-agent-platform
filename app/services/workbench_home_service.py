@@ -159,7 +159,11 @@ def _dedupe_conversations(items: Iterable[Dict[str, Any]]) -> List[Dict[str, Any
 
 
 def _next_scheduled(task_items: Sequence[Dict[str, Any]]) -> Dict[str, Any] | None:
-    scheduled = [item for item in task_items if item.get("next_run_at")]
+    scheduled = [
+        item
+        for item in task_items
+        if item.get("next_run_at") and item.get("status") != "stopped"
+    ]
     return min(scheduled, key=lambda item: str(item.get("next_run_at"))) if scheduled else None
 
 
@@ -246,11 +250,43 @@ def _status(items: Sequence[Any]) -> str:
     return "ok" if items else "empty"
 
 
-async def _safe_load(name: str, loader) -> tuple[Any, str]:
+def _try_savepoint(db: Any):
+    """兼容真实 AsyncSession 与测试假 Session；跳过 AsyncMock 等协程替身。"""
+    if db is None:
+        return None
+    begin_nested = getattr(db, "begin_nested", None)
+    if not callable(begin_nested) or inspect.iscoroutinefunction(begin_nested):
+        return None
+    candidate = begin_nested()
+    if inspect.isawaitable(candidate) and not hasattr(candidate, "__aenter__"):
+        close = getattr(candidate, "close", None)
+        if callable(close):
+            close()
+        return None
+    if hasattr(candidate, "__aenter__") and hasattr(candidate, "__aexit__"):
+        return candidate
+    return None
+
+
+async def _safe_load(
+    name: str,
+    loader,
+    *,
+    db: AsyncSession | None = None,
+) -> tuple[Any, str]:
     try:
-        value = loader()
-        if inspect.isawaitable(value):
-            value = await value
+        savepoint = _try_savepoint(db)
+        if savepoint is not None:
+            # PostgreSQL 下任意 SQL 报错都会把整个事务置为 aborted；用 SAVEPOINT 隔离单源查询，
+            # 防止某个卡片源异常导致后续数据源全部级联失败。
+            async with savepoint:
+                value = loader()
+                if inspect.isawaitable(value):
+                    value = await value
+        else:
+            value = loader()
+            if inspect.isawaitable(value):
+                value = await value
         return value, _status(value if isinstance(value, Sequence) else [value] if value else [])
     except Exception:
         logger.warning("Workbench source %s failed", name, exc_info=True)
@@ -306,6 +342,7 @@ async def _load_tasks(
         else:
             status_key = "stopped"
             subtitle = "定时任务 · 已暂停"
+        occurred_ts = row.last_run_at or row.updated_at or row.created_at
         items.append(
             {
                 "id": f"task:{row.id}",
@@ -313,13 +350,14 @@ async def _load_tasks(
                 "type": "task_failure" if is_failed else "scheduled_task",
                 "title": row.name,
                 "subtitle": subtitle,
-                "occurred_at": (row.last_run_at or row.updated_at or row.created_at).isoformat(),
+                "occurred_at": occurred_ts.isoformat() if occurred_ts else "",
                 "status": status_key,
                 "severity": "critical" if is_failed else "info",
                 "action": "open_task_log" if is_failed else "open_task",
                 "target": {"task_id": row.id, "run_id": row.last_run_id},
                 "needs_attention": is_failed,
-                "next_run_at": row.next_run_at.isoformat() if row.next_run_at else None,
+                # 已暂停任务在库里可能残留过期的 next_run_at，不能抢占「下次执行」。
+                "next_run_at": row.next_run_at.isoformat() if (is_active and row.next_run_at) else None,
             }
         )
     return items
@@ -653,8 +691,10 @@ async def _count_memory_items(user_id: int) -> int:
 async def _count_month_tokens(db: AsyncSession, user: Mapping[str, Any], now: datetime) -> int:
     from app.models.audit import AgentExecutionHistory
 
+    username = str(user.get("user_name") or user.get("username") or "").strip()
+    if not username:
+        return 0
     month_start = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
-    username = str(user.get("user_name") or "")
     stmt = select(func.coalesce(func.sum(AgentExecutionHistory.total_tokens), 0)).where(
         AgentExecutionHistory.created_at >= month_start,
         AgentExecutionHistory.created_at <= now,
@@ -760,11 +800,18 @@ async def _load_personal_resources(
 ) -> List[Dict[str, Any]]:
     cards: Dict[str, Dict[str, Any]] = {}
 
-    async def _put(key: str, loader):
+    async def _put(key: str, loader, *, uses_db: bool = True):
         try:
-            value = loader()
-            if inspect.isawaitable(value):
-                value = await value
+            savepoint = _try_savepoint(db) if uses_db else None
+            if savepoint is not None:
+                async with savepoint:
+                    value = loader()
+                    if inspect.isawaitable(value):
+                        value = await value
+            else:
+                value = loader()
+                if inspect.isawaitable(value):
+                    value = await value
             cards[key] = _resource_card(key, value=int(value or 0))
         except Exception:
             logger.warning("Workbench personal resource %s failed", key, exc_info=True)
@@ -772,14 +819,40 @@ async def _load_personal_resources(
 
     await _put("knowledge", lambda: _count_accessible_knowledge_bases(db, user))
     await _put("datasets", lambda: _count_accessible_metadata_datasets(db, user))
-    await _put("memory", lambda: _count_memory_items(user_id))
+    await _put("memory", lambda: _count_memory_items(user_id), uses_db=False)
     await _put("tokens", lambda: _count_month_tokens(db, user, now))
     await _put("data", lambda: _count_data_portal_reports(db, user_id, role_ids))
-    await _put("skills", lambda: _count_personal_skills(user))
+    await _put("skills", lambda: _count_personal_skills(user), uses_db=False)
     await _put("mcp", lambda: _count_personal_mcp(db, user_id))
     await _put("tasks", lambda: _count_personal_tasks(db, user_id))
     await _put("inbox", lambda: _count_inbox_unread(db, user_id))
     return _normalize_personal_resources([cards[spec["key"]] for spec in PERSONAL_RESOURCE_DEFS])
+
+
+async def _enrich_scenario_user(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    user: Mapping[str, Any],
+) -> Mapping[str, Any]:
+    """require_api_key 返回的 user 不含 permissions.menus；非管理员按需回源菜单权限供 _load_scenarios 判定。"""
+    if user.get("role") == "admin":
+        return user
+    if (user.get("permissions") or {}).get("menus") is not None:
+        return user
+    try:
+        from app.services.permission_service import PermissionService
+
+        savepoint = _try_savepoint(db)
+        if savepoint is not None:
+            async with savepoint:
+                menus = list(await PermissionService(db).get_user_menu_codes(int(user_id)))
+        else:
+            menus = list(await PermissionService(db).get_user_menu_codes(int(user_id)))
+        return {**user, "permissions": {**(user.get("permissions") or {}), "menus": menus}}
+    except Exception:
+        logger.warning("Workbench scenario menu lookup failed for user_id=%s", user_id, exc_info=True)
+        return user
 
 
 class WorkbenchHomeService:
@@ -794,22 +867,30 @@ class WorkbenchHomeService:
     ) -> Dict[str, Any]:
         current_time = now or datetime.now()
         notifications, notification_status = await _safe_load(
-            "notifications", lambda: _load_notifications(db, user_id)
+            "notifications", lambda: _load_notifications(db, user_id), db=db
         )
-        tasks, task_status = await _safe_load("tasks", lambda: _load_tasks(db, user_id, user))
+        tasks, task_status = await _safe_load(
+            "tasks", lambda: _load_tasks(db, user_id, user), db=db
+        )
         task_runs, task_run_status = await _safe_load(
-            "task_runs", lambda: _load_recent_task_runs(db, user_id, user)
+            "task_runs", lambda: _load_recent_task_runs(db, user_id, user), db=db
         )
         portal, portal_status = await _safe_load(
             "reports",
             lambda: _load_portal_activity(db, user_id, role_ids, current_time),
+            db=db,
         )
         conversations, conversation_status = await _safe_load(
-            "conversations", lambda: _load_conversations(db, user_id)
+            "conversations", lambda: _load_conversations(db, user_id), db=db
         )
         running_items, running_status = await _load_running_items(db, user_id)
-        agents, agent_status = await _safe_load("agents", lambda: _load_agents(db, user))
-        scenarios, scenario_status = await _safe_load("scenarios", lambda: _load_scenarios(user))
+        agents, agent_status = await _safe_load(
+            "agents", lambda: _load_agents(db, user), db=db
+        )
+        scenario_user = await _enrich_scenario_user(db, user_id=user_id, user=user)
+        scenarios, scenario_status = await _safe_load(
+            "scenarios", lambda: _load_scenarios(scenario_user)
+        )
         personal_resources = await _load_personal_resources(
             db,
             user_id=user_id,

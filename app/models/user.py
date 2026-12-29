@@ -19,6 +19,7 @@ USER_STATUS_PENDING_REVIEW = 2
 AUTH_SOURCE_LOCAL = "local"
 AUTH_SOURCE_LDAP = "ldap"
 AUTH_SOURCE_SSO = "sso"
+AUTH_SOURCE_OAUTH2 = "oauth2"
 
 
 class User(Base):

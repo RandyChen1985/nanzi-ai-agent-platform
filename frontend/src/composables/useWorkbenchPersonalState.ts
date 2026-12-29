@@ -345,7 +345,28 @@ function currentPersonalStateUserPrefix(): string {
   return userId
 }
 
+function migrateAnonymousPersonalStates(): void {
+  const userId = currentPersonalStateUserPrefix()
+  if (!userId) return
+  for (const [key, state] of [...personalStates.entries()]) {
+    if (!key.startsWith(":")) continue
+    const widgetId = key.slice(1)
+    const nextKey = `${userId}:${widgetId}`
+    personalStates.delete(key)
+    if (!personalStates.has(nextKey)) {
+      personalStates.set(nextKey, state)
+    } else {
+      personalStateInvalidators.get(state)?.()
+    }
+  }
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("nanzi:user-info-updated", migrateAnonymousPersonalStates)
+}
+
 function personalStateCacheKey(widgetId: string): string {
+  migrateAnonymousPersonalStates()
   const userId = currentPersonalStateUserPrefix()
   return `${userId}:${widgetId}`
 }
@@ -368,6 +389,7 @@ export function clearWorkbenchPersonalStates(): void {
  * 防止后续刷新仍向后端请求已删卡片或残留旧内存状态。
  */
 export function pruneWorkbenchPersonalStates(aliveWidgetIds: Iterable<string>): void {
+  migrateAnonymousPersonalStates()
   const alive = new Set<string>()
   for (const id of aliveWidgetIds) {
     if (typeof id === "string" && id.trim()) alive.add(id)
@@ -389,6 +411,7 @@ export function pruneWorkbenchPersonalStates(aliveWidgetIds: Iterable<string>): 
 export async function reloadAllWorkbenchPersonalStates(
   widgetIds?: Iterable<string>,
 ): Promise<void> {
+  migrateAnonymousPersonalStates()
   const targets: WorkbenchPersonalState[] = []
   if (widgetIds) {
     for (const widgetId of widgetIds) {

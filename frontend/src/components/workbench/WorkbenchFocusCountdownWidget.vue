@@ -32,9 +32,18 @@
 
     <div
       v-if="!personal.loaded"
-      class="flex flex-1 items-center justify-center px-4 py-6 text-center text-xs text-gray-400"
+      class="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-xs text-gray-400"
     >
-      {{ personal.loading ? "加载中…" : "个人数据暂时不可用，请点击上方重试" }}
+      <span>{{ personal.loading ? "加载中…" : "个人数据暂时不可用，请重试" }}</span>
+      <button
+        v-if="!personal.loading"
+        type="button"
+        class="rounded-md border border-gray-200 px-2.5 py-1 text-[11px] font-medium text-gray-600 hover:border-primary/40 hover:text-primary disabled:opacity-50 dark:border-gray-700 dark:text-gray-300"
+        :disabled="personal.pending"
+        @click="personal.load()"
+      >
+        重新加载
+      </button>
     </div>
 
     <div v-else class="flex flex-1 flex-col justify-between gap-2.5 p-3.5">
@@ -131,7 +140,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue"
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import { WORKBENCH_MAX_MILESTONES } from "@/constants/workbenchCatalog"
 import { useWorkbenchPersonalState } from "@/composables/useWorkbenchPersonalState"
 import type { WorkbenchMilestoneItem, WorkbenchWidget } from "@/types/workbench"
@@ -157,20 +166,9 @@ const newDate = ref(formatLocalDateOffset(7))
 
 const nowMs = ref(Date.now())
 let nowTimer: ReturnType<typeof setInterval> | null = null
-onMounted(() => {
-  nowTimer = setInterval(() => {
-    nowMs.value = Date.now()
-  }, 1000)
-})
-onBeforeUnmount(() => {
-  if (nowTimer !== null) {
-    clearInterval(nowTimer)
-    nowTimer = null
-  }
-})
 
 const todayLabel = computed(() => {
-  const now = new Date()
+  const now = new Date(nowMs.value)
   const weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
   return `${now.getMonth() + 1}月${now.getDate()}日 ${weekdays[now.getDay()] ?? ""}`
 })
@@ -189,6 +187,36 @@ const running = computed(
 const finished = computed(
   () => !running.value && (focus.value.finished || remainingSeconds.value <= 0),
 )
+
+function rescheduleClockTimer(isRunning: boolean) {
+  if (nowTimer !== null) {
+    clearInterval(nowTimer)
+    nowTimer = null
+  }
+  // 计时进行中按 1s 刷新倒计时；静止态降频至 60s 仅刷新日期基准，避免空闲空转。
+  nowTimer = setInterval(
+    () => {
+      nowMs.value = Date.now()
+    },
+    isRunning ? 1000 : 60_000,
+  )
+}
+
+onMounted(() => {
+  rescheduleClockTimer(running.value)
+})
+
+watch(running, (isRunning) => {
+  nowMs.value = Date.now()
+  rescheduleClockTimer(isRunning)
+})
+
+onBeforeUnmount(() => {
+  if (nowTimer !== null) {
+    clearInterval(nowTimer)
+    nowTimer = null
+  }
+})
 
 const clockDisplay = computed(() => {
   const mins = Math.floor(remainingSeconds.value / 60)
@@ -210,17 +238,28 @@ function resetTimer() {
   void personal.resetFocus()
 }
 
-function diffDays(targetDate: string): number {
-  const today = new Date()
+function diffDays(targetDate: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(targetDate || "").trim())
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const targetObj = new Date(year, month - 1, day)
+  if (
+    targetObj.getFullYear() !== year ||
+    targetObj.getMonth() !== month - 1 ||
+    targetObj.getDate() !== day
+  ) {
+    return null
+  }
+  const today = new Date(nowMs.value)
   const start = new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime()
-  const parts = targetDate.split("-").map(Number)
-  if (parts.length !== 3) return 0
-  const target = new Date(parts[0] || 2026, (parts[1] || 1) - 1, parts[2] || 1).getTime()
-  return Math.round((target - start) / 86400_000)
+  return Math.round((targetObj.getTime() - start) / 86400_000)
 }
 
 function countdownText(targetDate: string): string {
   const d = diffDays(targetDate)
+  if (d === null) return "日期无效"
   if (d === 0) return "就是今天"
   if (d > 0) return `剩 ${d} 天`
   return `已过 ${Math.abs(d)} 天`
@@ -228,7 +267,7 @@ function countdownText(targetDate: string): string {
 
 function countdownTone(targetDate: string): string {
   const d = diffDays(targetDate)
-  if (d < 0) return "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
+  if (d === null || d < 0) return "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
   if (d <= 3) return "bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300"
   return "bg-primary/10 text-primary"
 }

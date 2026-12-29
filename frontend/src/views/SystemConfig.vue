@@ -37,6 +37,7 @@ import {
   type ConfigSectionDef,
 } from '@/constants/configSchema'
 import { useToast } from '../composables/useToast'
+import { useConfirm } from '../composables/useConfirm'
 import LdapDiagnosticsDrawer from '../components/LdapDiagnosticsDrawer.vue'
 import LoginOptionsPanel from '../components/system/LoginOptionsPanel.vue'
 import ConfigChangesDrawer from '../components/system/ConfigChangesDrawer.vue'
@@ -183,6 +184,7 @@ type VectorHealth = {
 const redisVectorHealth = ref<VectorHealth | null>(null)
 
 const { showToast } = useToast()
+const { confirm } = useConfirm()
 
 /**
  * 测试 LDAP 连接。
@@ -1586,7 +1588,15 @@ const loginConfigItems = computed<ConfigItem[]>(() => {
 const visibleKeysByCat = computed(() => {
   const map = new Map<string, Set<string>>()
   for (const cat in configGroups.value) {
-    map.set(cat, new Set(getVisibleItems(configGroups.value[cat] || [], cat).map((it) => it.key)))
+    // login 由手写面板渲染；默认 forRender=true 会清空，命令面板于是把所有登录项
+    // 误判成「当前未生效」。命令面板需要的是可见键集合，按搜索口径取完整列表。
+    map.set(
+      cat,
+      new Set(
+        getVisibleItems(configGroups.value[cat] || [], cat, cat !== 'login')
+          .map((it) => it.key),
+      ),
+    )
   }
   return map
 })
@@ -1753,10 +1763,29 @@ const LDAP_CONDITIONAL_KEYS = new Set([
   'ldap_bind_password', 'ldap_tls_verify', 'ldap_timeout', 'ldap_user_filter',
 ])
 
+//: OAuth2 登录的配置项在总开关关闭时整块收起；自动建号的默认角色/初始状态
+//: 还要再受 auto_provision 控制。搜索与命令面板要跟随同样的可见性。
+const OAUTH2_CONDITIONAL_KEYS = new Set([
+  'oauth2_authorization_endpoint', 'oauth2_token_endpoint', 'oauth2_userinfo_endpoint',
+  'oauth2_client_id', 'oauth2_client_secret', 'oauth2_scopes',
+  'oauth2_identity_claim', 'oauth2_login_claim', 'oauth2_name_claim',
+  'oauth2_email_claim', 'oauth2_email_verified_claim', 'oauth2_auto_provision',
+  'oauth2_default_business_roles', 'oauth2_initial_status',
+])
+const OAUTH2_AUTO_PROVISION_KEYS = new Set([
+  'oauth2_default_business_roles', 'oauth2_initial_status',
+])
+
 const LOGIN_PARAM_PAGE_KEYS = new Set([
   'hide_login_apikey', 'yovole_sso_enabled', 'ldap_enabled',
   'ldap_server_url', 'ldap_server_protocol', 'ldap_base_dn', 'ldap_bind_dn',
   'ldap_bind_password', 'ldap_tls_verify', 'ldap_timeout', 'ldap_user_filter',
+  'oauth2_enabled', 'oauth2_authorization_endpoint', 'oauth2_token_endpoint',
+  'oauth2_userinfo_endpoint', 'oauth2_client_id', 'oauth2_client_secret',
+  'oauth2_scopes', 'oauth2_identity_claim', 'oauth2_login_claim',
+  'oauth2_name_claim', 'oauth2_email_claim', 'oauth2_email_verified_claim',
+  'oauth2_auto_provision',
+  'oauth2_default_business_roles', 'oauth2_initial_status',
   'miniprogram_enabled', 'user_registration_enabled', 'password_expire_days',
   'login_log_retention_days',
 ])
@@ -1766,6 +1795,63 @@ const ldapLoginOnInConfig = computed(() => {
   const item = configIndex.value.byKey.get('ldap_enabled')
   return (item?.value || '').trim() === 'true'
 })
+
+const oauth2LoginOnInConfig = computed(() => {
+  const item = configIndex.value.byKey.get('oauth2_enabled')
+  return (item?.value || '').trim() === 'true'
+})
+
+const oauth2AutoProvisionOnInConfig = computed(() => {
+  const item = configIndex.value.byKey.get('oauth2_auto_provision')
+  return (item?.value || '').trim() === 'true'
+})
+
+/**
+ * OAuth2 回调地址由后端按「系统配置 app_public_url → 环境变量 APP_PUBLIC_URL → 空」
+ * 计算后返回，前端不再用浏览器当前域名猜测，避免与真实 redirect_uri 不一致。
+ */
+const oauth2Meta = ref<{
+  callback_url: string
+  public_base_url: string
+  login_available: boolean
+} | null>(null)
+const oauth2CallbackUrl = computed(() => oauth2Meta.value?.callback_url || '')
+const oauth2LoginAvailableInMeta = computed<boolean | null>(() =>
+  oauth2Meta.value ? Boolean(oauth2Meta.value.login_available) : null,
+)
+
+const fetchOAuth2Meta = async () => {
+  try {
+    const res = await axios.get('/api/portal/system/configs/oauth2/meta')
+    oauth2Meta.value = res.data?.data || null
+  } catch {
+    // 取不到真实对外地址时宁可显示空态，也不能给管理员一个错误的回调地址。
+    oauth2Meta.value = null
+  }
+}
+
+const handleOAuth2TestLogin = async () => {
+  if (hasUnsavedConfigChanges.value) {
+    showToast('请先保存当前配置，再使用 OAuth2 测试登录', 'warning')
+    return
+  }
+  if (!oauth2CallbackUrl.value) {
+    showToast('请先配置并保存平台对外访问地址，生成 OAuth2 回调地址', 'warning')
+    return
+  }
+  if (oauth2Meta.value && !oauth2Meta.value.login_available) {
+    showToast('已保存的 OAuth2 配置在服务端不可用（例如 Client Secret 无法解密），请重新录入密钥并保存', 'warning')
+    return
+  }
+  const confirmed = await confirm({
+    title: '测试 OAuth2 登录',
+    message: '将使用已保存的 OAuth2 配置发起授权，成功后当前浏览器登录账号会切换为 OAuth2 账号。是否继续？',
+    confirmText: '继续测试',
+    cancelText: '取消',
+  })
+  if (!confirmed) return
+  window.location.assign('/api/portal/auth/oauth2/login')
+}
 
 const totalConfigCountFor = (cat: string) => {
   // login 分组由 LoginOptionsPanel 渲染，通用循环拿不到列表 ——
@@ -1788,6 +1874,9 @@ const configSearchResults = computed(() => {
       if (cat === 'login' && !LOGIN_PARAM_PAGE_KEYS.has(item.key)) continue
       // LDAP 总开关关闭时「连接信息」整块被 v-if 收起，这些键此刻在页面上不存在
       if (cat === 'login' && !ldapLoginOnInConfig.value && LDAP_CONDITIONAL_KEYS.has(item.key)) continue
+      // OAuth2 总开关 / 自动建号分块收起时，同理排除不可见的子项
+      if (cat === 'login' && !oauth2LoginOnInConfig.value && OAUTH2_CONDITIONAL_KEYS.has(item.key)) continue
+      if (cat === 'login' && !oauth2AutoProvisionOnInConfig.value && OAUTH2_AUTO_PROVISION_KEYS.has(item.key)) continue
       const match =
         item.key.toLowerCase().includes(q) ||
         configTitleOf(item).toLowerCase().includes(q) ||
@@ -1815,12 +1904,19 @@ const commandPaletteItems = computed<CommandPaletteItem[]>(() => {
     for (const item of effectiveItemsFor(cat)) {
       if (seen.has(item.key) || CONFIG_HIDDEN_KEYS.has(item.key)) continue
       if (cat === 'login' && !LOGIN_PARAM_PAGE_KEYS.has(item.key)) continue
-      seen.add(item.key)
 
       const ownerCat = configIndex.value.dbCatOf.get(item.key) || cat
       const ownerVisible = visibleKeysByCat.value.get(ownerCat)
-      const isLoginHidden = cat === 'login' && !ldapLoginOnInConfig.value && LDAP_CONDITIONAL_KEYS.has(item.key)
-      const isVisible = !isLoginHidden && (!ownerVisible || ownerVisible.has(item.key))
+      const isLoginHidden = cat === 'login' && (
+        (!ldapLoginOnInConfig.value && LDAP_CONDITIONAL_KEYS.has(item.key))
+        || (!oauth2LoginOnInConfig.value && OAUTH2_CONDITIONAL_KEYS.has(item.key))
+        || (!oauth2AutoProvisionOnInConfig.value && OAUTH2_AUTO_PROVISION_KEYS.has(item.key))
+      )
+      // 设计要求 OAuth2 子项在门控关闭时从命令面板排除，不能保留「一键解锁
+      // OAuth2 + 自动建号」的入口；普通页面内的门控占位逻辑不受影响。
+      if (isLoginHidden) continue
+      seen.add(item.key)
+      const isVisible = !ownerVisible || ownerVisible.has(item.key)
 
       let gatedHint = ''
       let gatedActions: Array<{ key: string; title: string; value: string }> = []
@@ -2795,6 +2891,7 @@ const saveConfigs = async () => {
       showToast(`成功更新 ${reallySaved} 项配置`, 'success')
     }
     await fetchConfigs()
+    await fetchOAuth2Meta()
   } catch (e: any) {
      showToast(`保存失败: ${e.response?.data?.detail || e.message}`, 'error')
   } finally {
@@ -6269,6 +6366,7 @@ onMounted(async () => {
     activeTab.value = requestedTab
   }
   await fetchConfigs()
+  await fetchOAuth2Meta()
   fetchBrandingConfig()
   fetchModelsForConfigs()
   if (userInfo.value?.role === 'admin') {
@@ -7926,7 +8024,10 @@ onUnmounted(() => {
                          :items="loginConfigItems"
                          :disabled="!canSave"
                          :dirty="hasUnsavedConfigChanges"
+                         :oauth2-callback-url="oauth2CallbackUrl"
+                         :oauth2-login-available="oauth2LoginAvailableInMeta"
                          @diagnose="openLdapDiagnostics"
+                         @test-oauth2="handleOAuth2TestLogin"
                        />
                      </div>
 

@@ -180,9 +180,10 @@
         </button>
       </div>
 
-      <!-- 组件主体分发 -->
+      <!-- 组件主体分发（favorites 卡片按设计保留编辑态「加入快捷入口」可点击以支持撤销） -->
       <div
         class="min-w-0"
+        :inert="editing && widget.type !== 'favorites'"
         :class="[
           effectiveWidgetHeight(widget) !== null ? 'min-h-0 flex-1' : 'flex-1',
           editing
@@ -248,6 +249,7 @@
         <WorkbenchFeed
           v-else-if="widget.type === 'feed'"
           :items="feedItems"
+          :title="widget.title || '最近活动'"
           :hide-header="widget.hide_header"
           @open-item="$emit('open-item', $event)"
           @view-all="$emit('feed-view-all', $event)"
@@ -671,8 +673,9 @@ function bindCardEl(id: string, el: unknown) {
 }
 
 function effectiveWidgetHeight(widget: WorkbenchWidget): number | null {
-  // 未超过拖拽阈值前不套用夹紧后的预览高度，避免单击/双击矮卡在 pointerdown 瞬间闪跳。
-  if (resizeMoved.value && resizingId.value === widget.id && resizingHeight.value !== null) {
+  // 仅在指针拖拽过程中用 resizingHeight 实时预览；键盘逐格调高已立即 emit 真实高度，
+  // 不覆写 props.widgets，以免 1.5s 预览期内撤销/恢复自动高度被旧预览值锁死。
+  if (resizePointerId !== null && resizeMoved.value && resizingId.value === widget.id && resizingHeight.value !== null) {
     return resizingHeight.value
   }
   if (typeof widget.height_px === "number" && Number.isFinite(widget.height_px)) {
@@ -1038,6 +1041,23 @@ watch(
       stopHeightResize(false)
     }
   },
+)
+
+watch(
+  () => props.widgets,
+  (widgets) => {
+    // 键盘调高 1.5s 预览期内若执行撤销、恢复自动高度或移除卡片，立即清掉残留参考线与气泡。
+    if (resizePointerId !== null || !resizingId.value) return
+    const target = widgets.find((item) => item.id === resizingId.value)
+    const currentSnapped =
+      target && typeof target.height_px === "number" && Number.isFinite(target.height_px)
+        ? snapWorkbenchHeightToTrack(target.height_px)
+        : null
+    if (!target || currentSnapped !== resizingHeight.value) {
+      cancelKeyboardHeightPreview()
+    }
+  },
+  { deep: true },
 )
 
 watch(isDesktop, (desktop) => {

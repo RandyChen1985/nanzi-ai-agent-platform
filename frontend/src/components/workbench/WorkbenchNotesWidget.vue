@@ -32,9 +32,18 @@
 
     <div
       v-if="!personal.loaded"
-      class="flex flex-1 items-center justify-center px-4 py-6 text-center text-xs text-gray-400"
+      class="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-6 text-center text-xs text-gray-400"
     >
-      {{ personal.loading ? "加载中…" : "个人数据暂时不可用，请点击上方重试" }}
+      <span>{{ personal.loading ? "加载中…" : "个人数据暂时不可用，请重试" }}</span>
+      <button
+        v-if="!personal.loading"
+        type="button"
+        class="rounded-md border border-gray-200 px-2.5 py-1 text-[11px] font-medium text-gray-600 hover:border-primary/40 hover:text-primary disabled:opacity-50 dark:border-gray-700 dark:text-gray-300"
+        :disabled="personal.pending"
+        @click="personal.load()"
+      >
+        重新加载
+      </button>
     </div>
 
     <div

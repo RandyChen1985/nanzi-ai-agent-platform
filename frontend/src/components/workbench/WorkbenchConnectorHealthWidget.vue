@@ -66,8 +66,19 @@
         </div>
       </div>
 
-      <div class="mt-3 flex items-center justify-between border-t border-gray-100 pt-2 text-[11px] text-gray-400 dark:border-gray-800">
-        <span>正常 {{ okCount }} / {{ nodes.length }}</span>
+      <div class="mt-3 flex items-center justify-between gap-2 border-t border-gray-100 pt-2 text-[11px] text-gray-400 dark:border-gray-800">
+        <div class="flex items-center gap-2.5">
+          <span>正常 {{ okCount }} / {{ nodes.length }}</span>
+          <button
+            v-if="widget.hide_header"
+            type="button"
+            class="hover:text-primary disabled:opacity-50"
+            :disabled="loading"
+            @click="probeAll"
+          >
+            {{ loading ? "探测中…" : "重新探测" }}
+          </button>
+        </div>
         <button
           type="button"
           class="font-medium text-primary hover:underline"
@@ -81,7 +92,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
@@ -100,8 +111,10 @@ defineEmits<{
 const nodes = ref<HealthNode[]>([])
 const loading = ref(false)
 const okCount = computed(() => nodes.value.filter((n) => n.status === "ok").length)
+let probeSeq = 0
 
 async function probeAll() {
+  const seq = ++probeSeq
   loading.value = true
   const result: HealthNode[] = []
   try {
@@ -111,6 +124,7 @@ async function probeAll() {
       axios.get("/api/portal/health/health"),
       axios.get("/api/portal/mcp/servers"),
     ])
+    if (seq !== probeSeq) return
 
     const ragCfg = ragCfgRes.status === "fulfilled" ? (ragCfgRes.value.data?.data || {}) : {}
     if (ragCfgRes.status === "fulfilled" && ragCfg.knowledge_base_enabled === false) {
@@ -177,10 +191,19 @@ async function probeAll() {
           status,
         })
       }
+    } else {
+      result.push({
+        id: "mcp-unavailable",
+        name: "MCP 连接器",
+        detail: "探测失败或无权限",
+        status: "warn",
+      })
     }
   } finally {
-    nodes.value = result
-    loading.value = false
+    if (seq === probeSeq) {
+      nodes.value = result
+      loading.value = false
+    }
   }
 }
 
@@ -193,5 +216,9 @@ if (refreshToken) {
 
 onMounted(() => {
   void probeAll()
+})
+
+onBeforeUnmount(() => {
+  probeSeq += 1
 })
 </script>

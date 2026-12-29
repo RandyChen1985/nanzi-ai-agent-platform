@@ -71,7 +71,10 @@ class ExecutionStep(BasePipelineStep):
                     "effective_model_id": runtime_model_info.effective_model_id,
                     "model_source": runtime_model_info.source,
                     "model_resolution_status": runtime_model_info.resolution_status,
+                    "model_is_fallback": bool(getattr(runtime_model_info, "is_fallback", False)),
                 })
+                if getattr(runtime_model_info, "fallback_reason", None):
+                    meta_event["model_fallback_reason"] = runtime_model_info.fallback_reason
             # 用户手选的数据集被工具级绑定覆盖 → 随 meta 事件告诉前端，别让用户以为
             # 自己选的范围生效了。
             _scope_override = (getattr(context, "shared_state", None) or {}).get("metadata_scope_override")
@@ -138,6 +141,36 @@ class ExecutionStep(BasePipelineStep):
             shared_state["execution_status"] = execution_status
             shared_state["full_response_content"] = full_response_content
             shared_state["full_reasoning_content"] = full_reasoning_content
+
+        # 若智能体绑定模型在配置解析阶段已不可用并自动回退到系统默认模型，
+        # 无论后续走 AgentScope 原生循环、无工具纯对话还是 ChatBI 合成流，都在此处统一发出显式提示。
+        if runtime_model_info and getattr(runtime_model_info, "is_fallback", False):
+            primary_model = str(
+                getattr(runtime_model_info, "configured_model", None) or "unknown"
+            )
+            fallback_model = str(
+                getattr(runtime_model_info, "effective_model_id", None) or "unknown"
+            )
+            fallback_reason = str(
+                getattr(runtime_model_info, "fallback_reason", None) or ""
+            ).strip()
+            reason_clause = f"{fallback_reason}，" if fallback_reason else "不可用，"
+            fallback_chunk: Dict[str, Any] = {
+                "type": "model_fallback",
+                "status": "warning",
+                "primary_model": primary_model,
+                "fallback_model": fallback_model,
+                "reason": fallback_reason or "不可用",
+                "content": (
+                    f"> ⚠️ 主模型 `{primary_model}` {reason_clause}"
+                    f"本次回答由 fallback 模型 `{fallback_model}` 生成。\n\n"
+                ),
+            }
+            full_response_content = _accumulate_stream_content(
+                full_response_content, fallback_chunk
+            )
+            sync_execution_state()
+            yield fallback_chunk
 
         performance_tracker = context.performance_tracker or shared_state.get("performance_tracker")
 
@@ -260,12 +293,27 @@ class ExecutionStep(BasePipelineStep):
                     tool_run_text = resolve_tool_run_text() or None
                 sync_execution_state()
 
-        # 3. 空回复降级兜底
-        if execution_status == "success" and not (full_response_content or "").strip():
+        # 3. 空回复降级兜底：仅统计剥离 model_fallback 提示前缀后的真实正文，
+        # 避免回退模型产出空回复时因为已发出 fallback 引用块而误判为非空。
+        from app.services.ai.runtime.agentscope.process_narration import (
+            _extract_model_fallback_notice,
+        )
+
+        fallback_notice = _extract_model_fallback_notice(full_response_content)
+        visible_body = (
+            full_response_content[len(fallback_notice):]
+            if fallback_notice and full_response_content.startswith(fallback_notice)
+            else (full_response_content or "")
+        )
+        if execution_status == "success" and not visible_body.strip():
             if self.agent_service and hasattr(self.agent_service, "_maybe_empty_response_fallback"):
                 fallback_text = await self.agent_service._maybe_empty_response_fallback()
                 if fallback_text:
-                    full_response_content = fallback_text
+                    full_response_content = (
+                        f"{fallback_notice}\n\n{fallback_text}"
+                        if fallback_notice
+                        else fallback_text
+                    )
                     sync_execution_state()
                     yield {"content": fallback_text, "status": "success"}
 

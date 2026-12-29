@@ -22,11 +22,23 @@
     </div>
 
     <div class="flex flex-1 flex-col justify-between p-3.5">
-      <div v-if="loading && !quota" class="h-24 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
-
-      <div v-else-if="errorMsg" class="py-5 text-center text-xs text-amber-600">
-        {{ errorMsg }}
+      <div
+        v-if="errorMsg"
+        class="mb-2 flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+        role="alert"
+      >
+        <span class="min-w-0 flex-1 break-words">{{ errorMsg }}</span>
+        <button
+          type="button"
+          class="shrink-0 font-semibold underline disabled:opacity-50"
+          :disabled="loading"
+          @click="loadQuota"
+        >
+          重试
+        </button>
       </div>
+
+      <div v-if="loading && !quota" class="h-24 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
 
       <template v-else-if="quota">
         <div class="flex items-center gap-4">
@@ -90,7 +102,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, inject, onMounted, ref, watch } from "vue"
+import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { formatTokenCompact } from "@/utils/tokenFormat"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
@@ -115,6 +127,7 @@ defineEmits<{
 const quota = ref<QuotaStatus | null>(null)
 const loading = ref(false)
 const errorMsg = ref("")
+let loadSeq = 0
 
 const usagePercent = computed(() => {
   if (!quota.value || quota.value.limit_tokens === null || quota.value.limit_tokens === undefined) {
@@ -156,15 +169,18 @@ const sourceLabel = computed(() => {
 })
 
 async function loadQuota() {
+  const seq = ++loadSeq
   loading.value = true
   errorMsg.value = ""
   try {
     const res = await axios.get("/api/portal/quota/me")
+    if (seq !== loadSeq) return
     quota.value = (res.data?.data || res.data) as QuotaStatus
   } catch {
+    if (seq !== loadSeq) return
     errorMsg.value = "暂时无法获取个人配额信息"
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
@@ -177,5 +193,9 @@ if (refreshToken) {
 
 onMounted(() => {
   void loadQuota()
+})
+
+onBeforeUnmount(() => {
+  loadSeq += 1
 })
 </script>

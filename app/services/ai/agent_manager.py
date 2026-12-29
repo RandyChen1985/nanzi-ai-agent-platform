@@ -956,38 +956,12 @@ class AgentManagerService:
                 agent.team_member_count = None
                 agent.team_member_ids = None
 
-        # 模型健康：只校验 LOCAL 引擎的已启用智能体。OPENCLAW 的 model 是机器人 ID，
-        # RAGFLOW 不走平台 LLM，拿模型表去比对只会误报。
-        # 先统一置空：写在循环外会让 visible_agents 为空时引用到未绑定的循环变量
-        # （UnboundLocalError），而「空列表」恰恰是权限过滤后的正常结果。
-        for agent in visible_agents:
-            agent.model_issue = None
-        local_enabled = [
-            agent
-            for agent in visible_agents
-            if (agent.engine_type or "LOCAL") == "LOCAL" and agent.is_enabled
-        ]
-        if local_enabled:
-            from app.services.ai.agent_model_health import (
-                evaluate_model_issue,
-                load_global_llm_api_key,
-                load_model_registry,
-            )
-
-            model_registry = await load_model_registry(session)
-            has_global_api_key = await load_global_llm_api_key()
-            for agent in local_enabled:
-                published_version = published_by_agent.get(agent.id)
-                if published_version is None:
-                    # 无已发布版本由 readiness 的 published_version 项覆盖，这里不重复报。
-                    continue
-                issue = evaluate_model_issue(
-                    getattr(published_version, "model_name", None),
-                    registry=model_registry,
-                    has_global_api_key=has_global_api_key,
-                )
-                if issue is not None:
-                    agent.model_issue = issue.to_dict()
+        # 模型健康：统一复用 attach_model_health，确保管理页与聊天页（/allowed、/embed-access）口径一致。
+        await AgentManagerService.attach_model_health(
+            session,
+            visible_agents,
+            published_by_agent=published_by_agent,
+        )
 
         # 工具失效：运行时用已发布版本，所以只校验它；没有已发布版本的由 readiness 覆盖。
         # 判定口径与版本编辑器的 tool-health 完全一致，避免列表说没问题、点进去一堆红。
@@ -1235,7 +1209,77 @@ class AgentManagerService:
             agent.can_edit_versions = False
             agent.can_publish_version = False
 
+        # 与 list_agents / list_allowed_agents 保持一致：分配给我的智能体同样展示模型异常状态
+        await AgentManagerService.attach_model_health(session, agents)
         return agents
+
+    @classmethod
+    async def attach_model_health(
+        cls,
+        session: AsyncSession,
+        agents: List[Any],
+        *,
+        published_by_agent: Optional[Dict[str, Any]] = None,
+    ) -> List[Any]:
+        """批量给智能体附加 ``model_issue``（含系统默认模型是否可自动回退）。
+
+        只校验 LOCAL 引擎的已启用智能体（OPENCLAW 的 model 是机器人 ID，RAGFLOW 不走平台 LLM）。
+        聊天页 ``/agents/allowed``、深链 ``/embed-access`` 与管理页 ``list_agents`` 共用此入口，
+        确保两端对「模型不可用」与「能否回退系统默认模型」的判断完全一致。
+        """
+        agent_list = list(agents or [])
+        for agent in agent_list:
+            agent.model_issue = None
+
+        local_enabled = [
+            agent
+            for agent in agent_list
+            if getattr(agent, "id", None)
+            and (getattr(agent, "engine_type", None) or "LOCAL") == "LOCAL"
+            and bool(getattr(agent, "is_enabled", False))
+        ]
+        if not local_enabled:
+            return agent_list
+
+        versions_map = (
+            published_by_agent
+            if published_by_agent is not None
+            else await cls._latest_published_versions_by_agent(
+                session, [str(agent.id) for agent in local_enabled]
+            )
+        )
+
+        from app.services.ai.agent_model_health import (
+            evaluate_model_issue,
+            load_global_llm_api_key,
+            load_model_registry,
+            resolve_healthy_default_model,
+        )
+        from app.services.ai.default_model import get_default_llm_model
+
+        model_registry = await load_model_registry(session)
+        has_global_api_key = await load_global_llm_api_key()
+        default_model_name = await get_default_llm_model()
+        healthy_default = resolve_healthy_default_model(
+            default_model_name,
+            registry=model_registry,
+            has_global_api_key=has_global_api_key,
+        )
+
+        for agent in local_enabled:
+            published_version = versions_map.get(agent.id)
+            if published_version is None:
+                # 无已发布版本由 readiness 的 published_version 项覆盖，这里不重复报。
+                continue
+            issue = evaluate_model_issue(
+                getattr(published_version, "model_name", None),
+                registry=model_registry,
+                has_global_api_key=has_global_api_key,
+            )
+            if issue is not None:
+                agent.model_issue = issue.with_fallback(healthy_default).to_dict()
+
+        return agent_list
 
     @classmethod
     async def attach_team_metadata(

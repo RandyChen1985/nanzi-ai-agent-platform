@@ -46,7 +46,7 @@
           <span class="truncate text-gray-700">{{ role.name }}</span>
         </label>
         <p v-if="filtered.length === 0" class="px-2 py-3 text-center text-[11px] text-gray-400">
-          {{ roles.length === 0 ? loadingText : '没有匹配的角色' }}
+          {{ roles.length === 0 ? (loading ? loadingText : emptyText) : '没有匹配的角色' }}
         </p>
       </div>
     </div>
@@ -73,8 +73,15 @@ const props = withDefaults(
     roles: Role[]
     disabled?: boolean
     loadingText?: string
+    loading?: boolean
+    emptyText?: string
   }>(),
-  { disabled: false, loadingText: '暂无可用角色' },
+  {
+    disabled: false,
+    loadingText: '正在加载角色…',
+    loading: false,
+    emptyText: '暂无可用业务角色',
+  },
 )
 const emit = defineEmits<{ (e: 'update:modelValue', value: number[]): void }>()
 

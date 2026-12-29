@@ -555,7 +555,7 @@ def test_workbench_feed_header_is_inside_the_card():
     feed = _read("frontend/src/components/workbench/WorkbenchFeed.vue")
 
     card_start = feed.index('<div class="overflow-hidden rounded-xl border border-gray-200/80')
-    header_start = feed.index('<WorkbenchSectionHeader title="最近活动">')
+    header_start = feed.index("<WorkbenchSectionHeader :title=\"title || '最近活动'\">")
     filter_start = feed.index('v-for="option in filterOptions"')
     assert card_start < header_start < filter_start
     assert feed[:card_start].count("WorkbenchSectionHeader") == 0
@@ -1041,5 +1041,5 @@ def test_workbench_conflict_rolls_back_non_editing_optimistic_layout():
 
     conflict_start = layout.index("if (err?.response?.status === 409)")
     conflict_block = layout[conflict_start : conflict_start + 1100]
-    assert "rollbackUnsavedLayout(payloadViews, payloadActiveId, payloadDefaultViewId ?? null)" in conflict_block
-    assert "pendingPersistTasks <= 1" in conflict_block
+    assert "rollbackUnsavedLayout(payloadViews, payloadActiveId, payloadDefaultViewId ?? null" in conflict_block
+    assert "force: true" in conflict_block
