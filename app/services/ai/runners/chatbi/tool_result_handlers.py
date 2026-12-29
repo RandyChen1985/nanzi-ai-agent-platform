@@ -430,11 +430,16 @@ def apply_sql_tool_result(
         ):
             # 方案 A：数据库报错确认某 schema 已声明列不存在 → 以数据库为准剔除过时列，
             # 让下一轮基于纠正后的 Schema 重写 SQL（database wins）。
-            if not state.stale_correction_applied and not state.corrected_schema_output:
+            if (
+                sql_text
+                and not state.stale_correction_applied
+                and not state.corrected_schema_output
+            ):
                 stale = build_stale_correction(
                     state.sql_error_message,
                     table_bindings=state.table_bindings,
                     schema_table_columns=state.schema_table_columns,
+                    sql=sql_text,
                 )
                 if stale.usable:
                     state.stale_columns_dropped = [
@@ -452,30 +457,37 @@ def apply_sql_tool_result(
                     state.schema_refresh_required = False
                     state.schema_refreshed_after_sql_error = False
 
-                    # 闭环反哺元数据：异步静默记录 Schema 漂移告警（零阻塞会话主流程）
+                    # 闭环反哺元数据：按表分组后异步静默记录（同一张表多列只回查一次物理库）
+                    grouped_columns: dict[str, list[str]] = {}
                     for c in stale.stale_columns:
                         if c.safe_to_drop and c.table_key:
-                            binding = (state.table_bindings or {}).get(c.table_key)
-                            ds_name = str(getattr(binding, "dataset_name", "") or "")
-                            try:
-                                import asyncio
-                                from app.services.metadata_drift_service import MetadataDriftService
+                            grouped_columns.setdefault(c.table_key, []).append(c.field_name)
+                    for table_key, field_names in grouped_columns.items():
+                        binding = (state.table_bindings or {}).get(table_key)
+                        ds_name = str(getattr(binding, "dataset_name", "") or "")
+                        # 物理库回查/落库用原始物理表名（保留大小写与 schema 限定）
+                        physical_table = (
+                            str(getattr(binding, "physical_name", "") or "") or table_key
+                        )
+                        try:
+                            import asyncio
+                            from app.services.metadata_drift_service import MetadataDriftService
 
-                                loop = asyncio.get_running_loop()
-                                task = loop.create_task(
-                                    MetadataDriftService.record_runtime_stale_alert(
-                                        dataset_name=ds_name,
-                                        table_name=c.table_key,
-                                        column_name=c.field_name,
-                                        error_sample=state.sql_error_message,
-                                    )
+                            loop = asyncio.get_running_loop()
+                            task = loop.create_task(
+                                MetadataDriftService.record_runtime_stale_alerts(
+                                    dataset_name=ds_name,
+                                    table_name=physical_table,
+                                    column_names=field_names,
+                                    error_sample=state.sql_error_message,
                                 )
-                                if hasattr(state, "_drift_tasks"):
-                                    state._drift_tasks.append(task)
-                                else:
-                                    setattr(state, "_drift_tasks", [task])
-                            except (RuntimeError, Exception):
-                                pass
+                            )
+                            if hasattr(state, "_drift_tasks"):
+                                state._drift_tasks.append(task)
+                            else:
+                                setattr(state, "_drift_tasks", [task])
+                        except (RuntimeError, Exception):
+                            pass
                 else:
                     # 判为模型编造/未知列（schema 未声明）：走既有重查 + invalid-identifier 纠错。
                     state.schema_refresh_required = True

@@ -112,6 +112,9 @@
           </div>
           <p class="mt-0.5 truncate text-[11px] text-gray-400 dark:text-gray-500">
             {{ snapshot.title || "固化报表" }} · {{ activeValueColumnLabel }}（{{ aggregationLabel }}）
+            <span v-if="truncatedNotice" class="ml-1 text-[10.5px] text-amber-600 dark:text-amber-400">
+              · {{ truncatedNotice }}
+            </span>
           </p>
         </div>
 
@@ -197,7 +200,11 @@
 <script setup lang="ts">
 import { computed } from "vue"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
-import type { WorkbenchReportMetricSnapshot, WorkbenchWidget } from "@/types/workbench"
+import type {
+  WorkbenchReportColumnStats,
+  WorkbenchReportMetricSnapshot,
+  WorkbenchWidget,
+} from "@/types/workbench"
 
 const props = defineProps<{
   widget: WorkbenchWidget
@@ -247,8 +254,8 @@ function parseNumeric(val: unknown): number | null {
   if (val === null || val === undefined || typeof val === "boolean") return null
   if (typeof val === "number") return Number.isFinite(val) ? val : null
   if (typeof val === "string") {
-    const cleaned = val.trim().replace(/[,¥$%]/g, "")
-    if (!cleaned) return null
+    const cleaned = val.trim().replace(/[,¥￥$€£%]/g, "")
+    if (!cleaned || cleaned.includes("_")) return null
     const parsed = Number(cleaned)
     return Number.isFinite(parsed) ? parsed : null
   }
@@ -277,6 +284,31 @@ const activeValueColumnLabel = computed(() => {
   return col?.label || key || "汇总值"
 })
 
+const activeColumnStats = computed<WorkbenchReportColumnStats | null>(() => {
+  const key = activeValueColumn.value
+  if (!key) return null
+  return props.snapshot?.column_stats?.[key] ?? null
+})
+
+const truncatedNotice = computed<string>(() => {
+  if (aggregation.value !== "sum" && aggregation.value !== "avg" && aggregation.value !== "last") {
+    return ""
+  }
+  const snap = props.snapshot
+  if (!snap) return ""
+  const loadedRows = snap.rows?.length ?? 0
+  if (snap.stats_truncated === true) {
+    const snapshotRows = Number(snap.snapshot_row_count ?? loadedRows)
+    return snapshotRows > 0 ? `仅基于前 ${snapshotRows} 行快照` : "仅基于部分快照"
+  }
+  if (activeColumnStats.value) return ""
+  const rowCount = Number(snap.row_count ?? 0)
+  if (loadedRows > 0 && (rowCount > loadedRows || snap.rows_truncated)) {
+    return `仅基于前 ${loadedRows} 行`
+  }
+  return ""
+})
+
 const numericSeries = computed<number[]>(() => {
   const rows = props.snapshot?.rows || []
   const key = activeValueColumn.value
@@ -290,6 +322,18 @@ const numericSeries = computed<number[]>(() => {
 })
 
 const mainNumericValue = computed<number | null>(() => {
+  const stats = activeColumnStats.value
+  if (stats) {
+    const picked =
+      aggregation.value === "last"
+        ? stats.last
+        : aggregation.value === "sum"
+          ? stats.sum
+          : aggregation.value === "avg"
+            ? stats.avg
+            : stats.first
+    return typeof picked === "number" && Number.isFinite(picked) ? picked : null
+  }
   const nums = numericSeries.value
   if (!nums.length) return null
   if (aggregation.value === "last") return nums[nums.length - 1] ?? null
@@ -300,6 +344,13 @@ const mainNumericValue = computed<number | null>(() => {
 
 const formattedMainValue = computed(() => {
   if (mainNumericValue.value !== null) return formatCompactNumber(mainNumericValue.value)
+  const stats = activeColumnStats.value
+  if (stats) {
+    const raw = aggregation.value === "last" ? stats.last_raw : stats.first_raw
+    if (raw !== undefined) {
+      return raw !== null ? String(raw) : "--"
+    }
+  }
   const rows = props.snapshot?.rows || []
   const key = activeValueColumn.value
   if (rows.length && key) {
@@ -311,9 +362,13 @@ const formattedMainValue = computed(() => {
 })
 
 const deltaInfo = computed(() => {
-  const nums = numericSeries.value
-  if (nums.length < 2) return null
   if (aggregation.value === "sum" || aggregation.value === "avg") return null
+  const stats = activeColumnStats.value
+  const nums =
+    aggregation.value === "last"
+      ? (Array.isArray(stats?.tail_values) ? stats.tail_values : numericSeries.value)
+      : (Array.isArray(stats?.head_values) ? stats.head_values : numericSeries.value)
+  if (nums.length < 2) return null
   // 首行模式（常见于 ORDER BY dt DESC）：nums[0] 为最新，nums[1] 为上一期；
   // 末行模式（常见于 ORDER BY dt ASC）：nums[n-1] 为最新，nums[n-2] 为上一期。
   const curr = aggregation.value === "last" ? nums[nums.length - 1] : nums[0]
@@ -334,11 +389,13 @@ const progressPercent = computed(() => {
 })
 
 const sparkPoints = computed(() => {
-  const nums = numericSeries.value
+  const stats = activeColumnStats.value
   if (aggregation.value === "first") {
+    const nums = Array.isArray(stats?.head_values) ? stats.head_values : numericSeries.value
     // 倒序报表取前 12 条再反转，使折线从左到右体现由旧到新走势
     return [...nums.slice(0, 12)].reverse()
   }
+  const nums = Array.isArray(stats?.tail_values) ? stats.tail_values : numericSeries.value
   return nums.slice(-12)
 })
 

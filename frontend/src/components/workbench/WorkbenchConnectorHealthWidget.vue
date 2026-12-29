@@ -16,7 +16,7 @@
         type="button"
         class="rounded-md p-1 text-gray-400 hover:bg-gray-100 hover:text-primary dark:hover:bg-gray-800"
         title="重新探测"
-        @click="probeAll"
+        @click="probeAll(true)"
       >
         <svg class="h-3.5 w-3.5" :class="{ 'animate-spin': loading }" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.6m14.8 2A8 8 0 0 0 4.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 0 1 4.6 13m14.8 2H15" />
@@ -61,7 +61,7 @@
                   : 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
             "
           >
-            {{ node.status === "ok" ? "在线" : node.status === "error" ? "异常" : "停用" }}
+            {{ node.badge }}
           </span>
         </div>
       </div>
@@ -74,7 +74,7 @@
             type="button"
             class="hover:text-primary disabled:opacity-50"
             :disabled="loading"
-            @click="probeAll"
+            @click="probeAll(true)"
           >
             {{ loading ? "探测中…" : "重新探测" }}
           </button>
@@ -82,7 +82,7 @@
         <button
           type="button"
           class="font-medium text-primary hover:underline"
-          @click="$emit('navigate', '/dashboard/mcp', false)"
+          @click="$emit('navigate', mcpManageUrl, false)"
         >
           连接器管理 →
         </button>
@@ -94,6 +94,8 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
+import { useUiMode } from "@/composables/useUiMode"
+import { useUser } from "@/composables/useUser"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface HealthNode {
@@ -101,6 +103,7 @@ interface HealthNode {
   name: string
   detail: string
   status: "ok" | "warn" | "error"
+  badge: string
 }
 
 defineProps<{ widget: WorkbenchWidget }>()
@@ -108,63 +111,144 @@ defineEmits<{
   (e: "navigate", url: string, newTab: boolean): void
 }>()
 
+const { hasPermission } = useUser()
+const { isUserMode } = useUiMode()
+const mcpManageUrl = computed(() =>
+  isUserMode.value || hasPermission("menu:mcp_management")
+    ? "/dashboard/mcp"
+    : "/dashboard/personal?tab=mcp",
+)
+
 const nodes = ref<HealthNode[]>([])
 const loading = ref(false)
 const okCount = computed(() => nodes.value.filter((n) => n.status === "ok").length)
 let probeSeq = 0
 
-async function probeAll() {
+async function probeAll(forceRefresh = false) {
   const seq = ++probeSeq
   loading.value = true
   const result: HealthNode[] = []
   try {
-    const [ragCfgRes, ragDsRes, llmRes, mcpRes] = await Promise.allSettled([
-      axios.get("/api/portal/ragflow/config"),
-      axios.get("/api/portal/ragflow/datasets", { params: { page: 1, page_size: 1 } }),
-      axios.get("/api/portal/health/health"),
-      axios.get("/api/portal/mcp/servers"),
-    ])
-    if (seq !== probeSeq) return
-
-    const ragCfg = ragCfgRes.status === "fulfilled" ? (ragCfgRes.value.data?.data || {}) : {}
-    if (ragCfgRes.status === "fulfilled" && ragCfg.knowledge_base_enabled === false) {
-      result.push({ id: "ragflow", name: "知识库引擎", detail: "系统未启用", status: "warn" })
-    } else if (ragCfgRes.status === "fulfilled" && ragCfg.configured === false) {
-      result.push({ id: "ragflow", name: "知识库引擎", detail: "尚未配置连接", status: "warn" })
-    } else if (ragDsRes.status === "fulfilled") {
-      const dsData = ragDsRes.value.data || {}
-      if (dsData.stale === true) {
-        result.push({
+    const ragProbePromise = (async (): Promise<HealthNode> => {
+      let ragCfg: Record<string, any>
+      try {
+        const ragCfgRes = await axios.get("/api/portal/ragflow/config")
+        ragCfg = ragCfgRes.data?.data || {}
+      } catch {
+        return {
           id: "ragflow",
           name: "知识库引擎",
-          detail: "引擎抖动（缓存降级）",
+          detail: "连接不可达",
+          status: "error",
+          badge: "异常",
+        }
+      }
+      if (ragCfg.knowledge_base_enabled === false) {
+        return {
+          id: "ragflow",
+          name: "知识库引擎",
+          detail: "系统未启用",
           status: "warn",
-        })
-      } else {
+          badge: "停用",
+        }
+      }
+      if (ragCfg.configured === false) {
+        return {
+          id: "ragflow",
+          name: "知识库引擎",
+          detail: "尚未配置连接",
+          status: "warn",
+          badge: "未配置",
+        }
+      }
+      try {
+        const params: Record<string, number> = { page: 1, page_size: 1 }
+        if (forceRefresh) params.refresh = 1
+        const ragDsRes = await axios.get("/api/portal/ragflow/datasets", { params })
+        const dsData = ragDsRes.data || {}
+        if (dsData.stale === true) {
+          return {
+            id: "ragflow",
+            name: "知识库引擎",
+            detail: "引擎抖动（缓存降级）",
+            status: "warn",
+            badge: "降级",
+          }
+        }
         const ok = dsData.code === 0
-        result.push({
+        return {
           id: "ragflow",
           name: "知识库引擎",
           detail: ok ? "检索服务正常" : "连接中断",
           status: ok ? "ok" : "error",
-        })
+          badge: ok ? "在线" : "异常",
+        }
+      } catch {
+        return {
+          id: "ragflow",
+          name: "知识库引擎",
+          detail: "连接不可达",
+          status: "error",
+          badge: "异常",
+        }
       }
-    } else {
-      result.push({ id: "ragflow", name: "知识库引擎", detail: "连接不可达", status: "error" })
-    }
+    })()
+
+    const [ragNode, llmRes, mcpRes] = await Promise.all([
+      ragProbePromise,
+      axios.get("/api/portal/health/health").then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason }),
+      ),
+      axios.get("/api/portal/mcp/servers").then(
+        (value) => ({ status: "fulfilled" as const, value }),
+        (reason) => ({ status: "rejected" as const, reason }),
+      ),
+    ])
+    if (seq !== probeSeq) return
+
+    result.push(ragNode)
 
     if (llmRes.status === "fulfilled") {
       const payload = llmRes.value.data || {}
-      const inst = payload.llm_instance || {}
-      const ok = inst.status === "success"
-      result.push({
-        id: "llm",
-        name: "主对话模型",
-        detail: ok ? String(payload.llm_model_name?.value || "已就绪") : String(inst.message || "未配置"),
-        status: ok ? "ok" : "error",
-      })
+      if (payload.error) {
+        result.push({
+          id: "llm",
+          name: "主对话模型",
+          detail: String(payload.error),
+          status: "error",
+          badge: "异常",
+        })
+      } else {
+        const inst = payload.llm_instance || {}
+        if (inst.status === "success") {
+          result.push({
+            id: "llm",
+            name: "主对话模型",
+            detail: String(payload.llm_model_name?.value || "已就绪"),
+            status: "ok",
+            badge: "在线",
+          })
+        } else if (inst.status || inst.message) {
+          result.push({
+            id: "llm",
+            name: "主对话模型",
+            detail: String(inst.message || "模型初始化失败"),
+            status: "error",
+            badge: "异常",
+          })
+        } else {
+          result.push({
+            id: "llm",
+            name: "主对话模型",
+            detail: "尚未配置模型",
+            status: "warn",
+            badge: "未配置",
+          })
+        }
+      }
     } else {
-      result.push({ id: "llm", name: "主对话模型", detail: "探测受限", status: "warn" })
+      result.push({ id: "llm", name: "主对话模型", detail: "探测受限", status: "warn", badge: "受限" })
     }
 
     if (mcpRes.status === "fulfilled") {
@@ -173,15 +257,19 @@ async function probeAll() {
         const enabled = srv.enabled_status !== 0
         const probe = String(srv.last_probe_status || "")
         let status: "ok" | "warn" | "error" = "ok"
+        let badge = "在线"
         let detail = `${srv.tool_count ?? 0} 个工具`
         if (!enabled || probe === "skipped_disabled") {
           status = "warn"
+          badge = "停用"
           detail = "已禁用"
         } else if (probe === "unreachable") {
           status = "error"
+          badge = "异常"
           detail = "服务不可达"
         } else if (probe === "needs_user") {
           status = "warn"
+          badge = "待授权"
           detail = "需个人授权"
         }
         result.push({
@@ -189,6 +277,7 @@ async function probeAll() {
           name: String(srv.server_name || "MCP 服务"),
           detail,
           status,
+          badge,
         })
       }
     } else {
@@ -197,6 +286,7 @@ async function probeAll() {
         name: "MCP 连接器",
         detail: "探测失败或无权限",
         status: "warn",
+        badge: "受限",
       })
     }
   } finally {
@@ -210,12 +300,12 @@ async function probeAll() {
 const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
 if (refreshToken) {
   watch(refreshToken, () => {
-    void probeAll()
+    void probeAll(true)
   })
 }
 
 onMounted(() => {
-  void probeAll()
+  void probeAll(false)
 })
 
 onBeforeUnmount(() => {

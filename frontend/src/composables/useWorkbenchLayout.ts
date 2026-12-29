@@ -809,7 +809,11 @@ export function useWorkbenchLayout() {
             : (payloadDefaultViewId ?? null)
         }
         if (pendingPersistTasks <= 1) {
-          error.value = "保存期间布局又有改动，已保留你的最新修改；请再次点击「保存布局」。"
+          if (editing.value) {
+            error.value = "保存期间布局又有改动，已保留你的最新修改；请再次点击「保存布局」。"
+          } else if (persistTimer === null && !layoutLoadFailed.value) {
+            schedulePersistLayout()
+          }
         }
         return "superseded"
       }
@@ -1040,13 +1044,21 @@ export function useWorkbenchLayout() {
       return false
     }
     invalidatePendingLayoutResponses()
+    const epoch = layoutEpoch
     saving.value = true
     error.value = ""
     try {
       const response = await axios.delete("/api/portal/workbench/layout", {
         params: { revision: layout.value.revision },
       })
-      if (scopeDisposed || lifecycleAbandoned || !hasCurrentLayoutIdentity()) return false
+      if (
+        scopeDisposed ||
+        lifecycleAbandoned ||
+        !hasCurrentLayoutIdentity() ||
+        epoch !== layoutEpoch
+      ) {
+        return false
+      }
       const data = response.data?.data as WorkbenchLayoutPayload | undefined
       if (data && Array.isArray(data.views) && data.views.length > 0) {
         layout.value = withNormalizedHeightTracks(data)
@@ -1063,13 +1075,16 @@ export function useWorkbenchLayout() {
       captureSavedLayout()
       lastSavedBaselineSeq = persistSeq
       setPersistedPersonalWidgetIds(collectPersonalWidgetIds(layout.value.views))
-      if (!scopeDisposed && !lifecycleAbandoned) await loadReportMetrics()
+      if (!scopeDisposed && !lifecycleAbandoned && epoch === layoutEpoch) await loadReportMetrics()
       return true
     } catch (err: any) {
+      if (scopeDisposed || lifecycleAbandoned || epoch !== layoutEpoch) return false
       error.value = err?.response?.data?.detail || "恢复默认布局失败，请稍后重试。"
       return false
     } finally {
-      saving.value = false
+      if (!scopeDisposed && epoch === layoutEpoch) {
+        saving.value = false
+      }
     }
   }
 

@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime, time
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from sqlalchemy import and_, desc, or_, select
+from sqlalchemy import desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -228,8 +228,6 @@ class DataPortalHomeService:
         )
         reports = list(report_result.scalars().unique().all())
         report_ids = [str(item.id) for item in reports]
-        owned_ids = [str(item.id) for item in reports if int(item.owner_user_id) == user_id]
-        shared_ids = [str(item.id) for item in reports if int(item.owner_user_id) != user_id]
 
         prefs = {}
         if report_ids:
@@ -246,18 +244,16 @@ class DataPortalHomeService:
             report.pinned_at = pref.pinned_at if pref else None
             report.user_last_run_at = pref.last_run_at if pref else None
 
-        run_conditions = []
-        if owned_ids:
-            run_conditions.append(PortalSavedReportRun.report_id.in_(owned_ids))
-        if shared_ids:
-            run_conditions.append(
-                and_(PortalSavedReportRun.report_id.in_(shared_ids), PortalSavedReportRun.user_id == user_id)
-            )
+        # 无论报表是本人创建还是共享获得，运行记录与关联 AI 简报一律只查询当前执行者本人，
+        # 避免低权限报表所有者串读高权限协作者的 RLS 运行结果与简报投递。
         runs = []
-        if run_conditions:
+        if report_ids:
             run_result = await db.execute(
                 select(PortalSavedReportRun)
-                .where(or_(*run_conditions))
+                .where(
+                    PortalSavedReportRun.report_id.in_(report_ids),
+                    PortalSavedReportRun.user_id == user_id,
+                )
                 .order_by(desc(PortalSavedReportRun.started_at))
                 .limit(30)
             )

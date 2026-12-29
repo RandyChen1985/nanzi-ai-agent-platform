@@ -146,6 +146,7 @@ def test_source_status_is_completed_for_all_sources():
         "notifications": "error",
         "tasks": "empty",
         "reports": "empty",
+        "artifacts": "empty",
         "conversations": "empty",
         "agents": "empty",
         "scenarios": "empty",
@@ -618,6 +619,7 @@ async def test_build_resume_items_come_from_workbench_conversations(monkeypatch)
     monkeypatch.setattr(svc, "_load_tasks", _empty_list)
     monkeypatch.setattr(svc, "_load_recent_task_runs", _empty_list)
     monkeypatch.setattr(svc, "_load_portal_activity", _empty_portal)
+    monkeypatch.setattr(svc, "_load_artifacts", _empty_list)
     monkeypatch.setattr(svc, "_load_conversations", _conversations)
     monkeypatch.setattr(svc, "_load_running_items", _running)
     monkeypatch.setattr(svc, "_load_agents", _empty_list)
@@ -633,3 +635,151 @@ async def test_build_resume_items_come_from_workbench_conversations(monkeypatch)
     assert payload["resume_items"][0]["target"]["conversation_id"] == "c1"
     assert payload["source_status"]["conversations"] == "ok"
     assert payload["latest_results"] == []
+
+
+def test_build_workbench_payload_merges_artifacts_with_reports_by_time():
+    report_items = [
+        {
+            "id": "report_run:1",
+            "business_key": "report-run:1",
+            "type": "report_run",
+            "title": "经营日报",
+            "occurred_at": "2026-10-15T09:00:00",
+            "action": "open_report",
+            "target": {"run_id": 1},
+        },
+        {
+            "id": "digest:2",
+            "business_key": "report-run:2",
+            "type": "digest",
+            "title": "经营日报",
+            "occurred_at": "2026-10-15T12:00:00",
+            "action": "open_digest",
+            "target": {"run_id": 2},
+        },
+    ]
+    artifact_items = [
+        {
+            "id": "artifact:aaa",
+            "business_key": "artifact:aaa",
+            "type": "artifact",
+            "title": "季度周报.docx",
+            "subtitle": "AI 产物 · Word 文档",
+            "occurred_at": "2026-10-15T11:00:00",
+            "action": "download_artifact",
+            "target": {
+                "artifact_id": "aaa",
+                "download_url": "/api/v1/chat/generated-files/aaa?token=t",
+            },
+        },
+    ]
+
+    payload = _payload(report_items=report_items, artifact_items=artifact_items)
+
+    assert [item["id"] for item in payload["latest_results"]] == [
+        "digest:2",
+        "artifact:aaa",
+        "report_run:1",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_load_artifacts_builds_download_links(monkeypatch):
+    from datetime import timedelta, timezone
+
+    from app.services import workbench_home_service as svc
+
+    class _FakeRes:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def scalars(self):
+            return SimpleNamespace(all=lambda: self._rows)
+
+    artifact_id = "a" * 32
+    row = SimpleNamespace(
+        id=artifact_id,
+        owner_user_id=7,
+        conversation_id="conv-1",
+        artifact_type="word",
+        filename="季度周报.docx",
+        created_at=datetime(2026, 10, 15, 10, 0, 0),
+        expires_at=datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=1),
+    )
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=_FakeRes([row]))
+    monkeypatch.setattr(
+        "app.services.app_public_url_service.get_app_public_url",
+        AsyncMock(return_value="https://platform.example.com/"),
+    )
+    monkeypatch.setattr(
+        "app.services.ai.tools.generated_file_service.build_artifact_token",
+        lambda artifact_id, expires_at: "tok",
+    )
+
+    items = await svc._load_artifacts(db, 7)
+
+    assert len(items) == 1
+    item = items[0]
+    assert item["id"] == f"artifact:{artifact_id}"
+    assert item["type"] == "artifact"
+    assert item["action"] == "download_artifact"
+    assert item["title"] == "季度周报.docx"
+    assert item["subtitle"] == "AI 产物 · Word 文档"
+    assert item["target"]["download_url"] == (
+        f"https://platform.example.com/api/v1/chat/generated-files/{artifact_id}?token=tok"
+    )
+    assert item["target"]["conversation_id"] == "conv-1"
+    sql = str(db.execute.await_args.args[0])
+    assert "ai_artifacts.expires_at IS NOT NULL" in sql
+    assert "ai_artifacts.expires_at >" in sql
+
+
+@pytest.mark.asyncio
+async def test_workbench_build_includes_artifacts_in_latest_results(monkeypatch):
+    from app.services import workbench_home_service as svc
+
+    async def _empty_list(*args, **kwargs):
+        return []
+
+    async def _empty_portal(*args, **kwargs):
+        return {"reports": []}
+
+    async def _running(*args, **kwargs):
+        return [], "empty"
+
+    async def _artifacts(*args, **kwargs):
+        return [
+            {
+                "id": "artifact:aaa",
+                "business_key": "artifact:aaa",
+                "type": "artifact",
+                "title": "周报.docx",
+                "subtitle": "AI 产物 · Word 文档",
+                "occurred_at": "2026-10-20T10:00:00",
+                "status": "success",
+                "action": "download_artifact",
+                "target": {
+                    "artifact_id": "aaa",
+                    "download_url": "/api/v1/chat/generated-files/aaa?token=t",
+                },
+            }
+        ]
+
+    monkeypatch.setattr(svc, "_load_notifications", _empty_list)
+    monkeypatch.setattr(svc, "_load_tasks", _empty_list)
+    monkeypatch.setattr(svc, "_load_recent_task_runs", _empty_list)
+    monkeypatch.setattr(svc, "_load_portal_activity", _empty_portal)
+    monkeypatch.setattr(svc, "_load_artifacts", _artifacts)
+    monkeypatch.setattr(svc, "_load_conversations", _empty_list)
+    monkeypatch.setattr(svc, "_load_running_items", _running)
+    monkeypatch.setattr(svc, "_load_agents", _empty_list)
+    monkeypatch.setattr(svc, "_load_scenarios", lambda user: [])
+    monkeypatch.setattr(svc, "_load_personal_resources", _empty_list)
+
+    payload = await svc.WorkbenchHomeService.build(
+        AsyncMock(), user_id=7, user={"role": "user", "user_name": "alice"}
+    )
+
+    assert [item["id"] for item in payload["latest_results"]] == ["artifact:aaa"]
+    assert payload["source_status"]["artifacts"] == "ok"

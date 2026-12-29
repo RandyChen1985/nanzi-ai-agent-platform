@@ -246,3 +246,346 @@ def test_apply_sql_tool_result_syncs_schema_table_columns(schema_state):
     assert "cpu_power" in state.schema_table_columns["device_pue"]
     assert state.schema_table_columns == state.corrected_table_columns
     assert state.schema_refresh_required is False
+
+# ---------------------------------------------------------------- SQL 作用域与不猜表
+
+def test_classify_stale_does_not_guess_table_when_multiple_tables_declare_same_column():
+    """同名列在多张表声明且无 SQL 上下文时，不得按字母序猜归属表。"""
+    schema_columns = {
+        "device_pue": ["id", "status"],
+        "asset_info": ["id", "status"],
+    }
+    col = classify_stale("status", table_keys=set(schema_columns), schema_columns=schema_columns)
+    assert col.safe_to_drop is False
+    assert col.table_key is None
+
+
+def test_classify_stale_does_not_guess_when_prefix_is_not_a_table_or_alias():
+    """历史误报样本：SQL 引用了未 JOIN 的别名 a，报错 a.name 不得被挂到含 name 的任意表。"""
+    schema_columns = {
+        "ai_agent_access_logs": ["id", "username"],
+        "ai_agent_roles": ["id", "name"],
+    }
+    col = classify_stale("a.name", table_keys=set(schema_columns), schema_columns=schema_columns)
+    assert col.safe_to_drop is False
+    assert col.table_key is None
+
+
+def test_classify_stale_resolves_sql_table_alias():
+    """报错前缀是 SQL 表别名时，应按别名映射回物理表再判定。"""
+    schema_columns = {
+        "device_pue": ["id", "status"],
+        "asset_info": ["id", "status"],
+    }
+    sql = "SELECT d.status FROM device_pue d WHERE d.status = 1"
+    col = classify_stale(
+        "d.status",
+        table_keys=set(schema_columns),
+        schema_columns=schema_columns,
+        sql=sql,
+    )
+    assert col.safe_to_drop is True
+    assert col.table_key == "device_pue"
+
+
+def test_classify_stale_rejects_subquery_alias_prefix():
+    """报错前缀是子查询别名（即使与基表同名），属于 SQL 作用域问题，不得判物理字段缺失。"""
+    schema_columns = {"dim_proj": ["id", "prod_pdt_cd", "proj_name"]}
+    sql = (
+        "SELECT dim_proj.prod_pdt_cd FROM "
+        "(SELECT id FROM dim_proj) dim_proj WHERE dim_proj.id = 1"
+    )
+    col = classify_stale(
+        "dim_proj.prod_pdt_cd",
+        table_keys=set(schema_columns),
+        schema_columns=schema_columns,
+        sql=sql,
+    )
+    assert col.safe_to_drop is False
+    assert col.table_key is None
+
+
+def test_classify_stale_rejects_table_prefix_not_referenced_in_sql():
+    """前缀指向真实表但该表未在 SQL 引用（漏 JOIN/写错表），不得判定该表字段缺失。"""
+    schema_columns = {
+        "ai_agent_roles": ["id", "name"],
+        "ai_agent_execution_history": ["id", "agent_id"],
+    }
+    sql = "SELECT h.agent_id FROM ai_agent_execution_history h"
+    col = classify_stale(
+        "ai_agent_roles.name",
+        table_keys=set(schema_columns),
+        schema_columns=schema_columns,
+        sql=sql,
+    )
+    assert col.safe_to_drop is False
+    assert col.table_key is None
+
+
+def test_classify_stale_scopes_unqualified_column_to_sql_referenced_table():
+    """无前缀报错列应按 SQL 实际引用表判断：引用表未声明则不挂到其它表。"""
+    schema_columns = {
+        "db_profile_tasks": ["id", "task_name"],
+        "meta_db_connection_configs": ["id", "name"],
+    }
+    sql = "SELECT name FROM db_profile_tasks ORDER BY id"
+    col = classify_stale(
+        "name",
+        table_keys=set(schema_columns),
+        schema_columns=schema_columns,
+        sql=sql,
+    )
+    assert col.safe_to_drop is False
+    assert col.table_key is None
+
+
+def test_classify_stale_unqualified_column_with_sql_matches_declared_referenced_table():
+    """无前缀报错列且 SQL 实际引用表声明了该列时，正常判定为该表过时列。"""
+    schema_columns = {
+        "meta_db_connection_configs": ["id", "name"],
+        "db_profile_tasks": ["id", "task_name"],
+    }
+    sql = "SELECT name FROM meta_db_connection_configs ORDER BY id"
+    col = classify_stale(
+        "name",
+        table_keys=set(schema_columns),
+        schema_columns=schema_columns,
+        sql=sql,
+    )
+    assert col.safe_to_drop is True
+    assert col.table_key == "meta_db_connection_configs"
+
+
+def test_build_stale_correction_uses_sql_scope_to_avoid_misattribution(schema_state):
+    """build_stale_correction 透传 SQL：SQL 引用的表未声明报错列时不再误挂到其它表。"""
+    _, table_bindings, schema_columns = schema_state
+    correction = build_stale_correction(
+        "Unknown column 'region' in 'field list'",
+        table_bindings=table_bindings,
+        schema_table_columns=schema_columns,
+        sql="SELECT owner FROM asset_info",
+    )
+    assert correction.usable is False
+
+
+def test_classify_stale_conservative_when_sql_unparseable():
+    """提供了 SQL 但解析失败时不得退回跨表/精确前缀猜表，保守不剔除。"""
+    schema_columns = {"device_pue": ["id", "cpu_power_old"]}
+    col = classify_stale(
+        "device_pue.cpu_power_old",
+        table_keys=set(schema_columns),
+        schema_columns=schema_columns,
+        sql="SELECT FROM WHERE ???",
+    )
+    assert col.safe_to_drop is False
+    assert col.table_key is None
+
+
+def test_build_stale_correction_conservative_when_sql_unparseable(schema_state):
+    """build_stale_correction 同样在 SQL 解析失败时不剔除，避免误报。"""
+    _, table_bindings, schema_columns = schema_state
+    correction = build_stale_correction(
+        "Unknown column 'cpu_power_old' in 'field list'",
+        table_bindings=table_bindings,
+        schema_table_columns=schema_columns,
+        sql="SELECT FROM WHERE ???",
+    )
+    assert correction.usable is False
+
+
+def test_classify_stale_rejects_unqualified_column_only_declared_by_cte_inner_table():
+    """外层引用 CTE 输出时，不能因为 CTE 内层基表声明过该列就判物理列缺失。"""
+    schema_columns = {"dim_proj": ["id", "prod_pdt_cd", "proj_name"]}
+    sql = "WITH c AS (SELECT id FROM dim_proj) SELECT proj_name FROM c"
+    col = classify_stale(
+        "proj_name",
+        table_keys=set(schema_columns),
+        schema_columns=schema_columns,
+        sql=sql,
+    )
+    assert col.safe_to_drop is False
+    assert col.table_key is None
+
+
+def test_classify_stale_rejects_unqualified_column_only_declared_by_subquery_inner_table():
+    """子查询内部的基表不直接暴露给外层；内层声明过同名不代表外层报错列是物理缺失。"""
+    schema_columns = {"dim_proj": ["id", "prod_pdt_cd", "proj_name"]}
+    sql = "SELECT proj_name FROM (SELECT id FROM dim_proj) s"
+    col = classify_stale(
+        "proj_name",
+        table_keys=set(schema_columns),
+        schema_columns=schema_columns,
+        sql=sql,
+    )
+    assert col.safe_to_drop is False
+    assert col.table_key is None
+
+
+def test_classify_stale_rejects_ambiguous_same_table_name_across_schemas():
+    """同名物理表跨 schema 时 t.col 无法确定归属，不得按遍历顺序任取一张表。"""
+    schema_columns = {
+        "s1.t": ["id", "col"],
+        "s2.t": ["id", "col"],
+    }
+    sql = "SELECT t.col FROM s1.t JOIN s2.t ON s1.t.id = s2.t.id"
+    col = classify_stale(
+        "t.col",
+        table_keys=set(schema_columns),
+        schema_columns=schema_columns,
+        sql=sql,
+    )
+    assert col.safe_to_drop is False
+    assert col.table_key is None
+
+
+@pytest.mark.asyncio
+async def test_apply_sql_tool_result_passes_physical_table_name_to_runtime_alert():
+    """运行时反哺应传原始物理表名（保留大小写/schema），而不是归一化后的 table_key。"""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.services.ai.runners.chatbi.tool_result_handlers import apply_sql_tool_result
+    from app.services.metadata_drift_service import MetadataDriftService
+
+    schema_output = "dataset: pue_metrics\ntable_name: Dim_Proj\ncolumns: id, cpu_power_old"
+    table_bindings = extract_schema_table_bindings(schema_output)
+    schema_columns = bindings_to_table_columns(table_bindings)
+    state = DataRunState()
+    state.schema_completed = True
+    state.table_bindings = table_bindings
+    state.schema_table_columns = dict(schema_columns)
+
+    runner = MagicMock()
+    runner._is_sql_repeat_gate_block.return_value = False
+    runner._is_sql_static_gate_block.return_value = False
+    runner._is_time_range_gate_block.return_value = False
+    runner._is_sql_sandbox_gate_block.return_value = False
+    runner._is_sql_plan_gate_block.return_value = False
+    runner._is_failed_sql_repeat_gate_block.return_value = False
+    runner._is_schema_gate_block.return_value = False
+    runner._try_parse_json_output.return_value = {}
+    runner._detect_empty_result.return_value = ""
+    runner._is_diagnostic_sql.return_value = False
+    runner._detect_sql_error.return_value = (True, "Error: unknown column 'cpu_power_old'")
+    runner._is_sql_fatal_error.return_value = False
+    runner._normalize_sql_text.return_value = "select cpu_power_old from dim_proj"
+    runner._is_sql_schema_preflight_error.return_value = False
+    runner._is_schema_reference_sql_error.return_value = True
+
+    with patch.object(MetadataDriftService, "record_runtime_stale_alerts", new_callable=AsyncMock) as mock_record:
+        apply_sql_tool_result(
+            runner,
+            state,
+            tool_args={"sql": "select cpu_power_old from Dim_Proj"},
+            output="Error: unknown column 'cpu_power_old'",
+        )
+        import asyncio
+
+        await asyncio.gather(*getattr(state, "_drift_tasks", []), return_exceptions=True)
+
+    mock_record.assert_awaited_once()
+    kwargs = mock_record.call_args.kwargs
+    assert kwargs["table_name"] == "Dim_Proj"
+    assert kwargs["column_names"] == ["cpu_power_old"]
+
+
+@pytest.mark.asyncio
+async def test_apply_sql_tool_result_without_current_sql_skips_stale_correction():
+    """本次未拿到 SQL 时不得复用上一轮失败 SQL 做作用域归因，直接走 schema 重查。"""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.services.ai.runners.chatbi.tool_result_handlers import apply_sql_tool_result
+    from app.services.metadata_drift_service import MetadataDriftService
+
+    schema_output = "dataset: pue_metrics\ntable_name: device_pue\ncolumns: id, cpu_power_old, cpu_power"
+    table_bindings = extract_schema_table_bindings(schema_output)
+    schema_columns = bindings_to_table_columns(table_bindings)
+    state = DataRunState()
+    state.schema_completed = True
+    state.table_bindings = table_bindings
+    state.schema_table_columns = dict(schema_columns)
+    state.last_failed_sql_text = "select cpu_power_old from device_pue"
+
+    runner = MagicMock()
+    runner._is_sql_repeat_gate_block.return_value = False
+    runner._is_sql_static_gate_block.return_value = False
+    runner._is_time_range_gate_block.return_value = False
+    runner._is_sql_sandbox_gate_block.return_value = False
+    runner._is_sql_plan_gate_block.return_value = False
+    runner._is_failed_sql_repeat_gate_block.return_value = False
+    runner._is_schema_gate_block.return_value = False
+    runner._try_parse_json_output.return_value = {}
+    runner._detect_empty_result.return_value = ""
+    runner._is_diagnostic_sql.return_value = False
+    runner._detect_sql_error.return_value = (True, "Error: unknown column 'cpu_power_old'")
+    runner._is_sql_fatal_error.return_value = False
+    runner._normalize_sql_text.return_value = ""
+    runner._is_sql_schema_preflight_error.return_value = False
+    runner._is_schema_reference_sql_error.return_value = True
+
+    with patch.object(MetadataDriftService, "record_runtime_stale_alert", new_callable=AsyncMock) as mock_record:
+        apply_sql_tool_result(
+            runner,
+            state,
+            tool_args={},
+            output="Error: unknown column 'cpu_power_old'",
+        )
+
+    assert state.stale_correction_applied is False
+    assert state.corrected_schema_output == ""
+    assert state.schema_refresh_required is True
+    mock_record.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_apply_sql_tool_result_groups_runtime_alerts_per_table():
+    """同一张表的多个失效列应合并成一个运行时反哺任务，只回查一次物理库。"""
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from app.services.ai.runners.chatbi.tool_result_handlers import apply_sql_tool_result
+    from app.services.metadata_drift_service import MetadataDriftService
+
+    schema_output = "dataset: pue_metrics\ntable_name: device_pue\ncolumns: device_id, region, cpu_power_old"
+    table_bindings = extract_schema_table_bindings(schema_output)
+    schema_columns = bindings_to_table_columns(table_bindings)
+    state = DataRunState()
+    state.schema_completed = True
+    state.table_bindings = table_bindings
+    state.schema_table_columns = dict(schema_columns)
+
+    runner = MagicMock()
+    runner._is_sql_repeat_gate_block.return_value = False
+    runner._is_sql_static_gate_block.return_value = False
+    runner._is_time_range_gate_block.return_value = False
+    runner._is_sql_sandbox_gate_block.return_value = False
+    runner._is_sql_plan_gate_block.return_value = False
+    runner._is_failed_sql_repeat_gate_block.return_value = False
+    runner._is_schema_gate_block.return_value = False
+    runner._try_parse_json_output.return_value = {}
+    runner._detect_empty_result.return_value = ""
+    runner._is_diagnostic_sql.return_value = False
+    runner._detect_sql_error.return_value = (
+        True,
+        "Error: unknown column 'cpu_power_old'; unknown column 'region'",
+    )
+    runner._is_sql_fatal_error.return_value = False
+    runner._normalize_sql_text.return_value = "select cpu_power_old, region from device_pue"
+    runner._is_sql_schema_preflight_error.return_value = False
+    runner._is_schema_reference_sql_error.return_value = True
+
+    with patch.object(MetadataDriftService, "record_runtime_stale_alerts", new_callable=AsyncMock) as mock_record:
+        apply_sql_tool_result(
+            runner,
+            state,
+            tool_args={"sql": "select cpu_power_old, region from device_pue"},
+            output="Error: unknown column 'cpu_power_old'; unknown column 'region'",
+        )
+        import asyncio
+
+        drift_tasks = getattr(state, "_drift_tasks", [])
+        assert len(drift_tasks) == 1
+        await asyncio.gather(*drift_tasks, return_exceptions=True)
+
+    mock_record.assert_awaited_once()
+    kwargs = mock_record.call_args.kwargs
+    assert kwargs["table_name"] == "device_pue"
+    assert kwargs["column_names"] == ["cpu_power_old", "region"]

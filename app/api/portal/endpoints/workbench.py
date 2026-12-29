@@ -1,3 +1,4 @@
+import inspect
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
@@ -21,6 +22,7 @@ from app.services.workbench_personal_state_service import (
     _validated_widget_id,
     apply_personal_action,
     cache_personal_widget_layout_types,
+    cache_personal_widget_layout_types_with_status,
     get_cached_personal_widget_layout_snapshot,
     get_personal_state,
     invalidate_personal_widget_layout_cache,
@@ -76,38 +78,100 @@ async def _ensure_personal_widget_writable(
                 return cached_widget_type
             # 缓存里没有该 id：可能是新保存的卡片（其他 worker 尚未刷新缓存），
             # 回源 DB 确认，避免误报 404；确认后再把最新映射写回缓存。
-    try:
-        # 携带内部布局版本：只用于回填缓存时的单调比较，不返回给前端。
-        layout = await WorkbenchLayoutService.get_layout(
-            db, user_id=user_id, include_state_version=True
-        )
-    except WorkbenchLayoutStorageUnavailableError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
-        ) from exc
-    if layout.get("storage_ready") is False:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="工作台布局存储暂时不可用，请稍后重试",
-        )
+    async def _load_layout_from_db(*, refresh: bool = False) -> Dict[str, Any]:
+        kwargs: Dict[str, Any] = {
+            "user_id": user_id,
+            "include_state_version": True,
+        }
+        if refresh:
+            get_layout_fn = WorkbenchLayoutService.get_layout
+            supports_refresh = True
+            try:
+                sig = inspect.signature(get_layout_fn)
+            except (TypeError, ValueError):
+                sig = None
+            if sig is not None:
+                params = sig.parameters
+                has_var_kw = any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+                supports_refresh = has_var_kw or "refresh" in params
+            if supports_refresh:
+                kwargs["refresh"] = True
+        try:
+            # 携带内部布局版本：只用于回填缓存时的单调比较，不返回给前端。
+            loaded = await WorkbenchLayoutService.get_layout(db, **kwargs)
+        except WorkbenchLayoutStorageUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            ) from exc
+        if loaded.get("storage_ready") is False:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="工作台布局存储暂时不可用，请稍后重试",
+            )
+        return loaded
+
+    layout = await _load_layout_from_db(refresh=False)
     widget_type = _find_personal_widget_type(layout, widget_id)
     state_version = layout.get("_layout_state_version")
     if redis is not None:
         if state_version is not None:
-            written = await cache_personal_widget_layout_types(
+            write_status = await cache_personal_widget_layout_types_with_status(
                 redis,
                 user_id,
                 personal_widget_types_from_views(layout.get("views") or []),
                 version=state_version,
             )
-            if not written:
-                # 读到的数据库快照可能已被更新的保存覆盖；回填被版本门控拒绝时，
-                # 必须以当前缓存中的完整快照为准，不能用旧快照授权已移除的卡片。
+            if write_status == "stale":
+                # 读到的数据库快照已落后于高水位版本；先尝试直接读缓存中的最新完整快照。
                 latest_snapshot = await get_cached_personal_widget_layout_snapshot(
                     redis, user_id
                 )
                 if latest_snapshot is not None:
                     widget_type = latest_snapshot.widget_types.get(widget_id)
+                else:
+                    # 高水位版本已前进但缓存缺失/已过期：绝不能沿用旧 DB 快照误放行已移除的卡片。
+                    # 先回滚旧事务（关闭 MySQL InnoDB 旧 ReadView 并清空 SQLAlchemy Identity Map），
+                    # 再强制回源读取最新 DB 快照做版本门控判定。
+                    rollback = getattr(db, "rollback", None)
+                    if callable(rollback):
+                        rollback_result = rollback()
+                        if inspect.isawaitable(rollback_result):
+                            await rollback_result
+                    refreshed_layout = await _load_layout_from_db(refresh=True)
+                    widget_type = _find_personal_widget_type(refreshed_layout, widget_id)
+                    refreshed_version = refreshed_layout.get("_layout_state_version")
+                    if refreshed_version is not None:
+                        retry_status = await cache_personal_widget_layout_types_with_status(
+                            redis,
+                            user_id,
+                            personal_widget_types_from_views(
+                                refreshed_layout.get("views") or []
+                            ),
+                            version=refreshed_version,
+                        )
+                        if retry_status != "written":
+                            if retry_status == "stale":
+                                retry_snapshot = await get_cached_personal_widget_layout_snapshot(
+                                    redis, user_id
+                                )
+                                if retry_snapshot is not None:
+                                    widget_type = retry_snapshot.widget_types.get(widget_id)
+                                else:
+                                    raise HTTPException(
+                                        status_code=status.HTTP_409_CONFLICT,
+                                        detail="工作台布局刚发生变更，请刷新后重试",
+                                    )
+                            else:
+                                # 首次已确认落后于高水位，二次回填若遇 Redis 瞬断（unavailable）
+                                # 不得穿透旧快照放行已删除卡片，统一报 503 要求稍后重试。
+                                raise HTTPException(
+                                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                                    detail="工作台布局状态校验暂时不可用，请稍后重试",
+                                )
+                    elif refreshed_layout.get("customized") is False:
+                        await invalidate_personal_widget_layout_cache(redis, user_id)
         elif layout.get("customized") is False:
             # 布局行已重置删除时清理可能残留的旧归属缓存，避免重置失败回写导致脏缓存长期生效。
             await invalidate_personal_widget_layout_cache(redis, user_id)

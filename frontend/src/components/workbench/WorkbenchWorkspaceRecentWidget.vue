@@ -1,6 +1,6 @@
 <template>
-  <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+  <section class="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
+    <div v-if="!widget.hide_header" class="flex shrink-0 items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-violet-50 text-violet-600 dark:bg-violet-950/50 dark:text-violet-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
@@ -37,7 +37,7 @@
     <!-- 页签是内容导航，不属于可隐藏的标题头；隐藏头部时保留，否则另一半内容不可达。 -->
     <div
       v-if="widget.hide_header"
-      class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800"
+      class="flex shrink-0 items-center justify-between gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800"
       data-testid="workspace-content-tabs-fallback"
     >
       <div class="inline-flex rounded-lg bg-gray-100 p-0.5 text-[11px] dark:bg-gray-800" aria-label="切换工作空间展示内容">
@@ -53,12 +53,20 @@
           {{ tab.label }}
         </button>
       </div>
+      <button
+        type="button"
+        class="shrink-0 text-[11px] text-gray-400 hover:text-primary disabled:opacity-50"
+        :disabled="loading"
+        @click="loadAll"
+      >
+        {{ loading ? "刷新中…" : "刷新" }}
+      </button>
     </div>
 
-    <div class="flex flex-1 flex-col justify-between p-3.5">
+    <div class="flex min-h-0 flex-1 flex-col justify-between p-3.5">
       <div
         v-if="currentError"
-        class="mb-2 flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+        class="mb-2 flex shrink-0 items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
         role="alert"
       >
         <span class="min-w-0 flex-1 break-words">{{ currentError }}</span>
@@ -72,13 +80,13 @@
         </button>
       </div>
 
-      <div v-if="loading && !shares.length && !files.length" class="space-y-2">
+      <div v-if="loading && !shares.length && !files.length" class="min-h-0 flex-1 space-y-2 overflow-y-auto">
         <div class="h-11 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
         <div class="h-11 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
       </div>
 
       <!-- 我的分享列表 -->
-      <div v-else-if="activeTab === 'shares'" class="space-y-2">
+      <div v-else-if="activeTab === 'shares'" class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
         <div
           v-for="item in visibleShares"
           :key="item.share_id"
@@ -121,7 +129,7 @@
       </div>
 
       <!-- 工作区最近文件 -->
-      <div v-else class="space-y-2">
+      <div v-else class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
         <div
           v-for="file in visibleFiles"
           :key="file.path || file.name"
@@ -138,7 +146,7 @@
           <button
             type="button"
             class="shrink-0 rounded-md border border-gray-200 bg-white px-2 py-1 text-[11px] font-medium text-gray-600 hover:border-primary/40 hover:text-primary dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
-            @click="$emit('navigate', '/dashboard/workspace', false)"
+            @click="openWorkspaceFile(file)"
           >
             前往查看
           </button>
@@ -149,7 +157,7 @@
         </p>
       </div>
 
-      <div class="mt-3 flex items-center justify-between border-t border-gray-100 pt-2 text-[11px] text-gray-400 dark:border-gray-800">
+      <div class="mt-3 flex shrink-0 items-center justify-between border-t border-gray-100 pt-2 text-[11px] text-gray-400 dark:border-gray-800">
         <span>支持将 HTML 分享直接钉成实时看板</span>
         <button
           type="button"
@@ -167,6 +175,8 @@
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
 import { listFileShares, type FileShareItem } from "@/api/fileShare"
+import { useToast } from "@/composables/useToast"
+import { copyToClipboard } from "@/utils/clipboard"
 import { isTeamRootEntry } from "@/utils/workspaceTeamRoot"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
@@ -181,10 +191,12 @@ interface WorkspaceEntry {
 }
 
 const props = defineProps<{ widget: WorkbenchWidget }>()
-defineEmits<{
+const emit = defineEmits<{
   (e: "pin-share", share: FileShareItem): void
   (e: "navigate", url: string, newTab: boolean): void
 }>()
+
+const { showToast } = useToast()
 
 const activeTab = ref<"shares" | "files">(props.widget.config?.tab || "shares")
 const contentTabOptions: { value: "shares" | "files"; label: string }[] = [
@@ -230,19 +242,31 @@ function formatSize(size?: number): string {
   return `${(size / 1024 / 1024).toFixed(1)} MB`
 }
 
+function openWorkspaceFile(file: WorkspaceEntry) {
+  const refToken = typeof file.ref === "string" ? file.ref.trim() : ""
+  if (!refToken) {
+    emit("navigate", "/dashboard/workspace", false)
+    return
+  }
+  const url = file.is_dir
+    ? `/dashboard/workspace?ref=${encodeURIComponent(refToken)}`
+    : `/dashboard/workspace?ref=mine&open_file=${encodeURIComponent(refToken)}`
+  emit("navigate", url, false)
+}
+
 async function copyShareUrl(item: FileShareItem) {
   const url = item.url || `${window.location.origin}/s/${item.share_id}`
-  try {
-    await navigator.clipboard.writeText(url)
-    copiedId.value = item.share_id
-    if (copyTimer !== null) clearTimeout(copyTimer)
-    copyTimer = setTimeout(() => {
-      if (copiedId.value === item.share_id) copiedId.value = ""
-      copyTimer = null
-    }, 1800)
-  } catch {
-    // 剪贴板不可用时静默忽略
+  const ok = await copyToClipboard(url)
+  if (!ok) {
+    showToast("复制失败，请手动复制分享链接", "error")
+    return
   }
+  copiedId.value = item.share_id
+  if (copyTimer !== null) clearTimeout(copyTimer)
+  copyTimer = setTimeout(() => {
+    if (copiedId.value === item.share_id) copiedId.value = ""
+    copyTimer = null
+  }, 1800)
 }
 
 async function loadAll() {

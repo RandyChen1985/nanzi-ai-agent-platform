@@ -789,3 +789,113 @@ async def test_require_target_path_resolves_team_ref_from_acl_snapshot(tmp_path,
     )
 
     assert resolved == str(target)
+
+
+# --------------------------------------------------------------------------- #
+# AI 产物目录票据（artifact_id 寻址）
+# --------------------------------------------------------------------------- #
+@pytest.mark.asyncio
+async def test_ticket_endpoint_accepts_artifact_id_for_owned_artifact(tmp_path, monkeypatch):
+    """客户端只给产物 ID 时，按归属反查工作区真实路径换目录票据（忽略客户端 path）。"""
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    data_base, demo = _setup_site(tmp_path, monkeypatch)
+    captured: dict[str, object] = {}
+    artifact_id = "a" * 32
+    artifact_file = str(demo / "index.html")
+
+    async def fake_workspace_root(**kwargs):
+        return str(data_base)
+
+    def fake_resolve_fs_file_path(path, conversation_id, user_info, **kwargs):
+        captured["path"] = path
+        captured["conversation_id"] = conversation_id
+        return artifact_file
+
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root",
+        fake_workspace_root,
+    )
+    monkeypatch.setattr(fs_module, "_resolve_fs_file_path", fake_resolve_fs_file_path)
+    monkeypatch.setattr(fs_module, "_assert_workspace_symlink_contained", lambda path: None)
+    monkeypatch.setattr(fs_module, "is_path_allowed", lambda path, user: True)
+    monkeypatch.setattr(fs_module, "is_team_fs_path", lambda path: False)
+
+    db = AsyncMock()
+    db.get = AsyncMock(
+        return_value=SimpleNamespace(
+            id=artifact_id,
+            owner_user_id=1,
+            storage_path=artifact_file,
+            conversation_id="conv-1",
+            expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+        )
+    )
+
+    response = await fs_module.create_serve_ticket(
+        fs_module.ServeTicketRequest(artifact_id=artifact_id, path="/etc/passwd"),
+        user_info={"user_id": 1, "user_name": "alice", "role": "user"},
+        db=db,
+    )
+
+    assert captured == {"path": artifact_file, "conversation_id": "conv-1"}
+    assert response.data.prefix == PREFIX
+    assert response.data.entry_url.endswith(f"/{PREFIX}/index.html")
+
+
+@pytest.mark.asyncio
+async def test_ticket_endpoint_rejects_foreign_expired_or_missing_artifact(tmp_path, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    data_base, demo = _setup_site(tmp_path, monkeypatch)
+    artifact_file = str(demo / "index.html")
+    calls: list[str] = []
+
+    async def fake_workspace_root(**kwargs):
+        return str(data_base)
+
+    def fake_resolve_fs_file_path(path, conversation_id, user_info, **kwargs):
+        calls.append(str(path))
+        return artifact_file
+
+    monkeypatch.setattr(
+        "app.services.ai.runtime.agentscope.workspace.resolve_workspace_root",
+        fake_workspace_root,
+    )
+    monkeypatch.setattr(fs_module, "_resolve_fs_file_path", fake_resolve_fs_file_path)
+    monkeypatch.setattr(fs_module, "_assert_workspace_symlink_contained", lambda path: None)
+    monkeypatch.setattr(fs_module, "is_path_allowed", lambda path, user: True)
+    monkeypatch.setattr(fs_module, "is_team_fs_path", lambda path: False)
+
+    user_info = {"user_id": 1, "user_name": "alice", "role": "user"}
+    artifact_id = "b" * 32
+    cases = [
+        SimpleNamespace(
+            owner_user_id=2,
+            storage_path=artifact_file,
+            conversation_id=None,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=1),
+        ),
+        SimpleNamespace(
+            owner_user_id=1,
+            storage_path=artifact_file,
+            conversation_id=None,
+            expires_at=datetime.now(timezone.utc) - timedelta(days=1),
+        ),
+        None,
+    ]
+    for record in cases:
+        db = AsyncMock()
+        db.get = AsyncMock(return_value=record)
+        with pytest.raises(HTTPException) as exc:
+            await fs_module.create_serve_ticket(
+                fs_module.ServeTicketRequest(artifact_id=artifact_id),
+                user_info=user_info,
+                db=db,
+            )
+        assert exc.value.status_code == 404
+    assert calls == []

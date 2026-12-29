@@ -15,6 +15,9 @@ export interface WorkbenchTarget {
   agent_id?: string
   scenario_id?: string
   trace_id?: string
+  artifact_id?: string
+  download_url?: string
+  filename?: string
 }
 
 export interface WorkbenchItem {
@@ -272,6 +275,18 @@ export interface WorkbenchReportColumnMeta {
   numeric: boolean
 }
 
+export interface WorkbenchReportColumnStats {
+  first: number | null
+  last: number | null
+  sum: number | null
+  avg: number | null
+  count: number
+  first_raw?: unknown
+  last_raw?: unknown
+  head_values?: number[]
+  tail_values?: number[]
+}
+
 export interface WorkbenchReportMetricSnapshot {
   report_id: string
   title?: string
@@ -281,7 +296,11 @@ export interface WorkbenchReportMetricSnapshot {
   message?: string
   run_id?: number
   row_count?: number
+  snapshot_row_count?: number
+  rows_truncated?: boolean
+  stats_truncated?: boolean
   finished_at?: string | null
   columns?: WorkbenchReportColumnMeta[]
   rows?: Record<string, unknown>[]
+  column_stats?: Record<string, WorkbenchReportColumnStats>
 }

@@ -1,7 +1,7 @@
 <template>
-  <section>
-    <div class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-      <div v-if="!hideHeader" class="border-b border-gray-100 px-3.5 pt-3 dark:border-gray-800">
+  <section class="flex h-full min-h-0 flex-col overflow-hidden">
+    <div class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40 flex h-full min-h-0 flex-col">
+      <div v-if="!hideHeader" class="shrink-0 border-b border-gray-100 px-3.5 pt-3 dark:border-gray-800">
         <WorkbenchSectionHeader :title="title || '最近活动'">
           <template #action>
             <span class="text-[11.5px] text-gray-400 dark:text-gray-500">{{ totalLabel }}</span>
@@ -9,7 +9,7 @@
         </WorkbenchSectionHeader>
       </div>
       <!-- 筛选：把「会话 / 产出 / 任务」三类混排在一条时间线上，靠 tab 回到单一类型 -->
-      <div class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+      <div class="flex shrink-0 items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
         <div class="flex gap-0.5 rounded-md bg-gray-100 p-0.5 dark:bg-gray-800">
           <button
             v-for="option in filterOptions"
@@ -29,63 +29,75 @@
         </div>
       </div>
 
-      <button
-        v-for="item in visibleItems"
-        :key="item.id"
-        type="button"
-        class="group flex w-full items-center gap-2.5 border-b border-gray-50 px-3.5 py-2.5 text-left transition-colors last:border-b-0 hover:bg-primary/5 dark:border-gray-800/60 dark:hover:bg-primary-dark/20"
-        @click="$emit('open-item', item)"
-      >
-        <span
-          class="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px]"
-          :class="kindBg(item)"
-          aria-hidden="true"
-        >
-          <svg
-            class="h-[13px] w-[13px]"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="2"
-            stroke-linecap="round"
-            stroke-linejoin="round"
+      <div class="min-h-0 flex-1 overflow-y-auto">
+        <template v-if="visibleItems.length">
+          <button
+            v-for="item in visibleItems"
+            :key="item.id"
+            type="button"
+            class="group flex w-full items-center gap-2.5 border-b border-gray-50 px-3.5 py-2.5 text-left transition-colors last:border-b-0 hover:bg-primary/5 dark:border-gray-800/60 dark:hover:bg-primary-dark/20"
+            @click="$emit('open-item', item)"
           >
-            <path v-for="(d, index) in iconPaths(item)" :key="index" :d="d" />
-          </svg>
-        </span>
+            <span
+              class="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px]"
+              :class="kindBg(item)"
+              aria-hidden="true"
+            >
+              <svg
+                class="h-[13px] w-[13px]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path v-for="(d, index) in iconPaths(item)" :key="index" :d="d" />
+              </svg>
+            </span>
 
-        <span class="flex min-w-0 flex-1 items-baseline gap-2">
-          <span class="truncate text-[13px] font-medium text-gray-900 dark:text-gray-100">{{ item.title }}</span>
-          <span
-            v-if="secondaryText(item)"
-            class="min-w-0 flex-1 truncate text-[11.5px] text-gray-400 dark:text-gray-500"
-          >{{ secondaryText(item) }}</span>
-        </span>
+            <span class="flex min-w-0 flex-1 items-baseline gap-2">
+              <span class="truncate text-[13px] font-medium text-gray-900 dark:text-gray-100">{{ item.title }}</span>
+              <span
+                v-if="secondaryText(item)"
+                class="min-w-0 flex-1 truncate text-[11.5px] text-gray-400 dark:text-gray-500"
+              >{{ secondaryText(item) }}</span>
+            </span>
 
-        <span
-          v-if="statusLabel(item)"
-          class="shrink-0 rounded px-1.5 py-px text-[10.5px] font-semibold tabular-nums"
-          :class="statusClass(item)"
-        >{{ statusLabel(item) }}</span>
+            <span
+              v-if="statusLabel(item)"
+              class="shrink-0 rounded px-1.5 py-px text-[10.5px] font-semibold tabular-nums"
+              :class="statusClass(item)"
+            >{{ statusLabel(item) }}</span>
 
-        <span class="w-[62px] shrink-0 text-right text-[11.5px] tabular-nums text-gray-400 dark:text-gray-500">
-          {{ relativeTime(item) }}
-        </span>
+            <span class="w-[62px] shrink-0 text-right text-[11.5px] tabular-nums text-gray-400 dark:text-gray-500">
+              {{ relativeTime(item) }}
+            </span>
 
-        <span class="w-4 shrink-0 text-gray-300 opacity-0 transition-opacity group-hover:opacity-100 dark:text-gray-600">
-          <svg class="h-[13px] w-[13px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
-            <path d="m9 6 6 6-6 6" />
-          </svg>
-        </span>
-      </button>
+            <span class="w-4 shrink-0 text-gray-300 opacity-0 transition-opacity group-hover:opacity-100 dark:text-gray-600">
+              <svg class="h-[13px] w-[13px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m9 6 6 6-6 6" />
+              </svg>
+            </span>
+          </button>
+        </template>
 
-      <div v-if="!visibleItems.length" class="px-4 py-7 text-center text-xs text-gray-400 dark:text-gray-500">
-        {{ emptyLabel }}
+        <div v-else class="flex h-full flex-col items-center justify-center gap-2 px-4 py-7 text-center text-xs text-gray-400 dark:text-gray-500">
+          <span>{{ emptyLabel }}</span>
+          <button
+            v-if="viewAllLabel"
+            type="button"
+            class="text-[11.5px] font-medium text-primary hover:text-primary-dark dark:text-primary dark:hover:text-primary-hover"
+            @click="$emit('view-all', activeFilter)"
+          >
+            {{ viewAllLabel }} →
+          </button>
+        </div>
       </div>
 
       <div
-        v-else
-        class="flex items-center justify-between bg-gray-50/60 px-3.5 py-2 dark:bg-gray-900/60"
+        v-if="visibleItems.length"
+        class="flex shrink-0 items-center justify-between border-t border-gray-100 bg-gray-50/60 px-3.5 py-2 dark:border-gray-800 dark:bg-gray-900/60"
       >
         <span class="text-[11.5px] text-gray-400 dark:text-gray-500">{{ totalLabel }}</span>
         <button
@@ -147,6 +159,12 @@ const activeFilter = ref<FeedFilter>("all")
 
 const filteredItems = computed(() => {
   if (activeFilter.value === "all") return props.items
+  if (activeFilter.value === "report") {
+    return props.items.filter((item) => {
+      const kind = resolveWorkbenchKind(item)
+      return kind === "report" || kind === "digest" || kind === "artifact"
+    })
+  }
   return props.items.filter((item) => resolveWorkbenchKind(item) === activeFilter.value)
 })
 
@@ -209,6 +227,12 @@ const kindPaths: Record<WorkbenchKind, string[]> = {
     "M8 8h6",
     "M8 12h6",
   ],
+  artifact: [
+    "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z",
+    "M14 2v6h6",
+    "M12 12v6",
+    "m9 15 3 3 3-3",
+  ],
   notification: [
     "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9",
     "M13.7 21a2 2 0 0 1-3.4 0",
@@ -238,6 +262,9 @@ const kindBg = (item: WorkbenchItem) => {
   }
   if (kind === "digest") {
     return "bg-primary/5 text-primary dark:bg-primary-dark/50 dark:text-primary"
+  }
+  if (kind === "artifact") {
+    return "bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400"
   }
   return "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
 }

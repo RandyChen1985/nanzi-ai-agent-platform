@@ -163,7 +163,8 @@ class WorkbenchTemplateService:
         name: str,
         widgets: Any,
     ) -> Dict[str, Any]:
-        clean_name = _clean_text(name, MAX_TEMPLATE_NAME_LENGTH)
+        # 显式剥离 NUL（\x00），防止 PostgreSQL UTF-8 文本列写入报错 500
+        clean_name = _clean_text(str(name or "").replace("\x00", ""), MAX_TEMPLATE_NAME_LENGTH).replace("\x00", "")
         if not clean_name:
             raise WorkbenchLayoutValidationError("模板名称不能为空")
         normalized_widgets = normalize_and_validate_template_widgets(widgets)

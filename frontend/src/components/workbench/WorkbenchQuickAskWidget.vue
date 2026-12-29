@@ -1,8 +1,8 @@
 <template>
-  <section class="flex h-full min-h-0 flex-col gap-3">
+  <section class="flex h-full min-h-0 flex-col gap-3 overflow-hidden">
     <section
       v-if="showInput"
-      class="rounded-xl border border-gray-200/80 bg-white p-3.5 shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
+      class="shrink-0 rounded-xl border border-gray-200/80 bg-white p-3.5 shadow-xs dark:border-gray-800 dark:bg-gray-900/40"
     >
       <div v-if="!widget.hide_header" class="mb-2 flex items-center justify-between gap-2">
         <div class="flex items-center gap-2">
@@ -61,12 +61,15 @@
       </div>
     </section>
 
-    <WorkbenchAgents
-      :agents="agents"
-      :hide-header="widget.hide_header"
-      @open-agent="$emit('open-agent', $event)"
-      @view-all="$emit('view-all')"
-    />
+    <div class="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <WorkbenchAgents
+        class="min-h-0 flex-1 overflow-y-auto"
+        :agents="agents"
+        :hide-header="widget.hide_header"
+        @open-agent="$emit('open-agent', $event)"
+        @view-all="$emit('view-all')"
+      />
+    </div>
   </section>
 </template>
 

@@ -291,6 +291,21 @@ def collect_recent_team_files(
     target_budget_truncated = False
     pending_spaces: list[dict[str, Any]] = []
 
+    has_target_space = bool(
+        target_space_id
+        and any(sid == target_space_id for _space, sid, _root in active_spaces)
+    )
+    other_space_count = len(active_spaces) - 1 if has_target_space else 0
+    # 指定目标空间时，Round 1 为目标空间大幅倾斜预算（至少保留主体预算，仅给非目标空间
+    # 留出小额采样配额供筛选 chip 计数），防止大量非目标大空间按均分吃光全局 4000 预算把
+    # 目标空间饿死；目标空间若自身很小，剩余预算仍流转给非目标空间，反之非目标空间省下
+    # 的采样配额也会在 Round 2 回流给目标空间。
+    non_target_reserve = (
+        min(max_nodes - 1, max(1, min(max_nodes // 4, other_space_count * 60)))
+        if (has_target_space and other_space_count > 0 and max_nodes > 1)
+        else 0
+    )
+
     for idx, (space, current_space_id, space_root) in enumerate(active_spaces):
         is_target = bool(target_space_id and current_space_id == target_space_id)
         if scanned_nodes >= max_nodes:
@@ -299,8 +314,11 @@ def collect_recent_team_files(
                 target_budget_truncated = True
             break
         remaining_spaces = len(active_spaces) - idx
-        # 动态剩余预算：前一个小空间未用完的配额自动回流给后续空间。
-        space_budget = max(1, (max_nodes - scanned_nodes) // remaining_spaces)
+        if is_target:
+            space_budget = max(1, max_nodes - scanned_nodes - non_target_reserve)
+        else:
+            # 动态剩余预算：前一个小空间未用完的配额自动回流给后续空间。
+            space_budget = max(1, (max_nodes - scanned_nodes) // remaining_spaces)
 
         queue: deque[tuple[str, int]] = deque([(space_root, 0)])
         budget_paused, depth_truncated, pending_dir = _consume_space(

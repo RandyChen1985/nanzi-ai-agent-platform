@@ -109,6 +109,10 @@
   </section>
 </template>
 
+<script lang="ts">
+let workbenchInboxInstanceSeq = 0
+</script>
+
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
@@ -124,30 +128,60 @@ interface InboxMessage {
   created_at?: string | null
 }
 
+const PORTAL_INBOX_CHANGED_EVENT = "nanzi:portal-inbox-changed"
+const instanceId = `workbench_inbox_${++workbenchInboxInstanceSeq}`
+
 const props = defineProps<{ widget: WorkbenchWidget }>()
 
 const items = ref<InboxMessage[]>([])
+const totalUnreadCount = ref<number | null>(null)
 const loading = ref(false)
 const errorMsg = ref("")
 const markingAll = ref(false)
 const markingIds = ref<Set<number>>(new Set())
 let loadSeq = 0
+let unmounted = false
 
 const limit = computed(() => Math.max(3, Math.min(12, props.widget.config?.limit || 6)))
 const unreadOnly = computed(() => Boolean(props.widget.config?.unread_only))
-const unreadCount = computed(() => items.value.filter((m) => !m.read_at).length)
+const unreadCount = computed(() =>
+  totalUnreadCount.value !== null
+    ? totalUnreadCount.value
+    : items.value.filter((m) => !m.read_at).length,
+)
+
+function notifyInboxChanged() {
+  if (typeof window === "undefined") return
+  window.dispatchEvent(
+    new CustomEvent(PORTAL_INBOX_CHANGED_EVENT, {
+      detail: { source: "workbench_inbox", instanceId },
+    }),
+  )
+}
 
 async function loadInbox() {
   const seq = ++loadSeq
   loading.value = true
   errorMsg.value = ""
   try {
-    const res = await axios.get("/api/portal/inbox", {
-      params: { limit: limit.value, unread_only: unreadOnly.value },
-    })
+    const [res, unreadRes] = await Promise.all([
+      axios.get("/api/portal/inbox", {
+        params: { limit: limit.value, unread_only: unreadOnly.value },
+      }),
+      axios.get("/api/portal/inbox/unread-count").catch(() => null),
+    ])
     if (seq !== loadSeq) return
     const list = res.data?.data || []
     items.value = Array.isArray(list) ? list : []
+    const rawTotal = unreadRes?.data?.data?.count
+    if (rawTotal !== undefined && rawTotal !== null) {
+      const parsed = Number(rawTotal)
+      totalUnreadCount.value = Number.isFinite(parsed)
+        ? Math.max(0, parsed)
+        : items.value.filter((m) => !m.read_at).length
+    } else {
+      totalUnreadCount.value = items.value.filter((m) => !m.read_at).length
+    }
   } catch (err: any) {
     if (seq !== loadSeq) return
     // 保留已有 items，仅展示错误提示，避免瞬时网络错误把已展示列表清空。
@@ -167,18 +201,35 @@ async function markOneRead(msg: InboxMessage) {
   errorMsg.value = ""
   try {
     await axios.post(`/api/portal/inbox/${msg.id}/read`)
-    msg.read_at = new Date().toISOString()
+    if (unmounted) return
+    loadSeq += 1
+    loading.value = false
+    const now = new Date().toISOString()
     if (unreadOnly.value) {
       items.value = items.value.filter((item) => item.id !== msg.id)
+    } else {
+      items.value = items.value.map((item) =>
+        item.id === msg.id ? { ...item, read_at: item.read_at || now } : item,
+      )
+    }
+    if (totalUnreadCount.value !== null) {
+      totalUnreadCount.value = Math.max(0, totalUnreadCount.value - 1)
+    }
+    notifyInboxChanged()
+    if (unreadOnly.value && items.value.length === 0 && unreadCount.value > 0) {
+      void loadInbox()
     }
   } catch (err: any) {
+    if (unmounted) return
     const detail = err?.response?.data?.detail
     errorMsg.value =
       typeof detail === "string" && detail.trim() ? detail : "标记已读失败，请稍后重试"
   } finally {
-    const after = new Set(markingIds.value)
-    after.delete(msg.id)
-    markingIds.value = after
+    if (!unmounted) {
+      const after = new Set(markingIds.value)
+      after.delete(msg.id)
+      markingIds.value = after
+    }
   }
 }
 
@@ -188,23 +239,35 @@ async function markAllRead() {
   errorMsg.value = ""
   try {
     await axios.post("/api/portal/inbox/read-all")
+    if (unmounted) return
+    loadSeq += 1
+    loading.value = false
     if (unreadOnly.value) {
       items.value = []
     } else {
       const now = new Date().toISOString()
       items.value = items.value.map((m) => ({ ...m, read_at: m.read_at || now }))
     }
+    totalUnreadCount.value = 0
+    notifyInboxChanged()
   } catch (err: any) {
+    if (unmounted) return
     const detail = err?.response?.data?.detail
     errorMsg.value =
       typeof detail === "string" && detail.trim() ? detail : "全部标记已读失败，请稍后重试"
   } finally {
-    markingAll.value = false
+    if (!unmounted) markingAll.value = false
   }
 }
 
 function openInbox() {
   openPortalInboxPanel()
+}
+
+function handleExternalInboxChanged(event: Event) {
+  const detail = (event as CustomEvent<{ source?: string; instanceId?: string }>).detail
+  if (detail?.instanceId === instanceId) return
+  void loadInbox()
 }
 
 watch([limit, unreadOnly], () => {
@@ -219,10 +282,17 @@ if (refreshToken) {
 }
 
 onMounted(() => {
+  if (typeof window !== "undefined") {
+    window.addEventListener(PORTAL_INBOX_CHANGED_EVENT, handleExternalInboxChanged)
+  }
   void loadInbox()
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   loadSeq += 1
+  if (typeof window !== "undefined") {
+    window.removeEventListener(PORTAL_INBOX_CHANGED_EVENT, handleExternalInboxChanged)
+  }
 })
 </script>

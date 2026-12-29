@@ -1,4 +1,4 @@
-"""前端契约：Schema 漂移忽略规则（仅可忽略类型可忽略）+ 已忽略筛选 / 批量 / 取消忽略。"""
+"""前端契约：Schema 漂移忽略规则（所有已知差异类型均可忽略）+ 已忽略筛选 / 批量 / 取消忽略。"""
 
 from pathlib import Path
 
@@ -25,21 +25,25 @@ def _button_block_by_handler(source: str, handler_attr: str) -> str:
     return source[start:end]
 
 
-def test_ignore_rule_only_allows_non_deletion_types():
+def test_ignore_rule_allows_all_known_drift_types():
     drawer = _source(DRAWER)
 
-    # 可忽略白名单：物理新增字段 / 类型不匹配 / 备注缺失；删除类必须处理
-    assert "const IGNORABLE_DRIFT_TYPES = new Set(['new_in_db', 'type_mismatch', 'missing_comment'])" in drawer
-    assert "const isDeletionType = (driftType: string) => driftType === 'missing_in_db' || driftType === 'table_missing_in_db'" in drawer
+    # 全部已知漂移类型均可忽略（是否忽略由管理员决定），不再有删除类例外
+    assert (
+        "const IGNORABLE_DRIFT_TYPES = new Set(['new_in_db', 'type_mismatch', 'missing_comment', 'missing_in_db', 'table_missing_in_db'])"
+        in drawer
+    )
+    assert "isDeletionType" not in drawer
+    assert "必须处理 · 不可忽略" not in drawer
+    assert "不可忽略" not in drawer
+    assert "删除类差异" not in drawer
+    assert "历史遗留的删除类忽略记录" not in drawer
     assert "if (activeTab.value === 'pending') return alert.status === 0 && isIgnorableType(alert.drift_type)" in drawer
-    # 待处理卡片仅可忽略类型展示「忽略」按钮；删除类展示「必须处理 · 不可忽略」说明
+    # 待处理卡片统一展示「忽略」按钮，不再有「必须处理 · 不可忽略」说明
     assert 'v-if="isIgnorableType(alert.drift_type)"' in drawer
-    assert 'v-if="!isIgnorableType(alert.drift_type)"' in drawer
-    assert "必须处理 · 不可忽略" in drawer
-    assert "删除类差异" in drawer
-    # 规则说明条同步口径
-    assert "可忽略「物理新增字段、类型不匹配、备注缺失」" in drawer
-    assert "删除类差异（字段缺失 / 整表缺失）必须处理，不可忽略" in drawer
+    assert 'v-if="!isIgnorableType(alert.drift_type)"' not in drawer
+    # 规则说明条同步口径：所有已知差异类型均可忽略
+    assert "全部差异类型（物理新增字段、类型不匹配、备注缺失、字段缺失、整表缺失）均可忽略" in drawer
 
 
 def test_ignored_tab_supports_filter_restore_and_batch_ops():
@@ -69,7 +73,7 @@ def test_ignored_tab_supports_filter_restore_and_batch_ops():
     assert "{{ selectedAlerts.length }}" in unignore_btn
     # 待处理 / 已忽略两个 Tab 各有一个「全选」复选框
     assert drawer.count('@change="toggleSelectAll"') == 2
-    # 删除类卡片不出现勾选框（selectable 仅限可忽略类型 / 已忽略状态）
+    # 待处理卡片均可勾选（selectable 仅限可忽略类型 / 已忽略状态）
     assert ":checked=\"isAlertSelected(alert.id)\"" in drawer
     assert 'v-if="isSelectableAlert(alert)"' in drawer
     assert ':indeterminate.prop="selectAllIndeterminate"' in drawer
@@ -233,7 +237,10 @@ def test_auto_expired_and_auto_closed_status_contract():
     assert "alert.status === 2 && activeTab === 'ignored'" in drawer
     # 规则说明明确自动收口语义（持续存在才忽略，消失后失效，复发重新提示）
     assert "已忽略的差异持续存在期间不再提示；差异消失后忽略自动失效，再次出现将重新提示。" in drawer
-    assert "新增字段、类型不匹配、备注缺失可忽略，差异持续存在期间不再提示；字段缺失 / 整表缺失必须处理。" in drawer
+    assert (
+        "物理新增字段、类型不匹配、备注缺失、字段缺失、整表缺失均可忽略；"
+        "差异持续存在期间不再提示，差异消失后忽略自动失效。"
+    ) in drawer
     assert "待处理、已忽略、已处置与自动失效/关闭的全部漂移记录。" in drawer
     assert "巡检确认差异消失后记录自动失效（转为「已失效」，保留在全部历史）" in drawer
     assert "会自动关闭（转为「已消失」）" in drawer

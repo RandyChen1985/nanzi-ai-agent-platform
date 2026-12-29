@@ -420,7 +420,7 @@ export function createDefaultWidget(type: WorkbenchWidgetType): WorkbenchWidget 
           id: "lk-portal",
           name: "我的数据门户",
           subtitle: "固化报表与数据目录",
-          url: "/dashboard/chat?dataset_portal=1",
+          url: "/dashboard/personal?tab=data",
           icon: "chart",
           open_in_new_tab: false,
         },

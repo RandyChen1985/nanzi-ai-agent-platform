@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <header v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+    <header v-if="!widget.hide_header" class="flex shrink-0 items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
@@ -28,7 +28,7 @@
     </header>
 
     <div class="flex min-h-0 flex-1 flex-col gap-2.5 px-3.5 pb-3 pt-2.5">
-      <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex shrink-0 flex-wrap items-center justify-between gap-2">
         <div class="inline-flex items-center gap-0.5 rounded-lg bg-gray-100 p-0.5 dark:bg-gray-800" role="tablist" aria-label="访问申请列表">
           <button
             v-if="isAdmin"
@@ -60,19 +60,19 @@
 
       <div
         v-if="currentError"
-        class="flex items-start gap-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+        class="flex shrink-0 items-start gap-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
         role="alert"
       >
         <span class="min-w-0 flex-1 break-words">{{ currentError }}</span>
         <button type="button" class="shrink-0 font-semibold underline" @click="reloadCurrent">重试</button>
       </div>
 
-      <div v-if="currentLoading && !currentLoaded" class="space-y-2 py-0.5" aria-hidden="true">
+      <div v-if="currentLoading && !currentLoaded" class="min-h-0 flex-1 space-y-2 overflow-y-auto py-0.5" aria-hidden="true">
         <div class="h-16 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
         <div class="h-16 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
       </div>
 
-      <div v-else-if="!currentError && !currentItems.length" class="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 px-4 py-8 text-center dark:border-gray-700">
+      <div v-else-if="!currentError && !currentItems.length" class="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto rounded-lg border border-dashed border-gray-200 px-4 py-8 text-center dark:border-gray-700">
         <span class="flex h-9 w-9 items-center justify-center rounded-xl" :class="view === 'pending' ? 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400' : 'bg-amber-50 text-amber-600 dark:bg-amber-950/40 dark:text-amber-400'" aria-hidden="true">
           <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M9 11l3 3L22 4" />
@@ -87,8 +87,8 @@
 
       <div
         v-else-if="!currentError"
-        class="space-y-2 overflow-y-auto pr-0.5"
-        :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-[440px]'"
+        class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5"
+        :class="widget.height_px ? '' : 'max-h-[440px]'"
       >
         <template v-if="view === 'pending'">
           <article
@@ -153,13 +153,24 @@
         </template>
       </div>
 
-      <p v-if="currentLoaded && currentTotal > currentItems.length" class="text-[10.5px] text-gray-400 dark:text-gray-500">
+      <p v-if="currentLoaded && currentTotal > currentItems.length" class="shrink-0 text-[10.5px] text-gray-400 dark:text-gray-500">
         还有 {{ currentTotal - currentItems.length }} 条，点击下方入口查看全部。
       </p>
     </div>
 
-    <footer class="flex items-center justify-between gap-2 border-t border-gray-100 px-3.5 py-2 text-[10.5px] text-gray-400 dark:border-gray-800 dark:text-gray-500">
-      <span class="truncate">沿用现有审批权限与通知</span>
+    <footer class="flex shrink-0 items-center justify-between gap-2 border-t border-gray-100 px-3.5 py-2 text-[10.5px] text-gray-400 dark:border-gray-800 dark:text-gray-500">
+      <div class="flex min-w-0 items-center gap-2.5">
+        <span class="truncate">沿用现有审批权限与通知</span>
+        <button
+          v-if="widget.hide_header"
+          type="button"
+          class="shrink-0 hover:text-primary disabled:opacity-50"
+          :disabled="pendingLoading || mineLoading"
+          @click="reloadAll"
+        >
+          {{ pendingLoading || mineLoading ? "刷新中…" : "刷新" }}
+        </button>
+      </div>
       <button type="button" class="shrink-0 font-medium text-primary hover:underline" @click="openAll">查看全部审批记录 →</button>
     </footer>
 

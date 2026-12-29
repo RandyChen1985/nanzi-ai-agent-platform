@@ -190,9 +190,7 @@
             ? 'pointer-events-none [&>section]:rounded-none [&>section]:border-0 [&>section]:shadow-none'
             : '',
           effectiveWidgetHeight(widget) !== null
-            ? widget.type === 'embed_web'
-              ? 'overflow-hidden [&>section]:h-full'
-              : 'overflow-y-auto [&>section]:h-full [&>section>*:last-child]:min-h-0 [&>section>*:last-child]:overflow-y-auto'
+            ? fixedHeightBodyClass(widget.type)
             : '',
         ]"
         :style="autoHeightBodyStyle(widget)"
@@ -346,6 +344,8 @@
         <WorkbenchMarkdownNoteWidget
           v-else-if="widget.type === 'markdown_note'"
           :widget="widget"
+          :editing="editing"
+          :layout-load-failed="layoutLoadFailed"
           @update-widget="(next, autoPersist) => $emit('update-widget', next, autoPersist)"
         />
 
@@ -369,6 +369,7 @@
         <WorkbenchFavoritesWidget
           v-else-if="widget.type === 'favorites'"
           :widget="widget"
+          :editing="editing"
           @navigate="(url, newTab) => $emit('navigate', url, newTab)"
           @import-favorites="(links) => $emit('import-favorites', links)"
         />
@@ -517,6 +518,7 @@ import type {
   WorkbenchReportMetricSnapshot,
   WorkbenchWidget,
   WorkbenchWidgetSpan,
+  WorkbenchWidgetType,
 } from "@/types/workbench"
 import {
   computeWorkbenchHeightGuide,
@@ -543,6 +545,7 @@ const props = defineProps<{
   quietMode?: boolean
   reportMetrics: Record<string, WorkbenchReportMetricSnapshot>
   reportMetricsLoading?: boolean
+  layoutLoadFailed?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -571,6 +574,25 @@ const emit = defineEmits<{
 }>()
 
 const GRID_ROW_STEP = WORKBENCH_TRACK_STEP_PX
+
+// 三段式（header + body + footer）或多区块卡片：避免 *:last-child 误压 footer 或尾部子区块。
+const MULTI_SECTION_WIDGET_TYPES = new Set<WorkbenchWidgetType>([
+  "attention",
+  "favorites",
+  "team_recent",
+  "access_requests",
+  "quick_ask",
+  "resources",
+  "feed",
+])
+
+function fixedHeightBodyClass(type: WorkbenchWidgetType): string {
+  if (type === "embed_web") return "overflow-hidden [&>section]:h-full"
+  if (MULTI_SECTION_WIDGET_TYPES.has(type)) {
+    return "overflow-y-auto [&>section]:h-full"
+  }
+  return "overflow-y-auto [&>section]:h-full [&>section>*:last-child]:min-h-0 [&>section>*:last-child]:overflow-y-auto"
+}
 
 const draggingId = ref<string | null>(null)
 const dragOverId = ref<string | null>(null)
@@ -898,6 +920,10 @@ function dragScrollViewportBounds(target: HTMLElement): { top: number; bottom: n
 function runResizeAutoScroll() {
   resizeScrollFrame = null
   if (!resizingId.value || resizePointerId === null) return
+  if (!resizeMoved.value) {
+    resizeScrollFrame = window.requestAnimationFrame(runResizeAutoScroll)
+    return
+  }
   const target = resizeScrollTarget
   if (target) {
     const bounds = dragScrollViewportBounds(target)

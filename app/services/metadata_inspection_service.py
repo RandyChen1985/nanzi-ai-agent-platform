@@ -44,11 +44,13 @@ _STR_EXACT = {"text", "string", "tinytext", "mediumtext", "longtext", "citext"}
 _BIN_PREFIXES = ("blob", "binary", "bytea", "varbinary")
 _BIN_EXACT = {"image", "raw", "tinyblob", "mediumblob", "longblob"}
 
-# 可被忽略的差异类型 → 巡检日志中的中文名（删除类差异必须处理，不参与忽略判定）
+# 可被忽略的差异类型 → 巡检日志中的中文名
 _IGNORED_DIFF_LABELS = {
     "new_in_db": "物理新增字段",
     "type_mismatch": "类型不匹配",
     "missing_comment": "备注缺失",
+    "missing_in_db": "字段缺失",
+    "table_missing_in_db": "整表缺失",
 }
 
 
@@ -162,11 +164,19 @@ class MetadataInspectionService:
         try:
             raw_tables = await adapter.get_tables()
             if isinstance(raw_tables, (list, tuple, set)):
-                phys_tables_set = {
+                parsed_phys_tables = {
                     str(t.get("name") or "").lower().strip()
                     for t in raw_tables
                     if isinstance(t, dict) and t.get("name")
                 }
+                if parsed_phys_tables:
+                    phys_tables_set = parsed_phys_tables
+                else:
+                    # 表列表为空可能是连接未指定默认库、权限受限或适配器异常：
+                    # 不能据此把纳管表全部判成「整表缺失」，降级为逐表探测。
+                    logger.warning(
+                        "[Schema Inspection] 物理库表列表为空（疑似探测异常），降级为逐表探测"
+                    )
         except Exception as ex:
             logger.warning(f"[Schema Inspection] 获取物理库表列表失败，降级为逐表探测: {ex}")
 
@@ -180,13 +190,7 @@ class MetadataInspectionService:
 
             # 1. 检查物理表是否在物理库中已不存在（整表缺失）
             if phys_tables_set is not None and phys_name.lower().strip() not in phys_tables_set:
-                total_missing_tables += 1
-                await emit(
-                    progress=pct,
-                    stage="scanning",
-                    message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现物理表已不存在: {phys_name}（物理数据库中已删除此表）",
-                )
-                await MetadataDriftService.record_drift_alert_core(
+                recorded = await MetadataDriftService.record_drift_alert_core(
                     db,
                     dataset_id=dataset.id,
                     table_id=table.id,
@@ -195,6 +199,23 @@ class MetadataInspectionService:
                     drift_type="table_missing_in_db",
                     source="manual_inspection",
                     error_sample=f"巡检发现：物理数据库中已无此数据表 {phys_name}（整表缺失）",
+                )
+                if getattr(recorded, "status", None) == 2:
+                    total_ignored_suppressed += 1
+                    await emit(
+                        progress=pct,
+                        stage="scanning",
+                        message=(
+                            f"{prefix}[表 {idx}/{total_tables}] 已忽略差异: {phys_name}"
+                            f"（{_IGNORED_DIFF_LABELS['table_missing_in_db']}）命中忽略记录，本次不再提示"
+                        ),
+                    )
+                    continue
+                total_missing_tables += 1
+                await emit(
+                    progress=pct,
+                    stage="scanning",
+                    message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现物理表已不存在: {phys_name}（物理数据库中已删除此表）",
                 )
                 diff_summary.append({
                     "table_name": phys_name,
@@ -217,13 +238,7 @@ class MetadataInspectionService:
                 err_str = str(ex).lower()
                 # 兼容降级模式下的表不存在报错识别
                 if any(kw in err_str for kw in ["doesn't exist", "does not exist", "not found", "unknown table", "no such table"]):
-                    total_missing_tables += 1
-                    await emit(
-                        progress=pct,
-                        stage="scanning",
-                        message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现物理表已不存在: {phys_name}（物理数据库中已删除此表）",
-                    )
-                    await MetadataDriftService.record_drift_alert_core(
+                    recorded = await MetadataDriftService.record_drift_alert_core(
                         db,
                         dataset_id=dataset.id,
                         table_id=table.id,
@@ -232,6 +247,23 @@ class MetadataInspectionService:
                         drift_type="table_missing_in_db",
                         source="manual_inspection",
                         error_sample=f"巡检发现：读取物理列报错，表不存在: {str(ex)[:150]}",
+                    )
+                    if getattr(recorded, "status", None) == 2:
+                        total_ignored_suppressed += 1
+                        await emit(
+                            progress=pct,
+                            stage="scanning",
+                            message=(
+                                f"{prefix}[表 {idx}/{total_tables}] 已忽略差异: {phys_name}"
+                                f"（{_IGNORED_DIFF_LABELS['table_missing_in_db']}）命中忽略记录，本次不再提示"
+                            ),
+                        )
+                        continue
+                    total_missing_tables += 1
+                    await emit(
+                        progress=pct,
+                        stage="scanning",
+                        message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现物理表已不存在: {phys_name}（物理数据库中已删除此表）",
                     )
                     diff_summary.append({
                         "table_name": phys_name,
@@ -316,16 +348,11 @@ class MetadataInspectionService:
                 pending_new_cols: List[str] = []
                 pending_mismatch_cols: List[str] = []
                 pending_comment_cols: List[str] = []
+                pending_stale_cols: List[str] = []
 
                 if stale_cols:
-                    total_stale += len(stale_cols)
                     for col in stale_cols:
-                        await emit(
-                            progress=pct,
-                            stage="scanning",
-                            message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现物理缺失字段: {phys_name}.{col}（物理库已删除）",
-                        )
-                        await MetadataDriftService.record_drift_alert_core(
+                        recorded = await MetadataDriftService.record_drift_alert_core(
                             db,
                             dataset_id=dataset.id,
                             table_name=phys_name,
@@ -334,6 +361,24 @@ class MetadataInspectionService:
                             source="manual_inspection",
                             error_sample=f"巡检发现：物理表 {phys_name} 中已无此字段",
                         )
+                        if getattr(recorded, "status", None) == 2:
+                            total_ignored_suppressed += 1
+                            await emit(
+                                progress=pct,
+                                stage="scanning",
+                                message=(
+                                    f"{prefix}[表 {idx}/{total_tables}] 已忽略差异: {phys_name}.{col}"
+                                    f"（{_IGNORED_DIFF_LABELS['missing_in_db']}）命中忽略记录，本次不再提示"
+                                ),
+                            )
+                        else:
+                            total_stale += 1
+                            pending_stale_cols.append(col)
+                            await emit(
+                                progress=pct,
+                                stage="scanning",
+                                message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现物理缺失字段: {phys_name}.{col}（物理库已删除）",
+                            )
 
                 if new_cols:
                     for col in new_cols:
@@ -432,10 +477,10 @@ class MetadataInspectionService:
                                 message=f"{prefix}[表 {idx}/{total_tables}] ⚠️ 发现字段备注缺失: {phys_name}.{col}（元数据字段备注未填写）",
                             )
 
-                if stale_cols or pending_new_cols or pending_mismatch_cols or pending_comment_cols:
+                if pending_stale_cols or pending_new_cols or pending_mismatch_cols or pending_comment_cols:
                     diff_summary.append({
                         "table_name": phys_name,
-                        "stale_columns": stale_cols,
+                        "stale_columns": pending_stale_cols,
                         "new_columns": pending_new_cols,
                         "type_mismatches": pending_mismatch_cols,
                         "missing_comments": pending_comment_cols,

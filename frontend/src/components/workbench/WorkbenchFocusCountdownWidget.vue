@@ -60,7 +60,7 @@
         <div class="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
-            class="rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover"
+            class="rounded-lg bg-primary px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-primary-hover disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="personal.pending || (!personal.loaded && personal.loading)"
             @click="toggleTimer"
           >
@@ -68,7 +68,7 @@
           </button>
           <button
             type="button"
-            class="rounded-lg border border-white/15 bg-white/10 px-2 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/20"
+            class="rounded-lg border border-white/15 bg-white/10 px-2 py-1.5 text-xs font-medium text-slate-200 hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="personal.pending || (!personal.loaded && personal.loading)"
             @click="resetTimer"
           >
@@ -88,7 +88,7 @@
           class="group flex items-center justify-between gap-2 rounded-lg border border-gray-100 bg-gray-50/70 px-2.5 py-1.5 text-xs dark:border-gray-800 dark:bg-gray-800/40"
         >
           <div class="min-w-0 flex-1">
-            <span class="font-semibold text-gray-800 dark:text-gray-100">{{ ms.title }}</span>
+            <span class="break-words font-semibold text-gray-800 dark:text-gray-100">{{ ms.title }}</span>
             <span class="ml-1.5 text-[10.5px] tabular-nums text-gray-400">{{ ms.target_date }}</span>
           </div>
           <span

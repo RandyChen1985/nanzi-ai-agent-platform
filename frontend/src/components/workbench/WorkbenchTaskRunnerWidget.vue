@@ -1,6 +1,6 @@
 <template>
-  <section class="flex h-full flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+  <section class="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
+    <div v-if="!widget.hide_header" class="flex shrink-0 items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-amber-50 text-amber-600 dark:bg-amber-950/50 dark:text-amber-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <circle cx="12" cy="12" r="9" />
@@ -22,13 +22,13 @@
       </button>
     </div>
 
-    <div class="flex flex-1 flex-col justify-between p-3.5">
-      <div v-if="notice" class="mb-2 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+    <div class="flex min-h-0 flex-1 flex-col justify-between p-3.5">
+      <div v-if="notice" class="mb-2 shrink-0 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
         {{ notice }}
       </div>
       <div
         v-if="errorMsg"
-        class="mb-2 flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
+        class="mb-2 flex shrink-0 items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/40 dark:text-amber-300"
         role="alert"
       >
         <span class="min-w-0 flex-1 break-words">{{ errorMsg }}</span>
@@ -42,12 +42,12 @@
         </button>
       </div>
 
-      <div v-if="loading && !tasks.length" class="space-y-2">
+      <div v-if="loading && !tasks.length" class="min-h-0 flex-1 space-y-2 overflow-y-auto">
         <div class="h-11 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
         <div class="h-11 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
       </div>
 
-      <div v-else-if="visibleTasks.length" class="space-y-2">
+      <div v-else-if="visibleTasks.length" class="min-h-0 flex-1 space-y-2 overflow-y-auto pr-0.5">
         <div
           v-for="task in visibleTasks"
           :key="task.id"
@@ -76,15 +76,26 @@
         </div>
       </div>
 
-      <div v-else class="flex flex-1 items-center justify-center py-6 text-xs text-gray-400">
+      <div v-else class="flex min-h-0 flex-1 items-center justify-center py-6 text-xs text-gray-400">
         暂无定时任务，可前往「定时任务」创建自动化计划
       </div>
 
-      <div class="mt-3 flex items-center justify-between border-t border-gray-100 pt-2 text-[11px] text-gray-400 dark:border-gray-800">
-        <span>共 {{ tasks.length }} 个任务</span>
+      <div class="mt-3 flex shrink-0 items-center justify-between gap-2 border-t border-gray-100 pt-2 text-[11px] text-gray-400 dark:border-gray-800">
+        <div class="flex items-center gap-2.5">
+          <span>共 {{ tasks.length }} 个任务</span>
+          <button
+            v-if="widget.hide_header"
+            type="button"
+            class="hover:text-primary disabled:opacity-50"
+            :disabled="loading"
+            @click="loadTasks"
+          >
+            {{ loading ? "刷新中…" : "刷新" }}
+          </button>
+        </div>
         <button
           type="button"
-          class="font-medium text-primary hover:underline"
+          class="shrink-0 font-medium text-primary hover:underline"
           @click="$emit('navigate', '/dashboard/my-tasks', false)"
         >
           管理全部任务 →
@@ -97,11 +108,13 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import axios from "@/utils/axios"
+import { useUser } from "@/composables/useUser"
 import { formatWorkbenchRelativeTime } from "@/utils/workbenchDisplay"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
 interface TaskItem {
   id: number
+  user_id?: number | string | null
   name: string
   cron_expr: string
   status: number | string
@@ -131,6 +144,12 @@ defineEmits<{
   (e: "navigate", url: string, newTab: boolean): void
 }>()
 
+const { userInfo } = useUser()
+const currentUserId = computed(() => {
+  const raw = userInfo.value?.user_id ?? userInfo.value?.id
+  return raw !== undefined && raw !== null && String(raw).trim() !== "" ? String(raw) : ""
+})
+
 const tasks = ref<TaskItem[]>([])
 const loading = ref(false)
 const runningIds = ref<Set<number>>(new Set())
@@ -146,10 +165,14 @@ async function loadTasks() {
   loading.value = true
   errorMsg.value = ""
   try {
-    const res = await axios.get("/api/v1/tasks/")
+    const res = await axios.get("/api/v1/tasks/", { params: { mine_only: true } })
     if (seq !== loadSeq) return
     const raw = res.data?.data || []
-    tasks.value = Array.isArray(raw) ? raw : []
+    const list: TaskItem[] = Array.isArray(raw) ? raw : []
+    const uid = currentUserId.value
+    tasks.value = uid
+      ? list.filter((task) => task.user_id == null || String(task.user_id) === uid)
+      : list
   } catch {
     if (seq !== loadSeq) return
     errorMsg.value = "暂时无法获取定时任务列表"

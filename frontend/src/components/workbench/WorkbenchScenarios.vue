@@ -1,7 +1,7 @@
 <template>
   <section>
     <WorkbenchSectionHeader title="推荐场景">
-      <template #action>
+      <template v-if="canBrowseScenarios" #action>
         <button
           type="button"
           class="text-[11.5px] font-medium text-primary hover:text-primary-dark dark:text-primary dark:hover:text-primary-hover"
@@ -50,9 +50,14 @@
         {{ agentsAvailable ? "暂时没有推荐场景" : "当前还没有可用的业务场景" }}
       </p>
       <p class="mt-1 text-[11.5px] text-gray-400 dark:text-gray-500">
-        {{ agentsAvailable ? "可以先浏览场景包市场，或直接打开智能助手。" : "请联系管理员开通智能体或相关资源。" }}
+        {{
+          agentsAvailable
+            ? (canBrowseScenarios ? "可以先浏览场景包市场，或直接打开智能助手。" : "当前账号暂无场景模板浏览权限，请联系管理员开通。")
+            : "请联系管理员开通智能体或相关资源。"
+        }}
       </p>
       <button
+        v-if="canBrowseScenarios"
         type="button"
         class="mt-3 text-[11.5px] font-medium text-primary hover:text-primary-dark dark:text-primary dark:hover:text-primary-hover"
         @click="$emit('view-all')"
@@ -64,6 +69,8 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue"
+import { useUser } from "@/composables/useUser"
 import type { WorkbenchScenario } from "@/types/workbench"
 import WorkbenchSectionHeader from "./WorkbenchSectionHeader.vue"
 
@@ -72,4 +79,7 @@ defineEmits<{
   (event: "open-scenario", scenario: WorkbenchScenario): void
   (event: "view-all"): void
 }>()
+
+const { hasPermission } = useUser()
+const canBrowseScenarios = computed(() => hasPermission("menu:ai_chat"))
 </script>

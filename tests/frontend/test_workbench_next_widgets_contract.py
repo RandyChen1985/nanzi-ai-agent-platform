@@ -122,8 +122,10 @@ def test_log_preview_modal_uses_signed_directory_iframe_for_html():
     ticket_fn = utils.split("export async function requestWorkspaceServeTicket", 1)[1]
     assert "path?: string" in ticket_fn
     assert "const ref = String(options.ref || '').trim()" in ticket_fn
-    assert "if (!path && !ref) return null" in ticket_fn
+    assert "const artifactId = String(options.artifactId || '').trim()" in ticket_fn
+    assert "if (!path && !ref && !artifactId) return null" in ticket_fn
     assert "...(ref ? { ref } : {})" in ticket_fn
+    assert "...(artifactId ? { artifact_id: artifactId } : {})" in ticket_fn
 
 
 def test_favorites_widget_aggregates_report_and_knowledge_favorites():
