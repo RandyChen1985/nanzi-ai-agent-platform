@@ -227,15 +227,19 @@ async def create_task(
 
 @router.get("/", response_model=StandardResponse[List[TaskResponse]])
 async def list_tasks(
+    mine_only: bool = Query(default=False, description="仅查询当前用户自己创建的定时任务"),
     user_info: Dict[str, Any] = Depends(require_api_key),
-    db: AsyncSession = Depends(get_db_session)
+    db: AsyncSession = Depends(get_db_session),
 ):
     """
     List all scheduled tasks for the current user.
     """
     raw_user_id = user_info.get("user_id") or user_info.get("id")
     user_id = int(raw_user_id) if raw_user_id is not None else None
-    is_admin = user_info.get("role") == "admin"
+    only_mine = mine_only is True
+    if only_mine and user_id is None:
+        return StandardResponse(data=[])
+    is_admin = False if only_mine else (user_info.get("role") == "admin")
     tasks = await TaskCenterService.list_tasks(db, user_id, is_admin)
     return StandardResponse(data=[TaskResponse.from_orm(t) for t in tasks])
 

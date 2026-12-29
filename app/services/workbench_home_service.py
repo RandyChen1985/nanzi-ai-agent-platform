@@ -87,11 +87,14 @@ def normalize_notifications(notifications: Iterable[Any]) -> List[Dict[str, Any]
             continue
         target = {
             key: payload[key]
-            for key in ("task_id", "run_id", "report_id", "conversation_id", "agent_id")
+            for key in ("task_id", "run_id", "trace_id", "report_id", "conversation_id", "agent_id")
             if payload.get(key) is not None
         }
-        if report_run and _item_value(item, "resource_id") is not None:
-            target["run_id"] = str(_item_value(item, "resource_id"))
+        resource_id = _item_value(item, "resource_id")
+        if report_run and resource_id is not None:
+            target["run_id"] = str(resource_id)
+        if task_failed and "task_id" not in target and resource_id is not None and str(resource_id).strip():
+            target["task_id"] = str(resource_id)
         created_at = _item_value(item, "created_at")
         normalized.append(
             {
@@ -328,11 +331,11 @@ async def _load_tasks(
         raw_cfg = getattr(row, "config", None)
         cfg = raw_cfg if isinstance(raw_cfg, dict) else {}
         metrics = cfg.get("task_metrics") if isinstance(cfg.get("task_metrics"), dict) else {}
-        is_failed = (
+        is_active = row_status == 1
+        is_failed = is_active and (
             metrics.get("last_status") == "failed"
             or metrics.get("health_status") == "error"
         )
-        is_active = row_status == 1
         if is_failed:
             status_key = "failed"
             subtitle = "定时任务执行异常"
@@ -541,6 +544,7 @@ async def _load_running_items(
     report_items, report_status = await _safe_load(
         "saved_report_runs",
         lambda: _load_saved_report_running_items(db, user_id),
+        db=db,
     )
     return list(report_items or []), report_status
 
@@ -574,9 +578,9 @@ async def _load_agents(db: AsyncSession, user: Mapping[str, Any]) -> List[Dict[s
 def _load_scenarios(user: Mapping[str, Any]) -> List[Dict[str, Any]]:
     from app.services.scenario_template_service import ScenarioTemplateService
 
-    # 与工作台 / 智能助手同权即可浏览推荐场景；安装仍由场景交付接口校验写权限
+    # 与工作台 / 智能助手路由守卫同权：仅 admin 或具备 menu:ai_chat 时返回推荐场景
     menus = (user.get("permissions") or {}).get("menus") or []
-    if user.get("role") != "admin" and "menu:ai_chat" not in menus and "menu:agent_management" not in menus:
+    if user.get("role") != "admin" and "menu:ai_chat" not in menus:
         return []
 
     items: List[Dict[str, Any]] = []

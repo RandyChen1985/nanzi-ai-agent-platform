@@ -1,6 +1,6 @@
 <template>
   <section class="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <header v-if="!widget.hide_header" class="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
+    <header v-if="!widget.hide_header" class="flex shrink-0 items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 dark:border-gray-800">
       <span class="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-emerald-50 text-emerald-600 dark:bg-emerald-950/50 dark:text-emerald-400" aria-hidden="true">
         <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2Z" />
@@ -28,7 +28,7 @@
     </header>
 
     <div class="flex min-h-0 flex-1 flex-col gap-2.5 px-3.5 pb-3 pt-2.5">
-      <div v-if="spaces.length" class="-mx-0.5 flex gap-1.5 overflow-x-auto px-0.5 pb-0.5" aria-label="按团队空间筛选">
+      <div v-if="spaces.length" class="-mx-0.5 flex shrink-0 gap-1.5 overflow-x-auto px-0.5 pb-0.5" aria-label="按团队空间筛选">
         <button
           type="button"
           class="inline-flex flex-none items-center gap-1 rounded-full px-2 py-1 text-[10.5px] font-medium transition-colors"
@@ -54,7 +54,7 @@
         </button>
       </div>
 
-      <label class="flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/70 px-2.5 py-1.5 dark:border-gray-700 dark:bg-gray-800/50">
+      <label class="flex shrink-0 items-center gap-2 rounded-lg border border-gray-200 bg-gray-50/70 px-2.5 py-1.5 dark:border-gray-700 dark:bg-gray-800/50">
         <svg class="h-3.5 w-3.5 shrink-0 text-gray-400" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <circle cx="11" cy="11" r="7" />
           <path d="m20 20-3.5-3.5" />
@@ -72,23 +72,23 @@
 
       <div
         v-if="error"
-        class="flex items-start gap-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+        class="flex shrink-0 items-start gap-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] leading-relaxed text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
         role="alert"
       >
         <span class="min-w-0 flex-1 break-words">{{ error }}</span>
         <button type="button" class="shrink-0 font-semibold underline" @click="loadRecent({ forceRefresh: true })">重试</button>
       </div>
 
-      <div v-if="loading && !loaded" class="space-y-2" aria-hidden="true">
+      <div v-if="loading && !loaded" class="min-h-0 flex-1 space-y-2 overflow-y-auto" aria-hidden="true">
         <div class="h-5 w-2/3 animate-pulse rounded bg-gray-100 dark:bg-gray-800" />
         <div class="h-12 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
         <div class="h-12 animate-pulse rounded-lg bg-gray-100 dark:bg-gray-800" />
       </div>
 
-      <div v-else-if="!loaded && !error" class="text-[11px] text-gray-400">正在读取团队空间…</div>
+      <div v-else-if="!loaded && !error" class="min-h-0 flex-1 text-[11px] text-gray-400">正在读取团队空间…</div>
 
       <template v-else-if="!error">
-        <div v-if="!items.length" class="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 px-4 py-8 text-center dark:border-gray-700">
+        <div v-if="!items.length" class="flex min-h-0 flex-1 flex-col items-center justify-center overflow-y-auto rounded-lg border border-dashed border-gray-200 px-4 py-8 text-center dark:border-gray-700">
           <span class="flex h-9 w-9 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40 dark:text-emerald-400" aria-hidden="true">
             <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
               <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2Z" />
@@ -105,7 +105,7 @@
           </template>
         </div>
 
-        <div v-else class="min-h-0 space-y-2.5 overflow-y-auto pr-0.5" :class="widget.height_px ? 'flex-1' : 'max-h-[440px]'">
+        <div v-else class="min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-0.5" :class="widget.height_px ? '' : 'max-h-[440px]'">
           <section v-for="group in groupedItems" :key="group.key">
             <p class="mb-1 text-[10.5px] font-semibold tracking-wide text-gray-400 dark:text-gray-500">{{ group.label }}</p>
             <div class="space-y-1.5">
@@ -153,17 +153,28 @@
           </section>
         </div>
 
-        <p v-if="truncated" class="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
+        <p v-if="truncated" class="shrink-0 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
           文件较多，扫描在上限处截断；当前结果可能不完整，请用搜索、空间筛选或到团队空间查看全部。
         </p>
-        <p v-else-if="total > items.length" class="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
+        <p v-else-if="total > items.length" class="shrink-0 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[10.5px] leading-relaxed text-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
           还有 {{ total - items.length }} 个匹配文件未展示，请用搜索或空间筛选缩小范围，或到团队空间查看全部。
         </p>
       </template>
     </div>
 
-    <footer class="flex items-center justify-between gap-2 border-t border-gray-100 px-3.5 py-2 text-[10.5px] text-gray-400 dark:border-gray-800 dark:text-gray-500">
-      <span class="truncate">最近修改倒序 · 只显示有权限的文件</span>
+    <footer class="flex shrink-0 items-center justify-between gap-2 border-t border-gray-100 px-3.5 py-2 text-[10.5px] text-gray-400 dark:border-gray-800 dark:text-gray-500">
+      <div class="flex min-w-0 items-center gap-2.5">
+        <span class="truncate">最近修改倒序 · 只显示有权限的文件</span>
+        <button
+          v-if="widget.hide_header"
+          type="button"
+          class="shrink-0 hover:text-primary disabled:opacity-50"
+          :disabled="loading"
+          @click="loadRecent({ forceRefresh: true })"
+        >
+          {{ loading ? "刷新中…" : "刷新" }}
+        </button>
+      </div>
       <button type="button" class="shrink-0 font-medium text-primary hover:underline disabled:cursor-not-allowed disabled:opacity-40" :disabled="!spaces.length" @click="openTeamSpace">跳转到团队空间 →</button>
     </footer>
   </section>

@@ -21,7 +21,7 @@
       </button>
     </div>
 
-    <div class="relative flex flex-1 flex-col p-3.5">
+    <div class="relative flex min-h-0 flex-1 flex-col p-3.5">
       <button
         v-if="widget.hide_header && !isEditing"
         type="button"
@@ -52,62 +52,91 @@
         </div>
       </template>
 
-      <!-- 结构化纯 Vue 模板渲染，避免原始 HTML 注入 -->
-      <div
-        v-else
-        class="space-y-1.5 overflow-y-auto text-xs leading-relaxed text-gray-700 dark:text-gray-200"
-        :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-64'"
-      >
-        <template v-for="(block, idx) in parsedBlocks" :key="idx">
-          <h3 v-if="block.kind === 'heading'" class="pt-1 text-[13px] font-bold text-gray-900 dark:text-gray-100">
-            <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
-              <strong v-if="seg.bold" class="font-bold">{{ seg.text }}</strong>
-              <code v-else-if="seg.code" class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] dark:bg-gray-800">{{ seg.text }}</code>
-              <template v-else>{{ seg.text }}</template>
-            </template>
-          </h3>
+      <template v-else>
+        <!-- 宿主 409 回滚或保存被拒时保留草稿恢复提示 -->
+        <div
+          v-if="rollbackDraft !== null"
+          class="mb-2 flex shrink-0 items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+          :class="widget.hide_header ? 'pr-12' : ''"
+          role="alert"
+        >
+          <span class="min-w-0 flex-1 break-words">上次便签保存未生效，已暂存刚才编辑的草稿</span>
+          <div class="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              class="font-semibold text-primary hover:underline"
+              @click="restoreRollbackDraft"
+            >
+              恢复草稿
+            </button>
+            <button
+              type="button"
+              class="text-amber-700/80 hover:underline dark:text-amber-300/80"
+              @click="dismissRollbackDraft"
+            >
+              忽略
+            </button>
+          </div>
+        </div>
 
-          <blockquote
-            v-else-if="block.kind === 'quote'"
-            class="border-l-2 border-primary/50 bg-primary/[0.03] py-1 pl-2.5 text-gray-600 dark:text-gray-300"
-          >
-            <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
-              <strong v-if="seg.bold" class="font-semibold text-gray-900 dark:text-gray-100">{{ seg.text }}</strong>
-              <code v-else-if="seg.code" class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] dark:bg-gray-800">{{ seg.text }}</code>
-              <template v-else>{{ seg.text }}</template>
-            </template>
-          </blockquote>
+        <!-- 结构化纯 Vue 模板渲染，避免原始 HTML 注入 -->
+        <div
+          class="overflow-y-auto text-xs leading-relaxed text-gray-700 dark:text-gray-200"
+          :class="widget.height_px ? 'min-h-0 flex-1' : 'max-h-64'"
+        >
+        <div class="space-y-1.5" :class="widget.hide_header ? 'pr-12' : ''">
+          <template v-for="(block, idx) in parsedBlocks" :key="idx">
+            <h3 v-if="block.kind === 'heading'" class="pt-1 text-[13px] font-bold text-gray-900 dark:text-gray-100">
+              <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
+                <strong v-if="seg.bold" class="font-bold">{{ seg.text }}</strong>
+                <code v-else-if="seg.code" class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] dark:bg-gray-800">{{ seg.text }}</code>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </h3>
 
-          <div v-else-if="block.kind === 'bullet'" class="flex items-start gap-1.5 pl-1">
-            <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" aria-hidden="true" />
-            <span class="min-w-0 flex-1 break-words">
+            <blockquote
+              v-else-if="block.kind === 'quote'"
+              class="border-l-2 border-primary/50 bg-primary/[0.03] py-1 pl-2.5 text-gray-600 dark:text-gray-300"
+            >
               <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
                 <strong v-if="seg.bold" class="font-semibold text-gray-900 dark:text-gray-100">{{ seg.text }}</strong>
                 <code v-else-if="seg.code" class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] dark:bg-gray-800">{{ seg.text }}</code>
                 <template v-else>{{ seg.text }}</template>
               </template>
-            </span>
-          </div>
+            </blockquote>
 
-          <p v-else class="break-words">
-            <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
-              <strong v-if="seg.bold" class="font-semibold text-gray-900 dark:text-gray-100">{{ seg.text }}</strong>
-              <code v-else-if="seg.code" class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] dark:bg-gray-800">{{ seg.text }}</code>
-              <template v-else>{{ seg.text }}</template>
-            </template>
+            <div v-else-if="block.kind === 'bullet'" class="flex items-start gap-1.5 pl-1">
+              <span class="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-primary/70" aria-hidden="true" />
+              <span class="min-w-0 flex-1 break-words">
+                <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
+                  <strong v-if="seg.bold" class="font-semibold text-gray-900 dark:text-gray-100">{{ seg.text }}</strong>
+                  <code v-else-if="seg.code" class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] dark:bg-gray-800">{{ seg.text }}</code>
+                  <template v-else>{{ seg.text }}</template>
+                </template>
+              </span>
+            </div>
+
+            <p v-else class="break-words">
+              <template v-for="(seg, sIdx) in block.segments" :key="sIdx">
+                <strong v-if="seg.bold" class="font-semibold text-gray-900 dark:text-gray-100">{{ seg.text }}</strong>
+                <code v-else-if="seg.code" class="rounded bg-gray-100 px-1 py-0.5 font-mono text-[11px] dark:bg-gray-800">{{ seg.text }}</code>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </p>
+          </template>
+
+          <p v-if="!parsedBlocks.length" class="py-5 text-center text-gray-400">
+            点击「编辑」写下看板公告、项目说明或常用 Prompt 模板
           </p>
-        </template>
-
-        <p v-if="!parsedBlocks.length" class="py-5 text-center text-gray-400">
-          点击「编辑」写下看板公告、项目说明或常用 Prompt 模板
-        </p>
+        </div>
       </div>
+      </template>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from "vue"
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue"
 import type { WorkbenchWidget } from "@/types/workbench"
 
 interface InlineSegment {
@@ -121,18 +150,80 @@ interface MarkdownBlock {
   segments: InlineSegment[]
 }
 
-const props = defineProps<{ widget: WorkbenchWidget }>()
+const ROLLBACK_GUARD_WINDOW_MS = 15_000
+
+const props = defineProps<{
+  widget: WorkbenchWidget
+  layoutLoadFailed?: boolean
+  editing?: boolean
+}>()
 const emit = defineEmits<{
   (e: "update-widget", next: WorkbenchWidget, autoPersist: boolean): void
 }>()
 
 const isEditing = ref(false)
 const draftContent = ref(props.widget.config?.content || "")
+const lastSubmittedContent = ref<string | null>(null)
+const rollbackDraft = ref<string | null>(null)
+let rollbackWindowTimer: ReturnType<typeof setTimeout> | null = null
+let unmounted = false
+
+function clearSubmittedTracking() {
+  lastSubmittedContent.value = null
+  if (rollbackWindowTimer !== null) {
+    clearTimeout(rollbackWindowTimer)
+    rollbackWindowTimer = null
+  }
+}
+
+function armSubmittedTracking(submitted: string) {
+  clearSubmittedTracking()
+  lastSubmittedContent.value = submitted
+  rollbackWindowTimer = setTimeout(() => {
+    rollbackWindowTimer = null
+    lastSubmittedContent.value = null
+  }, ROLLBACK_GUARD_WINDOW_MS)
+}
+
+watch(
+  () => props.editing,
+  (isCanvasEditing) => {
+    // 进入画布编辑态后的抽屉修改 / Ctrl+Z 撤销 / 恢复默认均属用户主动操作，清理历史提交追踪避免误报回滚。
+    if (isCanvasEditing) clearSubmittedTracking()
+  },
+)
 
 watch(
   () => props.widget.config?.content,
-  (val) => {
-    if (!isEditing.value) draftContent.value = val || ""
+  (val, oldVal) => {
+    const nextVal = val || ""
+    const prevVal = oldVal || ""
+    if (!isEditing.value) {
+      // 仅在刚提交后的保护窗口内，且非画布编辑态（或刚触发 layoutLoadFailed）下由已提交值被回退时，才判定为回滚。
+      if (
+        lastSubmittedContent.value !== null &&
+        prevVal === lastSubmittedContent.value &&
+        nextVal !== lastSubmittedContent.value &&
+        (!props.editing || props.layoutLoadFailed)
+      ) {
+        rollbackDraft.value = lastSubmittedContent.value
+        clearSubmittedTracking()
+      }
+      draftContent.value = nextVal
+    }
+  },
+)
+
+watch(
+  () => props.layoutLoadFailed,
+  (failed) => {
+    if (failed && !isEditing.value && lastSubmittedContent.value !== null) {
+      const currentVal = props.widget.config?.content || ""
+      if (currentVal !== lastSubmittedContent.value) {
+        rollbackDraft.value = lastSubmittedContent.value
+        clearSubmittedTracking()
+      }
+    }
   },
 )
 
@@ -186,20 +277,71 @@ const parsedBlocks = computed<MarkdownBlock[]>(() => {
   return blocks
 })
 
+function restoreRollbackDraft() {
+  if (rollbackDraft.value === null) return
+  draftContent.value = rollbackDraft.value
+  rollbackDraft.value = null
+  clearSubmittedTracking()
+  isEditing.value = true
+}
+
+function dismissRollbackDraft() {
+  rollbackDraft.value = null
+  clearSubmittedTracking()
+}
+
 function toggleEdit() {
   if (isEditing.value) {
+    const currentContent = props.widget.config?.content || ""
+    if (draftContent.value === currentContent) {
+      isEditing.value = false
+      clearSubmittedTracking()
+      rollbackDraft.value = null
+      return
+    }
+    const submitted = draftContent.value
+    if (props.layoutLoadFailed) {
+      // 布局加载失败/锁定态仍向宿主发 update-widget 触发报错提示，但保持编辑态不丢草稿。
+      emit(
+        "update-widget",
+        {
+          ...props.widget,
+          config: { ...props.widget.config, content: submitted },
+        },
+        true,
+      )
+      return
+    }
+    armSubmittedTracking(submitted)
+    rollbackDraft.value = null
     isEditing.value = false
     emit(
       "update-widget",
       {
         ...props.widget,
-        config: { ...props.widget.config, content: draftContent.value },
+        config: { ...props.widget.config, content: submitted },
       },
       true,
     )
+    void nextTick(() => {
+      if (unmounted || isEditing.value) return
+      const applied = props.widget.config?.content || ""
+      if (applied !== submitted && lastSubmittedContent.value === submitted) {
+        // 宿主（如 layoutLoading / enteringEdit）同步拦截了本次更新，保留草稿供恢复，防止静默丢稿。
+        rollbackDraft.value = submitted
+        clearSubmittedTracking()
+      }
+    })
   } else {
+    clearSubmittedTracking()
+    rollbackDraft.value = null
     draftContent.value = props.widget.config?.content || ""
     isEditing.value = true
   }
 }
+
+onBeforeUnmount(() => {
+  unmounted = true
+  clearSubmittedTracking()
+})
 </script>

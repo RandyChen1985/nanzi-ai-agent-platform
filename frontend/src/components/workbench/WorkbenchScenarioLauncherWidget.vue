@@ -26,16 +26,16 @@
 
     <div class="flex flex-1 flex-col justify-between p-3.5">
       <div
-        v-if="errorMsg"
+        v-if="currentError"
         class="mb-2 flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
         role="alert"
       >
-        <span class="min-w-0 flex-1 break-words">{{ errorMsg }}</span>
+        <span class="min-w-0 flex-1 break-words">{{ currentError }}</span>
         <button
           type="button"
           class="shrink-0 font-semibold underline disabled:opacity-50"
           :disabled="loading"
-          @click="loadAll"
+          @click="loadAll(true)"
         >
           重试
         </button>
@@ -101,11 +101,24 @@ const emit = defineEmits<{
 const loading = ref(false)
 const scenarios = ref<LauncherEntry[]>([])
 const commands = ref<LauncherEntry[]>([])
-const errorMsg = ref("")
+const scenariosLoaded = ref(false)
+const commandsLoaded = ref(false)
+const scenariosError = ref("")
+const commandsError = ref("")
 let loadSeq = 0
 
 const mode = computed(() => props.widget.config?.mode || "all")
 const limit = computed(() => Math.max(4, Math.min(12, props.widget.config?.limit || 6)))
+
+const currentError = computed(() => {
+  if (mode.value === "scenarios") return scenariosError.value
+  if (mode.value === "commands") return commandsError.value
+  const parts: string[] = []
+  if (scenariosError.value) parts.push("场景模板")
+  if (commandsError.value) parts.push("快捷指令")
+  if (!parts.length) return ""
+  return `暂时无法加载${parts.join("与")}`
+})
 
 const entries = computed(() => {
   if (mode.value === "scenarios") return scenarios.value.slice(0, limit.value)
@@ -123,70 +136,93 @@ function launch(item: LauncherEntry) {
   }
 }
 
-async function loadAll() {
+async function loadAll(force = false) {
+  const needScenarios = mode.value !== "commands" && (force || !scenariosLoaded.value)
+  const needCommands = mode.value !== "scenarios" && (force || !commandsLoaded.value)
+  if (!needScenarios && !needCommands) return
+
   const seq = ++loadSeq
   loading.value = true
-  errorMsg.value = ""
+  if (needScenarios) scenariosError.value = ""
+  if (needCommands) commandsError.value = ""
   try {
-    const [scRes, cmdRes] = await Promise.allSettled([
-      axios.get("/api/portal/scenario-templates"),
-      axios.get("/api/portal/slash-commands/"),
+    const [scRes, cmdRes] = await Promise.all([
+      needScenarios
+        ? axios.get("/api/portal/scenario-templates").then(
+            (value) => ({ status: "fulfilled" as const, value }),
+            (reason) => ({ status: "rejected" as const, reason }),
+          )
+        : Promise.resolve(null),
+      needCommands
+        ? axios.get("/api/portal/slash-commands/").then(
+            (value) => ({ status: "fulfilled" as const, value }),
+            (reason) => ({ status: "rejected" as const, reason }),
+          )
+        : Promise.resolve(null),
     ])
     if (seq !== loadSeq) return
-    const failedParts: string[] = []
-    if (scRes.status === "fulfilled") {
-      const list = scRes.value.data?.data || []
-      scenarios.value = Array.isArray(list)
-        ? list.map((s: any) => ({
-            key: `sc-${s.id}`,
-            kind: "scenario" as const,
-            badge: s.category || "场景包",
-            title: String(s.name || "业务场景"),
-            desc: String(s.description || "一键进入场景模板"),
-            scenarioId: String(s.id),
-          }))
-        : []
-    } else if (mode.value !== "commands") {
-      failedParts.push("场景模板")
+    if (scRes) {
+      if (scRes.status === "fulfilled") {
+        const list = scRes.value.data?.data || []
+        scenarios.value = Array.isArray(list)
+          ? list.map((s: any) => ({
+              key: `sc-${s.id}`,
+              kind: "scenario" as const,
+              badge: s.category || "场景包",
+              title: String(s.name || "业务场景"),
+              desc: String(s.description || "一键进入场景模板"),
+              scenarioId: String(s.id),
+            }))
+          : []
+        scenariosLoaded.value = true
+        scenariosError.value = ""
+      } else {
+        scenariosError.value = "暂时无法加载场景模板"
+      }
     }
-    if (cmdRes.status === "fulfilled") {
-      const list = Array.isArray(cmdRes.value.data) ? cmdRes.value.data : cmdRes.value.data?.data || []
-      commands.value = Array.isArray(list)
-        ? list
-            .filter((c: any) => c && (c.label || c.command))
-            .map((c: any) => {
-              const prompt = String(c.command || "").trim()
-              const label = String(c.label || prompt.slice(0, 16) || "快捷指令")
-              return {
-                key: `cmd-${c.id || label}`,
-                kind: "command" as const,
-                badge: "快捷指令",
-                title: label,
-                desc: prompt || "点击一键发送给智能助手",
-                prompt: prompt || label,
-              }
-            })
-        : []
-    } else if (mode.value !== "scenarios") {
-      failedParts.push("快捷指令")
-    }
-    if (failedParts.length) {
-      errorMsg.value = `暂时无法加载${failedParts.join("与")}`
+    if (cmdRes) {
+      if (cmdRes.status === "fulfilled") {
+        const list = Array.isArray(cmdRes.value.data) ? cmdRes.value.data : cmdRes.value.data?.data || []
+        commands.value = Array.isArray(list)
+          ? list
+              .filter((c: any) => c && (c.label || c.command))
+              .map((c: any) => {
+                const prompt = String(c.command || "").trim()
+                const label = String(c.label || prompt.slice(0, 16) || "快捷指令")
+                return {
+                  key: `cmd-${c.id || label}`,
+                  kind: "command" as const,
+                  badge: "快捷指令",
+                  title: label,
+                  desc: prompt || "点击一键发送给智能助手",
+                  prompt: prompt || label,
+                }
+              })
+          : []
+        commandsLoaded.value = true
+        commandsError.value = ""
+      } else {
+        commandsError.value = "暂时无法加载快捷指令"
+      }
     }
   } finally {
     if (seq === loadSeq) loading.value = false
   }
 }
 
+watch(mode, () => {
+  void loadAll(false)
+})
+
 const refreshToken = inject(WORKBENCH_REFRESH_TOKEN_KEY, null)
 if (refreshToken) {
   watch(refreshToken, () => {
-    void loadAll()
+    void loadAll(true)
   })
 }
 
 onMounted(() => {
-  void loadAll()
+  void loadAll(true)
 })
 
 onBeforeUnmount(() => {

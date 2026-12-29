@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import inspect
 import json
 import logging
@@ -222,18 +223,24 @@ def validate_safe_url(raw_url: str, *, allow_internal_dashboard: bool = False) -
         raise WorkbenchLayoutValidationError("不允许使用协议相对地址，请提供完整 https:// 或站内路径")
 
     def has_parent_segment(path: str) -> bool:
-        try:
-            decoded = unquote(path)
-        except Exception:
-            return True
-        if "\\" in decoded:
-            return True
-        return any(part == ".." for part in decoded.split("/"))
+        current = path
+        for _ in range(3):
+            try:
+                decoded = unquote(current)
+            except Exception:
+                return True
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+                return True
+            if "\\" in decoded:
+                return True
+            if any(part == ".." for part in decoded.split("/")):
+                return True
+            if decoded == current:
+                break
+            current = decoded
+        return False
 
     if url.startswith("/"):
-        allowed_prefixes = ("/s/", "/share/")
-        if allow_internal_dashboard:
-            allowed_prefixes = ("/dashboard/", "/s/", "/share/")
         try:
             relative_path = urlsplit(url).path
         except ValueError as exc:
@@ -241,10 +248,14 @@ def validate_safe_url(raw_url: str, *, allow_internal_dashboard: bool = False) -
         if has_parent_segment(relative_path):
             raise WorkbenchLayoutValidationError("站内路径不允许包含 .. 路径段")
         normalized_path = posixpath.normpath(unquote(relative_path))
-        if not any(
-            normalized_path == prefix.rstrip("/") or normalized_path.startswith(prefix)
-            for prefix in allowed_prefixes
-        ):
+        is_valid_share = any(
+            normalized_path.startswith(prefix) and bool(normalized_path[len(prefix):].strip("/"))
+            for prefix in ("/s/", "/share/")
+        )
+        is_valid_dashboard = allow_internal_dashboard and (
+            normalized_path == "/dashboard" or normalized_path.startswith("/dashboard/")
+        )
+        if not (is_valid_share or is_valid_dashboard):
             raise WorkbenchLayoutValidationError("站内路径仅允许分享链接或平台页面路径")
         return url
 
@@ -257,7 +268,7 @@ def validate_safe_url(raw_url: str, *, allow_internal_dashboard: bool = False) -
         raise WorkbenchLayoutValidationError("仅支持 https://、http:// 或站内分享路径")
     if not parsed.netloc or not parsed.hostname:
         raise WorkbenchLayoutValidationError("外部网页地址缺少有效域名")
-    if parsed.username or parsed.password:
+    if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
         raise WorkbenchLayoutValidationError("外部网页地址不能包含账号密码")
     try:
         port = parsed.port
@@ -269,7 +280,7 @@ def validate_safe_url(raw_url: str, *, allow_internal_dashboard: bool = False) -
 
 
 def _clean_text(value: Any, max_len: int, default: str = "") -> str:
-    text = str(value if value is not None else default).strip()
+    text = str(value if value is not None else default).replace("\x00", "").strip()
     return text[:max_len]
 
 
@@ -277,7 +288,7 @@ def _safe_bounded_int(value: Any, default: int, low: int, high: int) -> int:
     """把任意 JSON 数值转成范围内整数；NaN/Infinity/布尔/非法字符串均回落默认值。"""
     try:
         if isinstance(value, bool):
-            number = int(value)
+            return default
         elif isinstance(value, float) and not math.isfinite(value):
             return default
         else:
@@ -480,7 +491,7 @@ def _sanitize_widget_config(widget_type: str, raw_config: Any) -> Dict[str, Any]
 
     if widget_type == "markdown_note":
         raw_content = cfg.get("content")
-        content = str(raw_content if raw_content is not None else "")[:MAX_MARKDOWN_LEN]
+        content = str(raw_content if raw_content is not None else "").replace("\x00", "")[:MAX_MARKDOWN_LEN]
         return {"content": content}
 
     if widget_type == "access_requests":
@@ -642,12 +653,21 @@ def _to_number(val: Any) -> Optional[float]:
     if isinstance(val, Decimal):
         try:
             fval = float(val)
-        except OverflowError:
+        except (OverflowError, ValueError):
             return None
         return fval if math.isfinite(fval) else None
     if isinstance(val, str):
-        cleaned = val.strip().replace(",", "").replace("¥", "").replace("$", "").replace("%", "")
-        if not cleaned:
+        cleaned = (
+            val.strip()
+            .replace(",", "")
+            .replace("¥", "")
+            .replace("￥", "")
+            .replace("$", "")
+            .replace("€", "")
+            .replace("£", "")
+            .replace("%", "")
+        )
+        if not cleaned or "_" in cleaned:
             return None
         try:
             fval = float(cleaned)
@@ -655,6 +675,77 @@ def _to_number(val: Any) -> Optional[float]:
         except (ValueError, OverflowError):
             return None
     return None
+
+
+def _sanitize_raw_stat_value(value: Any) -> Any:
+    """清洗 first_raw / last_raw，避免非有限 float 或 Decimal 破坏 JSON 序列化。"""
+    if isinstance(value, bool) or value is None:
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, Decimal):
+        try:
+            fval = float(value)
+        except (OverflowError, ValueError):
+            return None
+        return fval if math.isfinite(fval) else None
+    return value
+
+
+def _compute_column_stats(
+    rows: Sequence[Any],
+    col_keys: Sequence[str],
+) -> Dict[str, Dict[str, Any]]:
+    """基于完整结果行计算各列汇总统计，供 >30 行截断后的 KPI/多指标卡读取全量口径。"""
+    dict_rows = [r for r in rows if isinstance(r, dict)]
+    stats: Dict[str, Dict[str, Any]] = {}
+    first_row = dict_rows[0] if dict_rows else None
+    last_row = dict_rows[-1] if dict_rows else None
+    for key in col_keys:
+        first_num: Optional[float] = None
+        last_num: Optional[float] = None
+        total = 0.0
+        count = 0
+        head_values: List[float] = []
+        tail_values: deque[float] = deque(maxlen=12)
+        for row in dict_rows:
+            num = _to_number(row.get(key))
+            if num is None:
+                continue
+            if first_num is None:
+                first_num = num
+            last_num = num
+            total += num
+            count += 1
+            if len(head_values) < 12:
+                head_values.append(num)
+            tail_values.append(num)
+        sum_val: Optional[float] = None
+        avg_val: Optional[float] = None
+        if count > 0 and math.isfinite(total):
+            sum_val = total
+            avg_candidate = total / count
+            avg_val = avg_candidate if math.isfinite(avg_candidate) else None
+        stats[key] = {
+            "first": first_num,
+            "last": last_num,
+            "sum": sum_val,
+            "avg": avg_val,
+            "count": count,
+            "first_raw": (
+                _sanitize_raw_stat_value(first_row.get(key))
+                if first_row is not None
+                else None
+            ),
+            "last_raw": (
+                _sanitize_raw_stat_value(last_row.get(key))
+                if last_row is not None
+                else None
+            ),
+            "head_values": head_values,
+            "tail_values": list(tail_values),
+        }
+    return stats
 
 
 def _is_layout_column_missing_error(exc: Exception) -> bool:
@@ -1009,14 +1100,18 @@ class WorkbenchLayoutService:
         *,
         user_id: int,
         include_state_version: bool = False,
+        refresh: bool = False,
     ) -> Dict[str, Any]:
         try:
             # PostgreSQL 下一条语句失败会让整个事务进入 aborted 状态；
             # 用 SAVEPOINT 隔离缺表探测，避免外层会话后续 commit 变成静默回滚。
             async with db.begin_nested():
-                result = await db.execute(
-                    select(PortalWorkbenchLayout).where(PortalWorkbenchLayout.user_id == user_id)
+                stmt = select(PortalWorkbenchLayout).where(
+                    PortalWorkbenchLayout.user_id == user_id
                 )
+                if refresh and hasattr(stmt, "execution_options"):
+                    stmt = stmt.execution_options(populate_existing=True)
+                result = await db.execute(stmt)
                 row = result.scalar_one_or_none()
         except (OperationalError, ProgrammingError) as exc:
             if _is_layout_column_missing_error(exc):
@@ -1488,10 +1583,11 @@ class WorkbenchLayoutService:
                 else {}
             )
 
-            normalized_rows: List[Dict[str, Any]] = []
-            for item in raw_rows[:30]:
-                if isinstance(item, dict):
-                    normalized_rows.append(item)
+            all_rows: List[Dict[str, Any]] = [
+                item for item in raw_rows if isinstance(item, dict)
+            ]
+            normalized_rows: List[Dict[str, Any]] = all_rows[:30]
+            rows_truncated = bool(len(all_rows) > len(normalized_rows))
 
             col_keys: List[str] = []
             for col in raw_columns:
@@ -1499,21 +1595,24 @@ class WorkbenchLayoutService:
                     col_keys.append(col)
                 elif isinstance(col, dict) and col.get("name"):
                     col_keys.append(str(col["name"]))
-            if not col_keys and normalized_rows:
-                col_keys = list(normalized_rows[0].keys())
+            if not col_keys and all_rows:
+                col_keys = list(all_rows[0].keys())
+
+            column_stats = _compute_column_stats(all_rows, col_keys)
 
             columns_meta: List[Dict[str, Any]] = []
             for key in col_keys:
-                numeric_hits = sum(
-                    1 for row in normalized_rows[:15] if _to_number(row.get(key)) is not None
-                )
                 columns_meta.append(
                     {
                         "key": key,
                         "label": str(column_labels.get(key) or key),
-                        "numeric": numeric_hits > 0,
+                        "numeric": column_stats[key]["count"] > 0,
                     }
                 )
+
+            effective_row_count = int(latest_run.row_count or len(all_rows))
+            snapshot_row_count = len(all_rows)
+            stats_truncated = bool(effective_row_count > snapshot_row_count)
 
             output[rid] = {
                 "report_id": rid,
@@ -1522,7 +1621,10 @@ class WorkbenchLayoutService:
                 "dataset_name": latest_run.dataset_name or "",
                 "status": "ok",
                 "run_id": int(latest_run.id),
-                "row_count": int(latest_run.row_count or len(normalized_rows)),
+                "row_count": effective_row_count,
+                "snapshot_row_count": snapshot_row_count,
+                "rows_truncated": rows_truncated,
+                "stats_truncated": stats_truncated,
                 "finished_at": (
                     latest_run.finished_at.isoformat()
                     if latest_run.finished_at
@@ -1530,6 +1632,7 @@ class WorkbenchLayoutService:
                 ),
                 "columns": columns_meta,
                 "rows": normalized_rows,
+                "column_stats": column_stats,
             }
 
         return output

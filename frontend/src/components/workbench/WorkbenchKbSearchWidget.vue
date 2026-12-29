@@ -52,6 +52,13 @@
       </form>
 
       <div
+        v-if="!selectedDatasetId && datasets.length > 10"
+        class="rounded-lg bg-amber-50/80 px-2.5 py-1.5 text-[11px] leading-relaxed text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
+      >
+        当前已授权 {{ datasets.length }} 个知识库，「全部已授权」仅检索前 10 个，建议选择具体知识库以获得完整结果。
+      </div>
+
+      <div
         v-if="datasetsError"
         class="flex items-center justify-between gap-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300"
         role="alert"
@@ -117,7 +124,7 @@
       </div>
 
       <div
-        v-else
+        v-else-if="!datasetsError"
         class="flex flex-1 flex-col items-center justify-center rounded-lg border border-dashed border-gray-200 px-3 py-5 text-center dark:border-gray-700"
       >
         <p class="text-xs text-gray-500 dark:text-gray-400">
@@ -181,12 +188,14 @@ async function loadDatasets() {
   datasetsLoading.value = true
   datasetsError.value = ""
   try {
-    const res = await axios.get("/api/portal/ragflow/datasets", { params: { page: 1, page_size: 50 } })
+    const res = await axios.get("/api/portal/ragflow/datasets", {
+      params: { page: 1, page_size: 50, include_missing: false },
+    })
     if (seq !== datasetLoadSeq) return
     const raw = res.data?.data?.items || res.data?.data || []
     datasets.value = Array.isArray(raw)
       ? raw
-          .filter((item: any) => item && item.id)
+          .filter((item: any) => item && item.id && !item.is_missing_in_ragflow)
           .map((item: any) => ({ id: String(item.id), name: String(item.name || item.id) }))
       : []
     if (

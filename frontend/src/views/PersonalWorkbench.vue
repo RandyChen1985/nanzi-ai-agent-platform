@@ -302,7 +302,7 @@
         <button
           type="button"
           class="rounded-md border border-amber-300 bg-white/70 px-2 py-1 text-xs font-semibold hover:bg-white dark:border-amber-700 dark:bg-amber-900/30 dark:hover:bg-amber-900/60"
-          :disabled="layoutLoading"
+          :disabled="layoutLoading || layoutSaving"
           @click="loadLayout"
         >
           {{ layoutLoading ? "加载中…" : "重试加载布局" }}
@@ -432,6 +432,7 @@
           :quiet-mode="quietMode"
           :report-metrics="reportMetrics"
           :report-metrics-loading="reportMetricsLoading"
+          :layout-load-failed="layoutLoadFailed"
           @reorder="reorderWidgets"
           @move="moveWidget"
           @resize="setWidgetSpan"
@@ -615,6 +616,7 @@
       @close="newViewModalOpen = false"
       @create="handleCreateView"
       @delete-template="handleDeleteMyTemplate"
+      @retry-templates="loadMyWorkbenchTemplates"
     />
 
     <WorkbenchPresetConfirmModal
@@ -753,6 +755,13 @@ function tabFromQuery(value: unknown): WorkbenchTab {
 const activeTab = ref<WorkbenchTab>(tabFromQuery(route.query.tab))
 
 function switchTab(next: WorkbenchTab) {
+  if (next !== "workbench" && editing.value) {
+    flushLocalDraft()
+    showToast({
+      title: "工作台仍处于编辑态，切回「工作台」标签页后可继续编辑或保存",
+      type: "info",
+    })
+  }
   activeTab.value = next
   const query = { ...route.query }
   if (next === "workbench") {
@@ -775,6 +784,12 @@ watch(
     activeTab.value = tabFromQuery(tab)
   },
 )
+
+watch(activeTab, (tab) => {
+  if (tab !== "workbench") {
+    closeWorkbenchDialogs()
+  }
+})
 
 const { branding } = useBranding()
 const { payload, loading, refreshing, error, load, refresh } = useWorkbenchHome()
@@ -1153,6 +1168,10 @@ function syncPendingFocusDurationsFromViews() {
 }
 
 function guardLayoutEditableOrToast(): boolean {
+  if (layoutLoading.value || enteringEdit.value) {
+    showToast({ title: "布局仍在加载中，请稍候再试", type: "warning" })
+    return false
+  }
   if (layoutLoadFailed.value && !editing.value) {
     showToast({ title: "布局尚未加载成功，请先点击「重试加载布局」或「恢复默认」后再操作", type: "warning" })
     return false
@@ -1327,6 +1346,19 @@ function handleRedo() {
   redo()
   syncPendingFocusDurationsFromViews()
   showToast({ title: "已重做", type: "info" })
+}
+
+function closeWorkbenchDialogs() {
+  catalogOpen.value = false
+  if (configOpen.value) closeConfigDrawer()
+  newViewModalOpen.value = false
+  viewManagerOpen.value = false
+  presetConfirmKey.value = null
+  resetBackupOpen.value = false
+  if (!saveTemplateSubmitting.value) saveTemplateOpen.value = false
+  resetConfirmOpen.value = false
+  deleteConfirmOpen.value = false
+  pendingDeleteViewId.value = null
 }
 
 function anyWorkbenchDialogOpen(): boolean {
@@ -1510,6 +1542,56 @@ function parseImportedLayout(raw: any): { views: WorkbenchView[]; activeViewId: 
   }
 }
 
+function extractImportedFocusMinutes(viewsList: WorkbenchView[]): {
+  byId: Map<string, number>
+  byPos: Map<string, number>
+} {
+  const byId = new Map<string, number>()
+  const byPos = new Map<string, number>()
+  viewsList.forEach((view, viewIndex) => {
+    view.widgets.forEach((widget, widgetIndex) => {
+      if (widget.type !== "focus_countdown") return
+      const rawMinutes: unknown = widget.config?._draft_focus_minutes ?? widget.config?.focus_minutes
+      if (
+        rawMinutes === "" ||
+        rawMinutes === null ||
+        rawMinutes === undefined ||
+        typeof rawMinutes === "boolean"
+      ) {
+        return
+      }
+      const n = Number(rawMinutes)
+      if (!Number.isFinite(n)) return
+      const rounded = Math.round(n)
+      if (rounded >= 5 && rounded <= 90) {
+        byId.set(widget.id, rounded)
+        byPos.set(`${viewIndex}:${widgetIndex}`, rounded)
+      }
+    })
+  })
+  return { byId, byPos }
+}
+
+function applyImportedFocusMinutes(
+  viewsList: WorkbenchView[],
+  extracted: { byId: Map<string, number>; byPos: Map<string, number> },
+): WorkbenchView[] {
+  if (!extracted.byId.size && !extracted.byPos.size) return viewsList
+  return viewsList.map((view, viewIndex) => ({
+    ...view,
+    widgets: view.widgets.map((widget, widgetIndex) => {
+      if (widget.type !== "focus_countdown") return widget
+      const migratedMinutes =
+        extracted.byId.get(widget.id) ?? extracted.byPos.get(`${viewIndex}:${widgetIndex}`)
+      if (migratedMinutes === undefined) return widget
+      return {
+        ...widget,
+        config: { ...(widget.config || {}), _draft_focus_minutes: migratedMinutes },
+      }
+    }),
+  }))
+}
+
 async function handleImportLayoutFile(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -1517,6 +1599,8 @@ async function handleImportLayoutFile(event: Event) {
   try {
     const raw = JSON.parse(await file.text())
     const parsed = parseImportedLayout(raw)
+    // 在 /layout/validate 清洗旧版 focus_countdown.config.focus_minutes 之前提取待迁移专注时长
+    const extractedFocus = extractImportedFocusMinutes(parsed.views)
     // 再让服务端做一次白名单归一化（含各类 widget.config 的深层字段清洗）：
     // 手工改过的备份可能有 config.metrics 不是数组等畸形结构，前端浅校验不够。
     const validationResponse = await axios.post("/api/portal/workbench/layout/validate", {
@@ -1531,7 +1615,7 @@ async function handleImportLayoutFile(event: Event) {
       throw new Error("布局校验接口返回了无效数据")
     }
     const ok = importLayoutDraft(
-      validated.views,
+      applyImportedFocusMinutes(validated.views, extractedFocus),
       validated.active_view_id ?? parsed.activeViewId,
       validated.default_view_id === undefined ? parsed.defaultViewId : validated.default_view_id,
     )
@@ -1604,6 +1688,7 @@ async function handleResetLayout() {
   if (ok) {
     pendingFocusDurations.clear()
     pendingFocusDurationTargets = []
+    pruneWorkbenchPersonalStates(collectAlivePersonalWidgetIds())
   }
   // 成功/失败都关掉确认框：失败信息在页面横幅里，不能继续被弹窗挡住。
   resetConfirmOpen.value = false
@@ -1795,11 +1880,25 @@ async function pinShareToWorkbench(share: FileShareItem) {
     clean_embed: true,
     url: "",
   }
+  const pinViewId = activeView.value.id
   const beforeCount = activeView.value.widgets.length
   addWidget(widget)
   if (!editing.value && activeView.value.widgets.length > beforeCount) {
     const outcome = await persistLayout()
-    if (outcome === "failed" || outcome === "conflict") removeWidget(widget.id)
+    if (outcome === "failed" || outcome === "conflict") {
+      const viewAfter = views.value.find((view) => view.id === pinViewId)
+      const stillExists = Boolean(viewAfter?.widgets.some((item) => item.id === widget.id))
+      showToast({
+        title: !stillExists
+          ? outcome === "conflict"
+            ? "保存被拦截，本次固定已回退：工作台布局已被其他窗口更新，请先加载最新布局后再试"
+            : "保存失败，本次固定已回退；请先点击上方「重试加载布局」后再试"
+          : outcome === "conflict"
+            ? "保存被拦截，当前布局可能仍包含本次固定：工作台布局已被其他窗口更新，请先加载最新布局后再试"
+            : "保存失败，当前布局可能仍包含本次固定；请先点击上方「重试加载布局」后再试",
+        type: "error",
+      })
+    }
   }
 }
 
@@ -2000,6 +2099,10 @@ function openQuickAsk(prompt: string, agentId?: string) {
 
 async function importFavoriteLinks(links: WorkbenchQuickLinkItem[]) {
   if (!links.length || !activeView.value) return
+  if (layoutLoading.value || enteringEdit.value) {
+    showToast({ title: "布局仍在加载中，请稍候再试", type: "warning" })
+    return
+  }
   if (layoutLoadFailed.value) {
     showToast({
       title: "工作台布局尚未成功加载，请先点击上方「重试加载布局」后再导入收藏",
@@ -2115,7 +2218,7 @@ function openMyTasks() {
 }
 
 function openReports() {
-  router.push({ path: "/dashboard/chat", query: { dataset_portal: "1" } })
+  router.push({ path: "/dashboard/personal", query: { tab: "data" } })
 }
 
 function openChat() {

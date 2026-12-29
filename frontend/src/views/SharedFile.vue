@@ -85,7 +85,33 @@
         class="flex w-full flex-1 flex-col"
         :class="isWorkbenchEmbed && dirMode === 'site' ? 'p-0' : 'mx-auto max-w-[1120px] px-3 py-4 sm:px-4'"
       >
-        <div v-if="!(isWorkbenchEmbed && dirMode === 'site')" class="mb-3 flex flex-wrap items-center gap-2">
+        <div
+          v-if="isWorkbenchEmbed && dirMode === 'site' && (dirOpenedFromList || Boolean(dirPath))"
+          data-testid="embed-directory-back-bar"
+          class="flex shrink-0 items-center justify-between gap-2 border-b border-gray-200 bg-white px-3 py-1.5"
+        >
+          <div class="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              class="share-tool shrink-0"
+              @click="showDirectoryListing()"
+            >
+              ← 返回文件清单
+            </button>
+            <button
+              v-if="dirPath"
+              type="button"
+              class="share-tool shrink-0"
+              @click="goDirectory('')"
+            >
+              根目录
+            </button>
+          </div>
+          <span class="min-w-0 truncate text-[11px] font-medium text-gray-500" :title="dirSitePath">
+            {{ dirSitePath }}
+          </span>
+        </div>
+        <div v-else-if="!(isWorkbenchEmbed && dirMode === 'site')" class="mb-3 flex flex-wrap items-center gap-2">
           <nav class="flex min-w-0 flex-1 flex-wrap items-center gap-1 text-[12px] text-gray-500" aria-label="目录路径">
             <button type="button" class="rounded px-1.5 py-0.5 font-semibold hover:bg-gray-200/70" @click="goDirectory('')">根目录</button>
             <template v-for="crumb in directoryCrumbs" :key="crumb.path">
@@ -94,7 +120,7 @@
             </template>
           </nav>
           <button v-if="dirMode === 'site'" type="button" class="share-tool shrink-0" @click="showDirectoryListing()">查看文件清单</button>
-          <button v-else-if="dirEntryPath" type="button" class="share-tool shrink-0" @click="openDirectorySite(dirEntryPath)">打开目录首页</button>
+          <button v-else-if="dirEntryPath" type="button" class="share-tool shrink-0" @click="openDirectorySite(dirEntryPath, true)">打开目录首页</button>
         </div>
 
         <div v-if="dirLoading" class="flex flex-1 items-center justify-center py-20 text-[12px] text-gray-400">正在加载目录…</div>
@@ -106,13 +132,25 @@
           <div
             v-if="dirMode === 'site'"
             class="flex flex-1 overflow-hidden bg-white"
-            :class="isWorkbenchEmbed ? 'min-h-screen border-0 rounded-none' : 'min-h-[60vh] rounded-xl border border-gray-200'"
+            :class="
+              isWorkbenchEmbed
+                ? (dirOpenedFromList || Boolean(dirPath))
+                  ? 'min-h-[calc(100vh-41px)] border-0 rounded-none'
+                  : 'min-h-screen border-0 rounded-none'
+                : 'min-h-[60vh] rounded-xl border border-gray-200'
+            "
           >
             <iframe
               :key="directorySiteUrl"
               :src="directorySiteUrl"
               class="w-full flex-1 border-0 bg-white"
-              :class="isWorkbenchEmbed ? 'min-h-screen' : 'min-h-[70vh]'"
+              :class="
+                isWorkbenchEmbed
+                  ? (dirOpenedFromList || Boolean(dirPath))
+                    ? 'min-h-[calc(100vh-41px)]'
+                    : 'min-h-screen'
+                  : 'min-h-[70vh]'
+              "
               :title="meta?.file_name || '目录首页'"
               sandbox="allow-scripts allow-forms"
               referrerpolicy="no-referrer"
@@ -133,7 +171,7 @@
                   <span class="min-w-0 flex-1 truncate text-[12.5px]" :title="entry.name">{{ entry.name }}</span>
                   <span v-if="!hideMeta" class="shrink-0 text-[10.5px] text-gray-400">{{ formatDirectorySize(entry.size) }}</span>
                   <span v-if="!hideMeta" class="hidden shrink-0 rounded border border-gray-200 px-1 text-[10px] text-gray-500 sm:inline">{{ directoryKindLabel(entry.preview_kind) }}</span>
-                  <button v-if="entry.preview_kind === 'html'" type="button" class="share-tool shrink-0" @click="openDirectorySite(entry.rel_path)">打开</button>
+                  <button v-if="entry.preview_kind === 'html'" type="button" class="share-tool shrink-0" @click="openDirectorySite(entry.rel_path, true)">打开</button>
                   <a v-else-if="entry.preview_kind !== 'download' || allowDownload" :href="directoryEntryUrl(entry.rel_path)" target="_blank" rel="noopener noreferrer" class="share-tool shrink-0">打开</a>
                   <span v-else class="shrink-0 text-[10.5px] text-gray-400">未开放下载</span>
                   <a v-if="allowDownload" :href="directoryEntryDownloadUrl(entry.rel_path)" target="_blank" rel="noopener noreferrer" class="share-tool shrink-0" download>下载</a>
@@ -535,7 +573,7 @@
 
     <!-- 不可预览：只给下载 -->
     <div v-else class="flex min-h-screen flex-col">
-      <div class="border-b border-gray-200 bg-white">
+      <div v-if="!isWorkbenchEmbed" class="border-b border-gray-200 bg-white">
         <ShareBrandBar :hide-brand="hideBrand">
           <template #actions>
             <button type="button" class="share-tool" @click="copyLink">
@@ -820,6 +858,7 @@ const dirLoading = ref(false)
 const dirError = ref('')
 const dirMode = ref<'list' | 'site'>('list')
 const dirSitePath = ref('')
+const dirOpenedFromList = ref(false)
 let dirLoadSeq = 0
 
 const directoryCrumbs = computed(() => {
@@ -1079,7 +1118,16 @@ function closeMenuOnOutsideClick(event: MouseEvent): void {
 }
 
 async function copyLink(): Promise<void> {
-  const ok = await copyToClipboard(window.location.href)
+  let shareUrl = window.location.href
+  try {
+    const parsed = new URL(window.location.href)
+    parsed.searchParams.delete('embed')
+    parsed.searchParams.delete('clean')
+    shareUrl = parsed.toString()
+  } catch {
+    // 解析失败时回退原地址
+  }
+  const ok = await copyToClipboard(shareUrl)
   if (!ok) return
   copied.value = 'link'
   window.setTimeout(() => {
@@ -1135,7 +1183,7 @@ function directoryEntryDownloadUrl(relPath: string): string {
 }
 
 /** 列一个相对分享根的目录；`preferSite` 时按「有 index.html 优先渲染」进整站视图。 */
-async function loadDirectory(path = '', preferSite = true): Promise<void> {
+async function loadDirectory(path = '', preferSite = true, openedFromList = false): Promise<void> {
   const seq = ++dirLoadSeq
   dirLoading.value = true
   dirError.value = ''
@@ -1149,9 +1197,11 @@ async function loadDirectory(path = '', preferSite = true): Promise<void> {
     dirTotal.value = Number(data.total || (data.entries || []).length)
     if (preferSite && data.entry_path) {
       dirSitePath.value = data.entry_path
+      dirOpenedFromList.value = openedFromList || Boolean(dirPath.value)
       dirMode.value = 'site'
     } else {
       dirSitePath.value = ''
+      dirOpenedFromList.value = false
       dirMode.value = 'list'
     }
   } catch (error: any) {
@@ -1173,15 +1223,19 @@ async function loadDirectory(path = '', preferSite = true): Promise<void> {
 }
 
 function goDirectory(path = ''): void {
-  void loadDirectory(path, true)
+  const fromSubdirectory = Boolean(path)
+  dirOpenedFromList.value = fromSubdirectory
+  void loadDirectory(path, true, fromSubdirectory)
 }
 
 function showDirectoryListing(path = dirPath.value): void {
+  dirOpenedFromList.value = false
   void loadDirectory(path, false)
 }
 
-function openDirectorySite(path: string): void {
+function openDirectorySite(path: string, fromList = false): void {
   dirSitePath.value = path
+  dirOpenedFromList.value = fromList
   dirMode.value = 'site'
   dirError.value = ''
 }
@@ -1460,6 +1514,7 @@ watch(
     dirError.value = ''
     dirMode.value = 'list'
     dirSitePath.value = ''
+    dirOpenedFromList.value = false
     dirLoadSeq += 1
     // 换分享时先回到访客本地的浏览偏好：否则 A（分享人设了收起）→ B（没设）会残留收起态
     headerFolded.value = isWorkbenchEmbed.value ? true : readHeaderFoldedPref()

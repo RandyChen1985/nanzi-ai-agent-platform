@@ -1274,7 +1274,13 @@ import { createFileShare, listFileShares, type FileShareItem } from "@/api/fileS
 import { listTeamSpaces, type TeamSpace } from "@/api/fsTeam"
 import { isTeamRootEntry } from "@/utils/workspaceTeamRoot"
 import { isSafeWorkbenchQuickLinkUrl } from "@/utils/workbenchFavoriteLinks"
-import { hasUnsafeUrlPath, isInternalShareUrl, isSameSiteNonShareUrl } from "@/utils/workbenchUrl"
+import {
+  hasRawAuthorityAtSign,
+  hasUnsafeUrlPath,
+  isInternalShareUrl,
+  isSameSiteNonShareUrl,
+  isValidShareId,
+} from "@/utils/workbenchUrl"
 import {
   WORKBENCH_MAX_MULTI_KPI,
   WORKBENCH_MAX_QUICK_LINKS,
@@ -1578,6 +1584,9 @@ function switchWsScope(scope: "personal" | "team") {
   if (scope === "personal") {
     void fetchWsDirectory({ ref: "mine", prefer: "user_root" })
   } else {
+    wsLoadSeq += 1
+    wsLoading.value = false
+    wsLoadError.value = ""
     wsItems.value = []
     void loadWsTeamSpaces()
   }
@@ -1608,6 +1617,9 @@ function navigateWsBreadcrumb(index: number) {
   if (index < 0) {
     wsBreadcrumbs.value = []
     if (wsScope.value === "team") {
+      wsLoadSeq += 1
+      wsLoading.value = false
+      wsLoadError.value = ""
       wsActiveTeamSpace.value = null
       wsItems.value = []
       return
@@ -1901,7 +1913,8 @@ function appendQuickLink(): boolean {
     return false
   }
   if (!isSafeWorkbenchQuickLinkUrl(url)) {
-    formError.value = "快捷入口仅支持站内路径（/dashboard/...、/s/...）或 https:// / http:// 地址"
+    formError.value =
+      "快捷入口仅支持 2048 字符以内的站内路径（/dashboard/...、/s/...）或不含账号密码的 https:// / http:// 地址"
     return false
   }
   formError.value = ""
@@ -1983,6 +1996,14 @@ function removeMultiKpi(index: number) {
   draft.value.config.metrics = draft.value.config.metrics.filter((_, idx) => idx !== index)
 }
 
+function normalizeBoundedInt(raw: unknown, fallback: number, min: number, max: number): number {
+  if (raw === "" || raw === null || raw === undefined || typeof raw === "boolean") {
+    return fallback
+  }
+  const n = Number(raw)
+  return Number.isFinite(n) ? Math.max(min, Math.min(max, Math.round(n))) : fallback
+}
+
 async function submit() {
   if (!draft.value || submitting.value) return
   const targetDraft = draft.value
@@ -2004,6 +2025,10 @@ async function submit() {
         formError.value = "请输入要嵌入的网页地址"
         return
       }
+      if (rawUrl.length > 2048) {
+        formError.value = "嵌入网页地址长度不能超过 2048 个字符"
+        return
+      }
       if (hasUnsafeUrlPath(rawUrl)) {
         formError.value = "链接地址不能包含 .. 路径段或反斜杠"
         return
@@ -2017,6 +2042,10 @@ async function submit() {
         return
       }
       if (/^https?:\/\//i.test(rawUrl)) {
+        if (hasRawAuthorityAtSign(rawUrl)) {
+          formError.value = "外部网页地址不能包含账号密码或 @"
+          return
+        }
         try {
           const parsed = new URL(rawUrl)
           if (!parsed.hostname) {
@@ -2024,7 +2053,7 @@ async function submit() {
             return
           }
           if (parsed.username || parsed.password) {
-            formError.value = "外部网页地址不能包含账号密码"
+            formError.value = "外部网页地址不能包含账号密码或 @"
             return
           }
           if (isSameSiteNonShareUrl(rawUrl, window.location.origin)) {
@@ -2100,6 +2129,12 @@ async function submit() {
         formError.value = "请选择一条已有的文件或目录分享链接，或切换到其他来源"
         return
       }
+      const shareId = String(targetDraft.config.share_id).trim()
+      if (!isValidShareId(shareId)) {
+        formError.value = "分享 ID 格式无效，请重新选择分享链接"
+        return
+      }
+      targetDraft.config.share_id = shareId
     }
   }
 
@@ -2114,8 +2149,7 @@ async function submit() {
   }
 
   if (targetDraft.type === "report_chart") {
-    const num = Number(targetDraft.config.max_items)
-    targetDraft.config.max_items = Number.isFinite(num) ? Math.max(3, Math.min(15, Math.round(num))) : 7
+    targetDraft.config.max_items = normalizeBoundedInt(targetDraft.config.max_items, 7, 3, 15)
   }
 
   if (targetDraft.type === "quick_ask") {
@@ -2143,32 +2177,25 @@ async function submit() {
   }
 
   if (targetDraft.type === "kb_search") {
-    const n = Number(targetDraft.config.top_n)
-    targetDraft.config.top_n = Number.isFinite(n) ? Math.max(1, Math.min(10, Math.round(n))) : 4
+    targetDraft.config.top_n = normalizeBoundedInt(targetDraft.config.top_n, 4, 1, 10)
   } else if (targetDraft.type === "scenario_launcher") {
-    const n = Number(targetDraft.config.limit)
-    targetDraft.config.limit = Number.isFinite(n) ? Math.max(4, Math.min(12, Math.round(n))) : 6
+    targetDraft.config.limit = normalizeBoundedInt(targetDraft.config.limit, 6, 4, 12)
   } else if (
     targetDraft.type === "inbox_feed" ||
     targetDraft.type === "workspace_recent" ||
     targetDraft.type === "task_runner" ||
     targetDraft.type === "metric_alert"
   ) {
-    const n = Number(targetDraft.config.limit)
     const fallback = targetDraft.type === "inbox_feed" ? 6 : 5
-    targetDraft.config.limit = Number.isFinite(n) ? Math.max(3, Math.min(12, Math.round(n))) : fallback
+    targetDraft.config.limit = normalizeBoundedInt(targetDraft.config.limit, fallback, 3, 12)
   } else if (targetDraft.type === "focus_countdown") {
-    const n = Number(targetDraft.config.focus_minutes)
-    targetDraft.config.focus_minutes = Number.isFinite(n) ? Math.max(5, Math.min(90, Math.round(n))) : 25
+    targetDraft.config.focus_minutes = normalizeBoundedInt(targetDraft.config.focus_minutes, 25, 5, 90)
   } else if (targetDraft.type === "access_requests" || targetDraft.type === "favorites") {
-    const n = Number(targetDraft.config.limit)
     const fallback = targetDraft.type === "access_requests" ? 5 : 6
-    targetDraft.config.limit = Number.isFinite(n) ? Math.max(3, Math.min(20, Math.round(n))) : fallback
+    targetDraft.config.limit = normalizeBoundedInt(targetDraft.config.limit, fallback, 3, 20)
   } else if (targetDraft.type === "team_recent") {
-    const limit = Number(targetDraft.config.limit)
-    const days = Number(targetDraft.config.days)
-    targetDraft.config.limit = Number.isFinite(limit) ? Math.max(3, Math.min(12, Math.round(limit))) : 8
-    targetDraft.config.days = Number.isFinite(days) ? Math.max(1, Math.min(30, Math.round(days))) : 7
+    targetDraft.config.limit = normalizeBoundedInt(targetDraft.config.limit, 8, 3, 12)
+    targetDraft.config.days = normalizeBoundedInt(targetDraft.config.days, 7, 1, 30)
   }
 
   if (!stillCurrent()) return

@@ -103,14 +103,26 @@
                 追问
               </button>
             </div>
-            <button
+            <div
               v-else-if="cell.reportId && cell.status === 'error'"
-              type="button"
-              class="shrink-0 font-medium text-primary hover:underline"
-              @click="$emit('refresh-reports', [cell.reportId])"
+              class="flex shrink-0 items-center gap-2"
             >
-              刷新
-            </button>
+              <button
+                v-if="cell.rawStatus === 'no_run'"
+                type="button"
+                class="font-medium text-amber-600 hover:underline dark:text-amber-400"
+                @click="$emit('open-report', cell.reportId)"
+              >
+                去执行
+              </button>
+              <button
+                type="button"
+                class="font-medium text-primary hover:underline"
+                @click="$emit('refresh-reports', [cell.reportId])"
+              >
+                刷新
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -156,8 +168,8 @@ const gridColsClass = computed(() => {
 function parseNum(val: unknown): number | null {
   if (typeof val === "number") return Number.isFinite(val) ? val : null
   if (typeof val === "string") {
-    const cleaned = val.trim().replace(/[,¥$%]/g, "")
-    if (!cleaned) return null
+    const cleaned = val.trim().replace(/[,¥￥$€£%]/g, "")
+    if (!cleaned || cleaned.includes("_")) return null
     const parsed = Number(cleaned)
     return Number.isFinite(parsed) ? parsed : null
   }
@@ -179,6 +191,7 @@ interface ResolvedCell {
   displayValue: string
   unit: string
   status: "ok" | "loading" | "error"
+  rawStatus?: WorkbenchReportMetricSnapshot["status"]
   errorText: string
   subText: string
   delta: { up: boolean; text: string } | null
@@ -222,6 +235,7 @@ const resolvedCells = computed<ResolvedCell[]>(() =>
         displayValue: "--",
         unit: item.unit || "",
         status: "error",
+        rawStatus: snap.status,
         errorText: snap.status === "no_run" ? "暂无执行记录" : snap.status === "forbidden" ? "无权限" : "不可用",
         subText: snap.title || "固化报表",
         delta: null,
@@ -235,14 +249,27 @@ const resolvedCells = computed<ResolvedCell[]>(() =>
       cols[0]?.key ||
       ""
     const rows = snap.rows || []
+    const colStats = colKey ? snap.column_stats?.[colKey] : undefined
     const nums: number[] = []
-    for (const row of rows) {
-      const n = parseNum(row[colKey])
-      if (n !== null) nums.push(n)
+    if (!colStats) {
+      for (const row of rows) {
+        const n = parseNum(row[colKey])
+        if (n !== null) nums.push(n)
+      }
     }
     const agg = item.aggregation || "first"
     let val: number | null = null
-    if (nums.length) {
+    if (colStats) {
+      const picked =
+        agg === "last"
+          ? colStats.last
+          : agg === "sum"
+            ? colStats.sum
+            : agg === "avg"
+              ? colStats.avg
+              : colStats.first
+      val = typeof picked === "number" && Number.isFinite(picked) ? picked : null
+    } else if (nums.length) {
       if (agg === "last") val = nums[nums.length - 1] ?? null
       else if (agg === "sum") val = nums.reduce((a, b) => a + b, 0)
       else if (agg === "avg") val = nums.reduce((a, b) => a + b, 0) / nums.length
@@ -250,21 +277,55 @@ const resolvedCells = computed<ResolvedCell[]>(() =>
     }
 
     let delta: { up: boolean; text: string } | null = null
-    if (nums.length >= 2 && (agg === "first" || agg === "last")) {
-      const curr = agg === "last" ? nums[nums.length - 1] : nums[0]
-      const prev = agg === "last" ? nums[nums.length - 2] : nums[1]
-      if (curr !== undefined && prev !== undefined && prev !== 0) {
-        const pct = ((curr - prev) / Math.abs(prev)) * 100
-        if (Number.isFinite(pct)) {
-          delta = {
-            up: pct >= 0,
-            text: `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% ${pct >= 0 ? "↑" : "↓"}`,
+    if (agg === "first" || agg === "last") {
+      const deltaSeries =
+        agg === "last"
+          ? (Array.isArray(colStats?.tail_values) ? colStats.tail_values : nums)
+          : (Array.isArray(colStats?.head_values) ? colStats.head_values : nums)
+      if (deltaSeries.length >= 2) {
+        const curr = agg === "last" ? deltaSeries[deltaSeries.length - 1] : deltaSeries[0]
+        const prev = agg === "last" ? deltaSeries[deltaSeries.length - 2] : deltaSeries[1]
+        if (curr !== undefined && prev !== undefined && prev !== 0) {
+          const pct = ((curr - prev) / Math.abs(prev)) * 100
+          if (Number.isFinite(pct)) {
+            delta = {
+              up: pct >= 0,
+              text: `${pct >= 0 ? "+" : ""}${pct.toFixed(1)}% ${pct >= 0 ? "↑" : "↓"}`,
+            }
           }
         }
       }
     }
 
-    const displayValue = val !== null ? compact(val) : String(rows[0]?.[colKey] ?? snap.row_count ?? "--")
+    let displayValue = "--"
+    if (val !== null) {
+      displayValue = compact(val)
+    } else if (colStats && agg === "last" && colStats.last_raw !== undefined) {
+      displayValue = colStats.last_raw !== null ? String(colStats.last_raw) : "--"
+    } else if (colStats && agg !== "last" && colStats.first_raw !== undefined) {
+      displayValue = colStats.first_raw !== null ? String(colStats.first_raw) : "--"
+    } else if (rows.length && colKey) {
+      const rawIdx = agg === "last" ? rows.length - 1 : 0
+      const raw = rows[rawIdx]?.[colKey]
+      displayValue = raw !== undefined && raw !== null ? String(raw) : "--"
+    }
+
+    const baseSubText = snap.finished_at
+      ? formatWorkbenchRelativeTime(snap.finished_at)
+      : (snap.title || "固化报表")
+    const isAggregateTruncatedSensitive = agg === "sum" || agg === "avg" || agg === "last"
+    let truncatedSuffix = ""
+    if (isAggregateTruncatedSensitive && snap.stats_truncated === true) {
+      const snapshotRows = Number(snap.snapshot_row_count ?? rows.length)
+      truncatedSuffix = snapshotRows > 0 ? ` · 仅基于前 ${snapshotRows} 行快照` : " · 仅基于部分快照"
+    } else if (
+      !colStats &&
+      isAggregateTruncatedSensitive &&
+      rows.length > 0 &&
+      (Number(snap.row_count || 0) > rows.length || Boolean(snap.rows_truncated))
+    ) {
+      truncatedSuffix = ` · 仅基于前 ${rows.length} 行`
+    }
     return {
       id: item.id,
       reportId: item.report_id,
@@ -273,8 +334,9 @@ const resolvedCells = computed<ResolvedCell[]>(() =>
       displayValue,
       unit: item.unit || "",
       status: "ok",
+      rawStatus: snap.status,
       errorText: "",
-      subText: snap.finished_at ? formatWorkbenchRelativeTime(snap.finished_at) : (snap.title || "固化报表"),
+      subText: `${baseSubText}${truncatedSuffix}`,
       delta,
     }
   }),

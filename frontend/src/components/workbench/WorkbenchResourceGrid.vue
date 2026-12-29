@@ -1,50 +1,52 @@
 <template>
-  <section class="overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
-    <div v-if="!hideHeader" class="flex items-center gap-2 px-3.5 pb-2 pt-3">
+  <section class="flex h-full min-h-0 flex-col overflow-hidden rounded-xl border border-gray-200/80 bg-white shadow-xs dark:border-gray-800 dark:bg-gray-900/40">
+    <div v-if="!hideHeader" class="flex shrink-0 items-center gap-2 px-3.5 pb-2 pt-3">
       <h2 class="text-[12.5px] font-semibold tracking-tight text-gray-900 dark:text-gray-100">{{ title }}</h2>
       <span class="flex-1" />
       <slot name="action" />
     </div>
 
-    <div class="flex flex-wrap gap-px bg-gray-100 dark:bg-gray-800">
-      <button
-        v-for="item in items"
-        :key="item.key"
-        type="button"
-        class="group flex basis-[calc(50%-0.5px)] items-center gap-2 bg-white px-3.5 py-2.5 text-left transition-colors hover:bg-primary/5 dark:bg-gray-900/40 dark:hover:bg-primary-dark/20"
-        @click="$emit('select', item)"
-      >
-        <span
-          class="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] bg-gray-50 text-gray-400 transition-transform group-hover:scale-105 dark:bg-gray-800 dark:text-gray-500"
-          :class="item.status === 'error' ? '!bg-amber-50 !text-amber-600 dark:!bg-amber-950/50 dark:!text-amber-400' : ''"
-          aria-hidden="true"
+    <div class="min-h-0 flex-1 overflow-y-auto">
+      <div class="flex flex-wrap gap-px bg-gray-100 dark:bg-gray-800">
+        <button
+          v-for="item in items"
+          :key="item.key"
+          type="button"
+          class="group flex basis-[calc(50%-0.5px)] items-center gap-2 bg-white px-3.5 py-2.5 text-left transition-colors hover:bg-primary/5 dark:bg-gray-900/40 dark:hover:bg-primary-dark/20"
+          @click="$emit('select', item)"
         >
-          <svg
-            class="h-[15px] w-[15px]"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.9"
-            stroke-linecap="round"
-            stroke-linejoin="round"
+          <span
+            class="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] bg-gray-50 text-gray-400 transition-transform group-hover:scale-105 dark:bg-gray-800 dark:text-gray-500"
+            :class="item.status === 'error' ? '!bg-amber-50 !text-amber-600 dark:!bg-amber-950/50 dark:!text-amber-400' : ''"
+            aria-hidden="true"
           >
-            <path v-for="(d, index) in iconPaths(item.key)" :key="index" :d="d" />
-          </svg>
-        </span>
+            <svg
+              class="h-[15px] w-[15px]"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.9"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <path v-for="(d, index) in iconPaths(item.key)" :key="index" :d="d" />
+            </svg>
+          </span>
 
-        <span class="min-w-0">
-          <span class="block truncate text-[11px] leading-tight text-gray-400 dark:text-gray-500">{{ item.label }}</span>
-          <span class="mt-px flex items-baseline gap-0.5">
-            <span
-              class="truncate text-[15px] font-bold tabular-nums tracking-tight"
-              :class="item.status === 'error' ? 'text-amber-600 dark:text-amber-400' : 'text-gray-900 dark:text-gray-100'"
-            >{{ displayValue(item) }}</span>
-            <span v-if="item.status !== 'error'" class="shrink-0 text-[10px] font-semibold text-gray-400 dark:text-gray-500">
-              {{ item.unit }}
+          <span class="min-w-0">
+            <span class="block truncate text-[11px] leading-tight text-gray-400 dark:text-gray-500">{{ item.label }}</span>
+            <span class="mt-px flex items-baseline gap-0.5">
+              <span
+                class="truncate text-[15px] font-bold tabular-nums tracking-tight"
+                :class="item.status === 'error' ? 'text-amber-600 dark:text-amber-400' : 'text-gray-900 dark:text-gray-100'"
+              >{{ displayValue(item) }}</span>
+              <span v-if="item.status !== 'error'" class="shrink-0 text-[10px] font-semibold text-gray-400 dark:text-gray-500">
+                {{ item.unit }}
+              </span>
             </span>
           </span>
-        </span>
-      </button>
+        </button>
+      </div>
     </div>
   </section>
 </template>

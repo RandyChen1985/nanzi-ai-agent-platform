@@ -1,3 +1,7 @@
+<script lang="ts">
+let portalNotificationBellInstanceSeq = 0;
+</script>
+
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
 import { useRouter } from "vue-router";
@@ -251,6 +255,29 @@ const openFromExternal = async () => {
   await refreshNotifications();
   startListPolling();
 };
+const PORTAL_INBOX_CHANGED_EVENT = "nanzi:portal-inbox-changed";
+const instanceId = `bell_${++portalNotificationBellInstanceSeq}`;
+
+const notifyPortalInboxChanged = () => {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent(PORTAL_INBOX_CHANGED_EVENT, {
+      detail: { source: "bell", instanceId },
+    }),
+  );
+};
+
+const handleExternalInboxChanged = (event: Event) => {
+  const detail = (event as CustomEvent<{ source?: string; instanceId?: string }>).detail;
+  if (detail?.instanceId === instanceId) return;
+  if (!canPoll()) return;
+  if (open.value) {
+    refreshNotifications(true).catch(() => undefined);
+  } else if (!isModalVariant.value) {
+    fetchUnreadCount().catch(() => undefined);
+  }
+};
+
 const markItemRead = async (item: any) => {
   if (item.read_at) return;
   const readAt = new Date().toISOString();
@@ -269,6 +296,7 @@ const markItemRead = async (item: any) => {
   unreadCount.value = Math.max(0, unreadCount.value - 1);
   try {
     await axios.post(`/api/portal/inbox/${item.id}/read`);
+    notifyPortalInboxChanged();
   } catch (error) {
     console.warn("Failed to mark portal notification as read", error);
     applyLocal(null);
@@ -374,6 +402,7 @@ const markAllRead = async () => {
   await axios.post("/api/portal/inbox/read-all");
   notifications.value.forEach(item => { if (!item.read_at) item.read_at = new Date().toISOString(); });
   unreadCount.value = 0;
+  notifyPortalInboxChanged();
 };
 const hasReadNotifications = computed(() => notifications.value.some(item => !!item.read_at));
 const requestDeleteNotification = (item: any) => {
@@ -408,6 +437,7 @@ const confirmDeleteNotifications = async () => {
       notifications.value = notifications.value.filter(item => item.id !== deleteTarget.value.id);
       if (detailItem.value?.id === deleteTarget.value.id) closeDetail();
     }
+    notifyPortalInboxChanged();
     closeDeleteConfirm();
   } catch (error: any) {
     deleteError.value = error.response?.data?.detail || "删除消息失败，请稍后重试";
@@ -436,6 +466,7 @@ onMounted(() => {
   if (shouldListenGlobalEvent.value) {
     window.addEventListener(OPEN_PORTAL_INBOX_EVENT, openFromExternal as EventListener);
   }
+  window.addEventListener(PORTAL_INBOX_CHANGED_EVENT, handleExternalInboxChanged);
 });
 onUnmounted(() => {
   unsubscribeAuthExpired?.();
@@ -446,6 +477,7 @@ onUnmounted(() => {
   document.removeEventListener("visibilitychange", handleVisibilityChange);
   window.removeEventListener("focus", refreshWhenActive);
   window.removeEventListener(OPEN_PORTAL_INBOX_EVENT, openFromExternal as EventListener);
+  window.removeEventListener(PORTAL_INBOX_CHANGED_EVENT, handleExternalInboxChanged);
 });
 
 defineExpose({ open: openFromExternal, toggle });

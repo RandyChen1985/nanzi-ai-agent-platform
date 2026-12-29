@@ -1969,10 +1969,12 @@ async def list_saved_report_runs(
 ):
     user_id = int(user_info["user_id"])
     role_ids = await _get_user_role_ids(db, user_id)
-    report = await _get_report_for_user(db, report_id=report_id, user_id=user_id, role_ids=role_ids)
-    stmt = select(PortalSavedReportRun).where(PortalSavedReportRun.report_id == report_id)
-    if int(report.owner_user_id) != user_id:
-        stmt = stmt.where(PortalSavedReportRun.user_id == user_id)
+    await _get_report_for_user(db, report_id=report_id, user_id=user_id, role_ids=role_ids)
+    # 无论是否为报表所有者，均只返回当前执行者本人的运行历史，防止跨用户 RLS 串读。
+    stmt = select(PortalSavedReportRun).where(
+        PortalSavedReportRun.report_id == report_id,
+        PortalSavedReportRun.user_id == user_id,
+    )
     result = await db.execute(stmt.order_by(desc(PortalSavedReportRun.started_at)).offset(offset).limit(limit))
     return StandardResponse(data=[_saved_report_run_to_summary(row) for row in result.scalars().all()])
 
@@ -1990,13 +1992,13 @@ async def get_saved_report_run(
 ):
     user_id = int(user_info["user_id"])
     role_ids = await _get_user_role_ids(db, user_id)
-    report = await _get_report_for_user(db, report_id=report_id, user_id=user_id, role_ids=role_ids)
+    await _get_report_for_user(db, report_id=report_id, user_id=user_id, role_ids=role_ids)
+    # 无论是否为报表所有者，均只允许查看当前执行者本人的运行详情与简报投递，防止跨用户 RLS 串读。
     stmt = select(PortalSavedReportRun).where(
         PortalSavedReportRun.report_id == report_id,
         PortalSavedReportRun.id == run_id,
+        PortalSavedReportRun.user_id == user_id,
     )
-    if int(report.owner_user_id) != user_id:
-        stmt = stmt.where(PortalSavedReportRun.user_id == user_id)
     result = await db.execute(stmt)
     run = result.scalar_one_or_none()
     if run is None:
@@ -2198,6 +2200,7 @@ async def analyze_saved_report(
             select(PortalSavedReportRun).where(
                 PortalSavedReportRun.id == int(request_body.run_id),
                 PortalSavedReportRun.report_id == report_id,
+                PortalSavedReportRun.user_id == user_id,
             )
         )
         run_row = run_result.scalar_one_or_none()
@@ -2226,6 +2229,7 @@ async def analyze_saved_report(
             select(PortalSavedReportRun)
             .where(
                 PortalSavedReportRun.report_id == report_id,
+                PortalSavedReportRun.user_id == user_id,
                 PortalSavedReportRun.status == "success",
             )
             .order_by(PortalSavedReportRun.id.desc())

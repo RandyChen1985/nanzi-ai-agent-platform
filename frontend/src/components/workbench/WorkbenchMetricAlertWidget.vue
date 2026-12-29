@@ -66,7 +66,7 @@
               {{ sub.name }}
             </div>
             <p class="truncate text-[10.5px] text-gray-500 dark:text-gray-400">
-              {{ sub.last_error ? `最近失败：${sub.last_error}` : isSubActive(sub) ? "监控运行正常" : "已暂停监控" }}
+              {{ subSubtitle(sub) }}
             </p>
           </div>
           <div class="flex shrink-0 items-center gap-1">
@@ -79,10 +79,10 @@
               {{ runningSubIds.has(sub.subscription_id) ? "巡检中…" : "巡检" }}
             </button>
             <button
-              v-if="sub.last_error"
+              v-if="hasAlert(sub)"
               type="button"
               class="rounded-md bg-primary px-2 py-0.5 text-[11px] font-semibold text-white hover:bg-primary-hover"
-              @click="$emit('ask', `固化报表监控「${sub.name}」出现异常：${sub.last_error}，请帮我分析可能原因并给出排查建议`)"
+              @click="askAlertReason(sub)"
             >
               归因
             </button>
@@ -94,12 +94,27 @@
         <p>暂无报表指标订阅监控</p>
         <p class="mt-1 text-[11px]">可在数据门户固化报表或 ChatBI 对话中创建指标监控</p>
       </div>
+
+      <div
+        v-if="remainingCount > 0"
+        class="mt-2.5 flex items-center justify-between gap-2 border-t border-gray-100 pt-2 text-[11px] text-gray-400 dark:border-gray-800 dark:text-gray-500"
+      >
+        <span>还有 {{ remainingCount }} 项监控未展示</span>
+        <button
+          type="button"
+          class="shrink-0 font-medium text-primary hover:underline"
+          @click="goToMyTasks"
+        >
+          前往任务中心 →
+        </button>
+      </div>
     </div>
   </section>
 </template>
 
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, onMounted, ref, watch } from "vue"
+import { useRouter } from "vue-router"
 import axios from "@/utils/axios"
 import { WORKBENCH_REFRESH_TOKEN_KEY, type WorkbenchWidget } from "@/types/workbench"
 
@@ -115,26 +130,64 @@ function isSubActive(sub: ReportSubscriptionItem): boolean {
   return sub.status === 1 || sub.status === "active"
 }
 
+function hasAlert(sub: ReportSubscriptionItem): boolean {
+  return Boolean(sub.last_error) || Number(sub.consecutive_failures || 0) > 0
+}
+
+function subSortPriority(sub: ReportSubscriptionItem): number {
+  if (hasAlert(sub)) return 0
+  if (isSubActive(sub)) return 1
+  return 2
+}
+
+function subSubtitle(sub: ReportSubscriptionItem): string {
+  if (sub.last_error) return `最近失败：${sub.last_error}`
+  if (Number(sub.consecutive_failures || 0) > 0) return `连续失败 ${sub.consecutive_failures} 次`
+  return isSubActive(sub) ? "监控运行正常" : "已暂停监控"
+}
+
 const props = defineProps<{ widget: WorkbenchWidget }>()
-defineEmits<{
+const emit = defineEmits<{
   (e: "ask", prompt: string): void
 }>()
 
+const router = useRouter()
 const subs = ref<ReportSubscriptionItem[]>([])
 const loading = ref(false)
 const runningSubIds = ref<Set<number>>(new Set())
 const notice = ref("")
 const errorMsg = ref("")
 let loadSeq = 0
+let unmounted = false
+let noticeTimer: ReturnType<typeof setTimeout> | null = null
 
 const limit = computed(() => Math.max(3, Math.min(12, props.widget.config?.limit || 5)))
-const visibleSubs = computed(() => subs.value.slice(0, limit.value))
-const alertCount = computed(
-  () => subs.value.filter((s) => Boolean(s.last_error) || (s.consecutive_failures || 0) > 0).length,
+const sortedSubs = computed(() =>
+  [...subs.value].sort((a, b) => subSortPriority(a) - subSortPriority(b)),
 )
+const visibleSubs = computed(() => sortedSubs.value.slice(0, limit.value))
+const remainingCount = computed(() => Math.max(0, subs.value.length - visibleSubs.value.length))
+const alertCount = computed(() => subs.value.filter(hasAlert).length)
+
+function clearNoticeTimer() {
+  if (noticeTimer !== null) {
+    clearTimeout(noticeTimer)
+    noticeTimer = null
+  }
+}
+
+function showTransientNotice(text: string) {
+  clearNoticeTimer()
+  notice.value = text
+  if (!text) return
+  noticeTimer = setTimeout(() => {
+    noticeTimer = null
+    if (!unmounted) notice.value = ""
+  }, 4000)
+}
 
 function rowTone(sub: ReportSubscriptionItem): string {
-  if (sub.last_error || (sub.consecutive_failures || 0) > 0) {
+  if (hasAlert(sub)) {
     return "border-l-red-500 bg-red-50/70 dark:bg-red-950/30"
   }
   if (isSubActive(sub)) {
@@ -143,9 +196,26 @@ function rowTone(sub: ReportSubscriptionItem): string {
   return "border-l-gray-300 bg-gray-50 dark:border-l-gray-600 dark:bg-gray-800/40"
 }
 
+function askAlertReason(sub: ReportSubscriptionItem) {
+  const reason = sub.last_error
+    ? sub.last_error
+    : `连续失败 ${sub.consecutive_failures || 1} 次`
+  emit("ask", `固化报表监控「${sub.name}」出现异常：${reason}，请帮我分析可能原因并给出排查建议`)
+}
+
+function goToMyTasks() {
+  if (router) {
+    void router.push("/dashboard/my-tasks").catch(() => undefined)
+  } else if (typeof window !== "undefined") {
+    window.location.assign("/dashboard/my-tasks")
+  }
+}
+
 async function loadSubs() {
   const seq = ++loadSeq
   loading.value = true
+  clearNoticeTimer()
+  notice.value = ""
   errorMsg.value = ""
   try {
     const res = await axios.get("/api/v1/tasks/report-subscriptions")
@@ -167,19 +237,26 @@ async function runSub(sub: ReportSubscriptionItem) {
   const next = new Set(runningSubIds.value)
   next.add(sub.subscription_id)
   runningSubIds.value = next
+  clearNoticeTimer()
   notice.value = ""
   errorMsg.value = ""
   try {
     await axios.post(`/api/v1/tasks/report-subscriptions/${sub.subscription_id}/run`)
-    notice.value = `已触发「${sub.name}」立即巡检`
+    if (!unmounted) {
+      showTransientNotice(`已触发「${sub.name}」立即巡检`)
+    }
   } catch (err: any) {
-    const detail = err?.response?.data?.detail
-    errorMsg.value =
-      typeof detail === "string" && detail.trim() ? detail : `触发「${sub.name}」巡检失败`
+    if (!unmounted) {
+      const detail = err?.response?.data?.detail
+      errorMsg.value =
+        typeof detail === "string" && detail.trim() ? detail : `触发「${sub.name}」巡检失败`
+    }
   } finally {
-    const after = new Set(runningSubIds.value)
-    after.delete(sub.subscription_id)
-    runningSubIds.value = after
+    if (!unmounted) {
+      const after = new Set(runningSubIds.value)
+      after.delete(sub.subscription_id)
+      runningSubIds.value = after
+    }
   }
 }
 
@@ -195,6 +272,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   loadSeq += 1
+  clearNoticeTimer()
 })
 </script>

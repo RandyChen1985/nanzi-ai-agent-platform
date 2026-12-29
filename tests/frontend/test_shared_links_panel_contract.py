@@ -40,7 +40,7 @@ def test_panel_uses_fallback_clipboard_and_reloads_active_tab():
     source = _source("frontend/src/components/SharedLinksPanel.vue")
     assert "copyToClipboard" in source
     assert "navigator.clipboard.writeText" not in source
-    assert "kind: 'file'" in source
+    assert "kind: item.share_kind === 'directory' ? 'directory' : 'file'" in source
     assert "revoked_at: revokedAt" in source
     assert 'if (view.value === "file")' in source
 
@@ -50,7 +50,8 @@ def test_file_share_dialog_warns_about_content_fingerprint_not_copy():
     source = _source("frontend/src/components/ShareFileDialog.vue")
     assert "文件内容指纹" in source
     assert "此刻的文件副本" not in source
-    assert "kind: 'file'" in source
+    assert "kind: item.share_kind === 'directory' ? 'directory' : 'file'" in source
+    assert "kind: (result.value.share_kind || props.shareKind) === 'directory' ? 'directory' : 'file'" in source
 
 
 def test_shared_file_page_uses_reactive_token_and_supports_owner_bypass():

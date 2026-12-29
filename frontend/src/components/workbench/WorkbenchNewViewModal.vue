@@ -156,7 +156,15 @@
                   data-testid="my-template-error"
                   class="rounded-xl border border-red-100 bg-red-50/70 px-4 py-4 text-[11px] leading-relaxed text-red-600 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
                 >
-                  {{ myTemplatesError }}
+                  <p>{{ myTemplatesError }}</p>
+                  <button
+                    type="button"
+                    data-testid="my-template-retry"
+                    class="mt-2.5 rounded-lg border border-red-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-red-600 transition-colors hover:bg-red-50 dark:border-red-800/70 dark:bg-red-950/40 dark:text-red-300 dark:hover:bg-red-900/40"
+                    @click="emit('retry-templates')"
+                  >
+                    重试
+                  </button>
                 </div>
                 <div
                   v-else-if="!availableMyTemplates.length"
@@ -610,7 +618,13 @@
               · {{ previewWidgets.length ? `${previewWidgets.length} 个组件` : "空白画布" }}
             </template>
             <span v-else class="text-amber-600 dark:text-amber-400">
-              请先选择一个可用的我的模板
+              {{
+                myTemplatesLoading
+                  ? "正在加载我的模板，请稍候…"
+                  : myTemplatesError
+                    ? "我的模板加载失败，请点击左侧重试或切换系统模板"
+                    : "请先选择一个可用的我的模板"
+              }}
             </span>
           </div>
           <div class="flex items-center gap-2">
@@ -665,6 +679,7 @@ const emit = defineEmits<{
   (e: "close"): void
   (e: "create", payload: { name: string; preset?: WorkbenchPresetKey; widgets?: WorkbenchWidget[] }): void
   (e: "delete-template", templateId: number): void
+  (e: "retry-templates"): void
 }>()
 
 type TemplateSource = "system" | "mine"
@@ -734,11 +749,14 @@ const availableMyTemplates = computed(() => props.myTemplates || [])
 const selectableMyTemplates = computed(() =>
   availableMyTemplates.value.filter((tpl) => !tpl.invalid),
 )
-const selectedMyTemplate = computed(
-  () => selectableMyTemplates.value.find((tpl) => tpl.id === selectedMyTemplateId.value) || null,
-)
+const selectedMyTemplate = computed(() => {
+  if (props.myTemplatesLoading || Boolean(props.myTemplatesError)) return null
+  return selectableMyTemplates.value.find((tpl) => tpl.id === selectedMyTemplateId.value) || null
+})
 const canConfirm = computed(
-  () => templateSource.value === "system" || Boolean(selectedMyTemplate.value),
+  () =>
+    templateSource.value === "system" ||
+    (!props.myTemplatesLoading && !props.myTemplatesError && Boolean(selectedMyTemplate.value)),
 )
 
 const currentTemplateMeta = computed(() => {
@@ -803,6 +821,10 @@ function selectTemplateSource(source: TemplateSource) {
     return
   }
   templateSource.value = "mine"
+  if (props.myTemplatesLoading || props.myTemplatesError) {
+    selectedMyTemplateId.value = null
+    return
+  }
   if (selectedMyTemplate.value) {
     if (!userEditedName.value) {
       viewName.value = suggestUniqueName(selectedMyTemplate.value.name)
@@ -822,9 +844,13 @@ function selectMyTemplate(tpl: WorkbenchTemplate) {
 }
 
 watch(
-  () => props.myTemplates,
+  () => [props.myTemplates, props.myTemplatesLoading, props.myTemplatesError] as const,
   () => {
     if (templateSource.value !== "mine") return
+    if (props.myTemplatesLoading || props.myTemplatesError) {
+      selectedMyTemplateId.value = null
+      return
+    }
     if (selectedMyTemplate.value) return
     const first = selectableMyTemplates.value[0]
     if (first) selectMyTemplate(first)

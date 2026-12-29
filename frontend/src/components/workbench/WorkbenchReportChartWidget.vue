@@ -88,12 +88,15 @@
             <div v-for="(item, index) in barItems" :key="index" class="flex h-full flex-col items-center justify-end gap-1.5">
               <div class="relative flex w-full flex-1 items-end justify-center">
                 <div
-                  class="group relative w-full max-w-[34px] rounded-t-md bg-gradient-to-t transition-all"
+                  class="group relative w-full max-w-[34px] rounded-t-md bg-gradient-to-t transition-all hover:brightness-110"
                   :class="item.value < 0 ? 'from-rose-500 to-rose-400' : 'from-primary to-primary-hover'"
                   :style="{ height: `${Math.max(8, item.percent)}%` }"
                   :title="`${item.label}: ${item.displayValue}`"
                 >
-                  <span class="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-semibold tabular-nums text-gray-500 dark:text-gray-400">
+                  <span
+                    v-if="showBarValueLabels"
+                    class="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-semibold tabular-nums text-gray-500 dark:text-gray-400"
+                  >
                     {{ item.displayValue }}
                   </span>
                 </div>
@@ -185,7 +188,9 @@ const chartMode = computed(() => props.widget.config?.chart_type || "bar")
 function parseNum(val: unknown): number | null {
   if (typeof val === "number") return Number.isFinite(val) ? val : null
   if (typeof val === "string") {
-    const n = Number(val.trim().replace(/[,¥$%]/g, ""))
+    const cleaned = val.trim().replace(/[,¥￥$€£%]/g, "")
+    if (!cleaned || cleaned.includes("_")) return null
+    const n = Number(cleaned)
     return Number.isFinite(n) ? n : null
   }
   return null
@@ -195,7 +200,9 @@ function compact(n: number): string {
   const abs = Math.abs(n)
   if (abs >= 1e8) return `${(n / 1e8).toFixed(1)}亿`
   if (abs >= 1e4) return `${(n / 1e4).toFixed(1)}万`
-  return Number.isInteger(n) ? String(n) : n.toFixed(1)
+  if (Number.isInteger(n)) return String(n)
+  if (abs > 0 && abs < 1) return Number(n.toFixed(4)).toString()
+  return n.toFixed(1)
 }
 
 const valueCol = computed(() => {
@@ -217,15 +224,22 @@ const barItems = computed(() => {
   if (!rows.length || !valueCol.value) return []
   const parsed = rows.map((row, idx) => {
     const val = parseNum(row[valueCol.value]) ?? 0
-    const lbl = labelCol.value && row[labelCol.value] !== undefined ? String(row[labelCol.value]) : `#${idx + 1}`
+    const rawLabel = labelCol.value ? row[labelCol.value] : undefined
+    const lbl =
+      labelCol.value && rawLabel !== undefined && rawLabel !== null && String(rawLabel).trim() !== ""
+        ? String(rawLabel).trim()
+        : `#${idx + 1}`
     return { label: lbl, value: val, displayValue: compact(val) }
   })
-  const maxVal = Math.max(...parsed.map((p) => Math.abs(p.value)), 1)
+  const rawMax = Math.max(...parsed.map((p) => Math.abs(p.value)))
+  const maxVal = rawMax > 0 ? rawMax : 1
   return parsed.map((p) => ({
     ...p,
     percent: Math.round((Math.abs(p.value) / maxVal) * 100),
   }))
 })
+
+const showBarValueLabels = computed(() => barItems.value.length <= 8)
 
 const visibleColumns = computed(() => (props.snapshot?.columns || []).slice(0, 4))
 const tableRows = computed(() => (props.snapshot?.rows || []).slice(0, maxItems.value))

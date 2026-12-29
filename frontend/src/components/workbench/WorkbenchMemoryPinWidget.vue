@@ -83,14 +83,16 @@
           v-model="newKey"
           type="text"
           maxlength="24"
-          class="w-24 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900"
+          :disabled="saving"
+          class="w-24 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs outline-none focus:border-primary disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900"
           placeholder="偏好名"
         />
         <input
           v-model="newVal"
           type="text"
           maxlength="120"
-          class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs outline-none focus:border-primary dark:border-gray-700 dark:bg-gray-900"
+          :disabled="saving"
+          class="min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 py-1.5 text-xs outline-none focus:border-primary disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900"
           placeholder="例如：默认按万元含税口径汇报"
         />
         <button
@@ -126,6 +128,21 @@ const newKey = ref("")
 const newVal = ref("")
 const deletingKeys = ref<Set<string>>(new Set())
 let loadSeq = 0
+let unmounted = false
+
+function extractErrorMessage(err: any, fallback: string): string {
+  const detail = err?.response?.data?.detail
+  if (typeof detail === "string" && detail.trim()) return detail.trim()
+  if (Array.isArray(detail) && detail.length > 0) {
+    const firstMsg = detail[0]?.msg
+    if (typeof firstMsg === "string" && firstMsg.trim()) return firstMsg.trim()
+  }
+  if (detail && typeof detail === "object") {
+    const candidate = detail.message || detail.reason
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim()
+  }
+  return fallback
+}
 
 async function loadMemory() {
   const seq = ++loadSeq
@@ -151,13 +168,14 @@ async function loadMemory() {
   } catch (err: any) {
     if (seq !== loadSeq) return
     unavailable.value = true
-    errorMsg.value = err?.response?.data?.detail || "个人长期记忆服务未开启或暂不可用"
+    errorMsg.value = extractErrorMessage(err, "个人长期记忆服务未开启或暂不可用")
   } finally {
-    if (seq === loadSeq) loading.value = false
+    if (!unmounted && seq === loadSeq) loading.value = false
   }
 }
 
 async function addPref() {
+  if (saving.value) return
   const key = newKey.value.trim()
   const value = newVal.value.trim()
   if (!key || !value) return
@@ -165,13 +183,15 @@ async function addPref() {
   errorMsg.value = ""
   try {
     await axios.put("/api/portal/memory/my/ltm", { key, value })
+    if (unmounted) return
     newKey.value = ""
     newVal.value = ""
     await loadMemory()
   } catch (err: any) {
-    errorMsg.value = err?.response?.data?.detail || "保存记忆失败"
+    if (unmounted) return
+    errorMsg.value = extractErrorMessage(err, "保存记忆失败")
   } finally {
-    saving.value = false
+    if (!unmounted) saving.value = false
   }
 }
 
@@ -183,13 +203,19 @@ async function deletePref(key: string) {
   errorMsg.value = ""
   try {
     await axios.delete(`/api/portal/memory/my/ltm/${encodeURIComponent(key)}`)
+    if (unmounted) return
+    loadSeq += 1
+    loading.value = false
     entries.value = entries.value.filter((item) => item.key !== key)
-  } catch {
-    errorMsg.value = "删除记忆失败"
+  } catch (err: any) {
+    if (unmounted) return
+    errorMsg.value = extractErrorMessage(err, "删除记忆失败")
   } finally {
-    const after = new Set(deletingKeys.value)
-    after.delete(key)
-    deletingKeys.value = after
+    if (!unmounted) {
+      const after = new Set(deletingKeys.value)
+      after.delete(key)
+      deletingKeys.value = after
+    }
   }
 }
 
@@ -205,6 +231,7 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  unmounted = true
   loadSeq += 1
 })
 </script>

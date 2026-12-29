@@ -240,7 +240,7 @@ def _validated_existing_item_id(raw: Optional[str], missing_message: str) -> str
 
 
 def _validated_todo_text(raw: Optional[str]) -> str:
-    text = (raw or "").strip()
+    text = (raw or "").replace("\x00", "").strip()
     if not text:
         raise WorkbenchPersonalStateValidationError("待办内容不能为空")
     if len(text) > MAX_TODO_TEXT_CHARS:
@@ -251,7 +251,7 @@ def _validated_todo_text(raw: Optional[str]) -> str:
 
 
 def _validated_milestone_title(raw: Optional[str]) -> str:
-    title = (raw or "").strip()
+    title = (raw or "").replace("\x00", "").strip()
     if not title:
         raise WorkbenchPersonalStateValidationError("里程碑标题不能为空")
     if len(title) > MAX_MILESTONE_TITLE_CHARS:
@@ -290,7 +290,7 @@ def _normalize_todos(raw_hash: Dict[Any, Any]) -> List[Dict[str, Any]]:
         data = _parse_json_object(raw_value)
         if not item_id or data is None:
             continue
-        text = str(data.get("text") or "").strip()[:MAX_TODO_TEXT_CHARS]
+        text = str(data.get("text") or "").replace("\x00", "").strip()[:MAX_TODO_TEXT_CHARS]
         if not text:
             continue
         todos.append(
@@ -312,7 +312,7 @@ def _normalize_milestones(raw_hash: Dict[Any, Any]) -> List[Dict[str, Any]]:
         data = _parse_json_object(raw_value)
         if not item_id or data is None:
             continue
-        title = str(data.get("title") or "").strip()[:MAX_MILESTONE_TITLE_CHARS]
+        title = str(data.get("title") or "").replace("\x00", "").strip()[:MAX_MILESTONE_TITLE_CHARS]
         target_date = str(data.get("target_date") or "")
         if not title or not DATE_RE.match(target_date):
             continue
@@ -621,18 +621,21 @@ async def get_cached_personal_widget_layout_snapshot(
     return snapshot
 
 
-async def cache_personal_widget_layout_types(
+CacheWriteStatus = Literal["written", "stale", "unavailable"]
+
+
+async def cache_personal_widget_layout_types_with_status(
     redis: Any,
     user_id: int,
     widget_types: Dict[str, str],
     *,
     version: tuple[int, int],
-) -> bool:
-    """仅在版本不旧于当前高水位时写缓存，返回是否真正写入。"""
+) -> CacheWriteStatus:
+    """按单调版本门控回填个人卡片映射，区分已写入 / 版本落后被拒 / Redis 故障。"""
     if redis is None:
-        return False
+        return "unavailable"
     try:
-        return await _write_personal_widget_layout_state(
+        written = await _write_personal_widget_layout_state(
             redis,
             user_id,
             version=version,
@@ -641,11 +644,33 @@ async def cache_personal_widget_layout_types(
             refresh_ttls=False,
             failure_message="缓存工作台个人卡片布局映射时版本冲突",
         )
+        return "written" if written else "stale"
+    except WorkbenchPersonalStateConflictError as exc:
+        logger.warning(
+            "缓存工作台个人卡片布局映射发生并发冲突 user_id=%s: %s", user_id, exc
+        )
+        return "stale"
     except Exception as exc:
         logger.warning(
             "缓存工作台个人卡片布局映射失败 user_id=%s: %s", user_id, exc
         )
-        return False
+        return "unavailable"
+
+
+async def cache_personal_widget_layout_types(
+    redis: Any,
+    user_id: int,
+    widget_types: Dict[str, str],
+    *,
+    version: tuple[int, int],
+) -> bool:
+    """仅在版本不旧于当前高水位时写缓存，返回是否真正写入。"""
+    return (
+        await cache_personal_widget_layout_types_with_status(
+            redis, user_id, widget_types, version=version
+        )
+        == "written"
+    )
 
 
 async def get_cached_personal_widget_layout_types(
@@ -659,7 +684,7 @@ async def get_cached_personal_widget_layout_types(
 def _legacy_bounded_int(value: Any, default: int, low: int, high: int) -> int:
     try:
         if isinstance(value, bool):
-            number = int(value)
+            return default
         elif isinstance(value, float) and not math.isfinite(value):
             return default
         else:
@@ -694,7 +719,7 @@ def _legacy_todo_fields(config: Dict[str, Any], *, now_ms: int) -> List[tuple[st
             break
         if not isinstance(item, dict):
             continue
-        text = str(item.get("text") or "").strip()[:MAX_TODO_TEXT_CHARS]
+        text = str(item.get("text") or "").replace("\x00", "").strip()[:MAX_TODO_TEXT_CHARS]
         if not text:
             continue
         item_id = _legacy_unique_id(item.get("id"), "legacy-todo", index, seen)
@@ -721,7 +746,7 @@ def _legacy_milestone_fields(config: Dict[str, Any], *, now_ms: int) -> List[tup
             break
         if not isinstance(item, dict):
             continue
-        title = str(item.get("title") or "").strip()[:MAX_MILESTONE_TITLE_CHARS]
+        title = str(item.get("title") or "").replace("\x00", "").strip()[:MAX_MILESTONE_TITLE_CHARS]
         target_date = str(item.get("target_date") or "").strip()
         if not title or not DATE_RE.match(target_date):
             continue

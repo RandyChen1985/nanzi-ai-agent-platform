@@ -140,39 +140,43 @@
     <!-- 非法或禁止循环嵌套地址提示 -->
     <div
       v-if="blockedSelfEmbed"
-      class="flex flex-1 flex-col items-center justify-center p-6 text-center"
+      class="flex flex-1 flex-col items-center overflow-y-auto p-3 text-center sm:p-4"
       :class="heightClass"
     >
-      <p class="text-sm font-semibold text-amber-700 dark:text-amber-300">禁止嵌套平台内部页面</p>
-      <p class="mt-1 max-w-sm text-xs text-gray-500 dark:text-gray-400">
-        为避免工作台循环套娃或越权嵌入，本站域名下仅允许嵌入 <code class="rounded bg-gray-100 px-1 py-0.5 dark:bg-gray-800">/s/</code> 分享链接。
-      </p>
-      <button
-        type="button"
-        class="mt-3 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300"
-        @click="$emit('configure', widget)"
-      >
-        修改嵌入地址
-      </button>
+      <div class="my-auto flex flex-col items-center">
+        <p class="text-sm font-semibold text-amber-700 dark:text-amber-300">禁止嵌套平台内部页面</p>
+        <p class="mt-1 max-w-sm text-xs text-gray-500 dark:text-gray-400">
+          为避免工作台循环套娃或越权嵌入，本站域名下仅允许嵌入 <code class="rounded bg-gray-100 px-1 py-0.5 dark:bg-gray-800">/s/</code> 分享链接。
+        </p>
+        <button
+          type="button"
+          class="mt-2.5 rounded-lg border border-gray-200 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-50 dark:border-gray-700 dark:text-gray-300"
+          @click="$emit('configure', widget)"
+        >
+          修改嵌入地址
+        </button>
+      </div>
     </div>
 
     <!-- 未配置引导 -->
     <div
       v-else-if="!resolvedUrl"
-      class="flex flex-1 flex-col items-center justify-center p-6 text-center"
+      class="flex flex-1 flex-col items-center overflow-y-auto p-3 text-center sm:p-4"
       :class="heightClass"
     >
-      <p class="text-sm font-semibold text-gray-700 dark:text-gray-200">尚未绑定分享网页或外部看板</p>
-      <p class="mt-1 max-w-sm text-xs text-gray-400 dark:text-gray-500">
-        可以直接选择你在工作空间创建的 HTML 文件/目录分享（支持定时覆盖实时同步），或粘贴外部 BI / 监控地址。
-      </p>
-      <button
-        type="button"
-        class="mt-3 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover"
-        @click="$emit('configure', widget)"
-      >
-        选择分享页或输入网址
-      </button>
+      <div class="my-auto flex flex-col items-center">
+        <p class="text-sm font-semibold text-gray-700 dark:text-gray-200">尚未绑定分享网页或外部看板</p>
+        <p class="mt-1 max-w-sm text-xs text-gray-400 dark:text-gray-500">
+          可以直接选择你在工作空间创建的 HTML 文件/目录分享（支持定时覆盖实时同步），或粘贴外部 BI / 监控地址。
+        </p>
+        <button
+          type="button"
+          class="mt-2.5 rounded-lg bg-primary px-3 py-1.5 text-xs font-medium text-white hover:bg-primary-hover"
+          @click="$emit('configure', widget)"
+        >
+          选择分享页或输入网址
+        </button>
+      </div>
     </div>
 
     <!-- 嵌入容器 -->
@@ -264,14 +268,17 @@
       </div>
 
       <!-- 超时 / X-Frame-Options 兜底卡片（与 ExternalMenuView.vue 口径一致） -->
-      <div v-if="failed" class="absolute inset-0 flex items-center justify-center p-4">
-        <div class="max-w-md rounded-xl border border-gray-200 bg-white p-5 text-center shadow-xs dark:border-gray-700 dark:bg-gray-900">
+      <div
+        v-if="failed && !editing && !fullscreenOpen"
+        class="absolute inset-0 flex overflow-y-auto p-3"
+      >
+        <div class="m-auto max-w-md rounded-xl border border-gray-200 bg-white p-3.5 text-center shadow-xs dark:border-gray-700 dark:bg-gray-900">
           <p class="text-sm font-semibold text-gray-900 dark:text-gray-100">目标网页暂时无法内嵌显示</p>
-          <p class="mt-1.5 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
+          <p class="mt-1 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
             对方站点可能设置了 <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-gray-800">X-Frame-Options</code>
             或 <code class="rounded bg-gray-100 px-1 py-0.5 text-[11px] dark:bg-gray-800">CSP frame-ancestors</code> 禁止内嵌，或当前网络超时。
           </p>
-          <div class="mt-3 flex flex-wrap justify-center gap-2">
+          <div class="mt-2.5 flex flex-wrap justify-center gap-2">
             <a
               :href="openExternalUrl"
               target="_blank"
@@ -347,9 +354,11 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import {
+  hasRawAuthorityAtSign,
   hasUnsafeUrlPath,
   isInternalShareUrl,
   isSameSiteNonShareUrl,
+  isValidShareId,
 } from "@/utils/workbenchUrl"
 import { useWorkbenchDialogFocus } from "./useWorkbenchDialogFocus"
 import type { WorkbenchWidget } from "@/types/workbench"
@@ -386,6 +395,7 @@ function sanitizeDisplayUrl(raw: string): string {
     return isInternalShareUrl(trimmed, window.location.origin) ? trimmed : ""
   }
   if (/^https?:\/\//i.test(trimmed)) {
+    if (hasRawAuthorityAtSign(trimmed)) return ""
     try {
       const parsed = new URL(trimmed)
       if (!parsed.hostname || parsed.username || parsed.password) return ""
@@ -397,9 +407,24 @@ function sanitizeDisplayUrl(raw: string): string {
   return ""
 }
 
-const blockedSelfEmbed = computed(() => {
+const normalizedShareId = computed(() => {
   const cfg = props.widget.config || {}
-  if (cfg.source_mode === "share" && cfg.share_id) return false
+  if (cfg.source_mode !== "share") return ""
+  const raw = String(cfg.share_id || "").trim()
+  return isValidShareId(raw) ? raw : ""
+})
+
+const hasInvalidShareId = computed(() => {
+  const cfg = props.widget.config || {}
+  if (cfg.source_mode !== "share") return false
+  const raw = String(cfg.share_id || "").trim()
+  return Boolean(raw) && !isValidShareId(raw)
+})
+
+const blockedSelfEmbed = computed(() => {
+  if (hasInvalidShareId.value) return true
+  const cfg = props.widget.config || {}
+  if (cfg.source_mode === "share" && normalizedShareId.value) return false
   const raw = (cfg.url || "").trim()
   if (!raw) return false
   if (hasUnsafeUrlPath(raw)) return true
@@ -415,26 +440,27 @@ const blockedSelfEmbed = computed(() => {
 const openExternalUrl = computed(() => {
   if (blockedSelfEmbed.value) return ""
   const cfg = props.widget.config || {}
-  if (cfg.source_mode === "share" && cfg.share_id) {
-    return `/s/${encodeURIComponent(cfg.share_id)}`
+  if (cfg.source_mode === "share" && normalizedShareId.value) {
+    return `/s/${encodeURIComponent(normalizedShareId.value)}`
   }
   return sanitizeDisplayUrl(cfg.url || "")
 })
 
 const isPlatformShare = computed(() => {
+  if (hasInvalidShareId.value) return false
   const cfg = props.widget.config || {}
-  if (cfg.source_mode === "share" && cfg.share_id) return true
+  if (cfg.source_mode === "share" && normalizedShareId.value) return true
   const base = openExternalUrl.value
   if (!base) return false
   return isInternalShareUrl(base, window.location.origin)
 })
 
-// 禁止弹窗逃逸沙箱，并搭配 referrerpolicy="no-referrer"。
-// 同源 /s/ 分享页需要加载同源 SPA 与鉴权接口（二层文件预览 iframe 已在 SharedFile.vue 独立沙箱化）；
-// 仅对平台分享页开放 allow-downloads（由后端 allow_download 门控兜底），外部网页保持禁止下载。
-const iframeSandbox = computed(() =>
+// 同源 /s/ 分享页的 HTML 预览已由 SharedFile.vue 二层沙箱与后端 CSP 严格隔离，
+// 外层不设 sandbox 才能让 Chromium 内置 PDF 阅读器与同源下载正常工作；
+// 外部网页继续严格受沙箱保护且禁止下载与弹窗逃逸，并搭配 referrerpolicy="no-referrer"。
+const iframeSandbox = computed<string | undefined>(() =>
   isPlatformShare.value
-    ? "allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+    ? undefined
     : "allow-scripts allow-same-origin allow-forms allow-popups",
 )
 

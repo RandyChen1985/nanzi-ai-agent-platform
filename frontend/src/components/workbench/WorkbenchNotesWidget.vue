@@ -65,7 +65,7 @@
             class="mt-0.5 h-3.5 w-3.5 shrink-0 cursor-pointer rounded border-gray-300 accent-primary"
             :checked="item.done"
             :disabled="personal.pending"
-            @change="toggleItem(item.id)"
+            @change="toggleItem(item.id, $event)"
           />
           <span
             class="min-w-0 flex-1 break-words leading-relaxed"
@@ -135,10 +135,15 @@ async function addItem() {
   if (ok) draftText.value = ""
 }
 
-function toggleItem(id: string) {
+async function toggleItem(id: string, event: Event) {
+  const input = event.target as HTMLInputElement | null
   const item = items.value.find((it) => it.id === id)
   if (!item) return
-  void personal.toggleTodo(id, !item.done)
+  const previousDone = item.done
+  const ok = await personal.toggleTodo(id, !previousDone)
+  if (!ok && input) {
+    input.checked = previousDone
+  }
 }
 
 function deleteItem(id: string) {
