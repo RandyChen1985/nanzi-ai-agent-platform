@@ -485,6 +485,7 @@ const emit = defineEmits<{
   (e: 'switch-to-expert', agentId: string): void;
   (e: 'manage-model-issue', issue: AgentModelIssue): void;
   (e: 'refresh-agents'): void;
+  (e: 'refresh-models'): void;
   (e: 'drag-start', event: DragEvent, index: number): void;
   (e: 'drop-cmd', event: DragEvent, index: number): void;
   (e: 'reorder-commands', data: any[]): void;
@@ -1597,11 +1598,12 @@ const toggleModelDropdown = () => {
   if (isInteractionLocked.value) return;
   const willOpen = !showModelDropdown.value;
   if (willOpen) {
-    // 每次打开先回模型列表；桌面不自动展开思考侧栏
+    // 每次打开先回模型列表；桌面不自动展开思考侧栏，同时实时拉取最新模型可用状态
     showThinkingPanel.value = false;
     modelSearchQuery.value = "";
     initActiveModelIndex();
     updateModelDropdownPosition();
+    emit("refresh-models");
   } else {
     showThinkingPanel.value = false;
     modelSearchQuery.value = "";

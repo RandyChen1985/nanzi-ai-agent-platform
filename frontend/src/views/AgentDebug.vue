@@ -656,9 +656,12 @@ const fetchSlashCommands = async () => {
 };
 
 const availableModels = ref<AIModel[]>([]);
+let fetchModelsSeq = 0;
 const fetchModels = async () => {
+  const seq = ++fetchModelsSeq;
   try {
     const res = await modelApi.list();
+    if (seq !== fetchModelsSeq) return;
     availableModels.value = res.data.filter(
       (m) => (m.type === "llm" || m.type === "multimodal") && m.is_active
     );
@@ -5985,6 +5988,7 @@ onUnmounted(() => {
           :approval-mode="debugConfig.approvalMode"
           :selected-model="debugConfig.model"
           :available-models="availableModels"
+          @refresh-models="fetchModels"
           :context-usage="contextUsage"
           :context-compaction-enabled="Boolean(conversationId)"
           :context-compaction-count="contextCompactionCount"

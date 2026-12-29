@@ -1676,6 +1676,7 @@
         @switch-to-auto="switchToAuto"
         @switch-to-expert="switchToExpert"
         @refresh-agents="fetchAllowedAgents(true)"
+        @refresh-models="refreshChatModelAndAgentHealth(true)"
         @reorder-commands="handleReorderCommands"
         @select-knowledge-base="openKnowledgePortal"
         @select-local-fs="openWorkspaceDrawer"
@@ -10523,6 +10524,8 @@ const handleMemoryCleared = (payload: { conversationIds: string[]; all?: boolean
 
 /** 聊天作用域候选（GET /api/portal/models?scope=chat，后端已按白名单收窄；未配置白名单 = 全量） */
 const chatScopedModels = ref<AIModel[]>([]);
+/** 是否已至少成功拉取过一次模型列表（区分「加载中」与「全部停用后为空」） */
+const chatModelsLoaded = ref(false);
 /** 既有 UI 使用的候选：只保留可聊天的 llm / multimodal */
 const availableModels = ref<AIModel[]>([]);
 /** 版本开关 × 白名单候选 → 切换器可见性、候选与空态提示（设计 §4.8） */
@@ -10553,7 +10556,7 @@ const clearLocalModelOverride = () => {
 };
 /** 候选是否已可用于判断「残留覆盖」：模型列表与智能体信息都已到位，避免误清用户的选择 */
 const chatModelCandidatesReady = computed(() => {
-  if (chatScopedModels.value.length === 0) return false;
+  if (!chatModelsLoaded.value) return false;
   const id = String(effectiveEmbedChatAgentId.value || "");
   if (id && !effectiveChatAgent.value) return false;
   return true;
@@ -11824,18 +11827,59 @@ const fetchSlashCommands = async () => {
     slashCommands.value = [...sysCommands];
   }
 };
+let fetchModelsSeq = 0;
 const fetchModels = async () => {
+  const seq = ++fetchModelsSeq;
   try {
     // 聊天场景走 scope=chat：非管理员按模型白名单收窄（未配置白名单 = 全量，行为与今天一致）
     const res = await modelApi.listAvailableForChat();
+    if (seq !== fetchModelsSeq) return;
     if (res.data) {
+      const prevOverride = String(config.overrideModel || "").trim();
       chatScopedModels.value = res.data.filter((m) => m.is_active);
       availableModels.value = chatScopedModels.value.filter(
         (m) => m.type === "llm" || m.type === "multimodal"
       );
+      chatModelsLoaded.value = true;
+      // 实时刷新时若此前选中的覆盖模型刚刚被停用/移除，立即清理或提醒用户，避免继续展示失效选择
+      if (
+        prevOverride
+        && manualModelSwitchAllowed.value
+        && !availableModels.value.some((m) => m.model_id === prevOverride)
+      ) {
+        if (availableModels.value.length > 0) {
+          clearLocalModelOverride();
+          showToast(`已选模型「${prevOverride}」已停用或不可用，已恢复为默认模型`, "warning");
+        }
+      }
     }
   } catch (e) {
     console.error("Failed to fetch models", e);
+  }
+};
+
+let lastHealthRefreshAt = 0;
+const refreshPinnedAgentHealth = async () => {
+  const key = String(urlPinnedAgentKey.value || "").trim();
+  if (!key) return;
+  try {
+    const res = await axios.get(`/api/portal/agents/${encodeURIComponent(key)}/embed-access`);
+    if (res.data) {
+      pinnedAgent.value = res.data;
+    }
+  } catch {
+    // 静默忽略，避免打断当前会话
+  }
+};
+/** 点开模型下拉或切回页面时，实时同步模型启用状态与智能体模型健康态 */
+const refreshChatModelAndAgentHealth = (force = false) => {
+  const now = Date.now();
+  if (!force && now - lastHealthRefreshAt < 3000) return;
+  lastHealthRefreshAt = now;
+  void fetchModels();
+  void fetchAllowedAgents(true);
+  if (urlPinnedAgentKey.value) {
+    void refreshPinnedAgentHealth();
   }
 };
 const fetchAccountInfo = async () => {
@@ -16341,6 +16385,7 @@ onMounted(() => {
       syncLatestSessionHistory(1, 15);
       scheduleRunRecoverySync();
       startActiveRunsWatch();
+      refreshChatModelAndAgentHealth(false);
     } else {
       stopRemoteRunPolling();
       stopActiveRunsWatch();

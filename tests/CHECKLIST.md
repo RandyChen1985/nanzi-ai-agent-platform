@@ -2,6 +2,11 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-29 聊天页模型下拉菜单与切回页面实时刷新模型与智能体健康态
+
+|---|---|---|---|---|---|
+| 修复聊天页模型选择下拉只在首屏 `onMounted` 拉一次、后台禁用模型后点开下拉仍显示旧列表且可选的问题：① `ChatInput.vue` 新增 `refresh-models` 事件，在 `toggleModelDropdown()` 打开菜单时立即触发实时拉取（与 `refresh-agents` 对称）；② `EmbedChat.vue` 新增 `refreshChatModelAndAgentHealth` 并接入 `@refresh-models` 与 `visibilitychange` 切回可见态（带 3s 节流），同步刷新 `/api/portal/models?scope=chat`、`/api/portal/agents/allowed` 与深链 `embed-access`，为 `fetchModels` 补充请求序号防竞态、`chatModelsLoaded` 准确区分未加载与全部停用，并在当前已选覆盖模型刚被停用时立即清掉覆盖、恢复默认模型并 toast 提示；③ `AgentDebug.vue` 同步接入 `@refresh-models="fetchModels"` 与请求序号防竞态 | 前端：`frontend/src/components/embed/ChatInput.vue`、`frontend/src/views/EmbedChat.vue`、`frontend/src/views/AgentDebug.vue`；测试：`tests/frontend/test_agent_model_unavailable_hints_contract.py`、`tests/CHECKLIST.md` | 用户实机验收反馈：后台禁用模型后在聊天页点开模型下拉菜单，已禁用模型仍停留在列表中可选 | 前端定向契约（`--confcutdir=tests/frontend`）：6 个直接相关契约文件 **43 passed**；`node tests/frontend/compile_vue_templates.cjs` **436 SFC / 0 problems**；`cd frontend && node --max-old-space-size=8192 ./node_modules/vue-tsc/bin/vue-tsc.js -b` **exit 0**；`git diff --check` 无告警。**未跑**：后端测试（纯前端改动）、前端全量契约、`./dev.sh` 与 `git commit` | ⚠️ 已修复并经定向验证通过，未提交；待用户自行 `./dev.sh` 后实机复测（后台禁用模型后切回聊天页或点开模型下拉，禁用模型自动移除且当前已选禁用模型自动恢复并提示） | 2026-12-29 |
+
 ## 2026-12-29 智能体模型不可用提示与自动回退（方案 A：轻量无打断）
 
 |---|---|---|---|---|---|

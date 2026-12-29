@@ -54,8 +54,16 @@ def test_embed_chat_wires_agent_model_issue_and_admin_route():
     embed_src = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
     assert ':agent-model-issue="effectiveChatAgent?.model_issue || null"' in embed_src
     assert '@manage-model-issue="handleManageModelIssue"' in embed_src
+    assert '@refresh-models="refreshChatModelAndAgentHealth(true)"' in embed_src
+    assert 'refreshChatModelAndAgentHealth(false)' in embed_src
     assert 'const handleManageModelIssue =' in embed_src
     assert "window.self !== window.top" in embed_src
+
+    input_src = (ROOT / "frontend/src/components/embed/ChatInput.vue").read_text(encoding="utf-8")
+    assert 'emit("refresh-models")' in input_src
+
+    debug_src = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
+    assert '@refresh-models="fetchModels"' in debug_src
 
 
 def test_sse_fallback_handler_surfaces_reason():
