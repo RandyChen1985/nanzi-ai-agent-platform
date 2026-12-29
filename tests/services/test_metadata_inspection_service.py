@@ -448,7 +448,7 @@ async def test_inspect_dataset_empty_tables_writes_quality_score():
 
 @pytest.mark.asyncio
 async def test_inspect_dataset_suppresses_ignored_diffs_and_reports_counts():
-    """巡检命中已忽略记录时不再计入待处理差异与质量扣分；删除类差异照常生成告警。"""
+    """巡检命中已忽略记录时不再计入待处理差异与质量扣分（含字段缺失等删除类差异）。"""
     mock_db = AsyncMock()
     col_id = MetaColumn(physical_name="id", type="bigint", description="主键")
     col_status = MetaColumn(physical_name="status", type="varchar(20)", description="订单状态")
@@ -467,12 +467,9 @@ async def test_inspect_dataset_suppresses_ignored_diffs_and_reports_counts():
     ]
 
     ignored_alert = MetaSchemaDriftAlert(id=1, dataset_id=11, status=2)
-    pending_alert = MetaSchemaDriftAlert(id=2, dataset_id=11, status=0)
 
     async def fake_record(_db, **kwargs):
-        if kwargs.get("drift_type") in ("new_in_db", "type_mismatch", "missing_comment"):
-            return ignored_alert
-        return pending_alert
+        return ignored_alert
 
     with patch("app.services.metadata_service.MetadataService.get_dataset_by_id", new_callable=AsyncMock) as mock_get_ds, \
          patch("app.services.metadata_inspection_service.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
@@ -485,10 +482,10 @@ async def test_inspect_dataset_suppresses_ignored_diffs_and_reports_counts():
         res = await MetadataInspectionService.inspect_dataset(mock_db, dataset_id=11, task_id="task_ignored")
 
     assert res["success"] is True
-    assert res["stale_count"] == 1
+    assert res["stale_count"] == 0
     assert res["new_count"] == 0
     assert res["mismatch_count"] == 0
-    assert res["ignored_suppressed_count"] == 3
+    assert res["ignored_suppressed_count"] == 4
     assert mock_record_alert.call_count == 4
     stale_calls = [
         c for c in mock_record_alert.call_args_list
@@ -500,21 +497,17 @@ async def test_inspect_dataset_suppresses_ignored_diffs_and_reports_counts():
     assert "（物理新增字段）" in publish_text
     assert "（类型不匹配）" in publish_text
     assert "（备注缺失）" in publish_text
+    assert "（字段缺失）" in publish_text
     completed_calls = [c for c in mock_publish.call_args_list if c.kwargs.get("event") == "completed"]
     assert len(completed_calls) == 1
-    assert "1 处字段物理缺失" in completed_calls[0].kwargs["message"]
-    assert "另有 3 处已忽略差异不再提示" in completed_calls[0].kwargs["message"]
+    assert "未发现待处理漂移差异" in completed_calls[0].kwargs["message"]
+    assert "另有 4 处已忽略差异不再提示" in completed_calls[0].kwargs["message"]
+    assert "字段物理缺失" not in completed_calls[0].kwargs["message"]
     # diff_summary 仅保留待处理差异，不把已忽略的列当作待处理差异返回
-    assert res["diff_summary"] == [{
-        "table_name": "orders",
-        "stale_columns": ["legacy_col"],
-        "new_columns": [],
-        "type_mismatches": [],
-        "missing_comments": [],
-    }]
-    # 已忽略的新增/类型不匹配/备注缺失不再扣质量分，仅待处理的字段缺失计入
+    assert res["diff_summary"] == []
+    # 已忽略差异不再扣质量分
     dims = {d["key"]: d for d in dataset.quality_breakdown["dimensions"]}
-    assert dims["coverage"]["problem_count"] == 1
+    assert dims["coverage"]["problem_count"] == 0
     assert dims["consistency"]["problem_count"] == 0
     assert dims["documentation"]["problem_count"] == 0
 
@@ -834,3 +827,75 @@ async def test_inspect_dataset_empty_columns_with_listed_table_and_empty_meta_ex
     assert res["stale_count"] == 0
     assert dataset.quality_breakdown.get("degraded") is True
     mock_record_alert.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_inspect_dataset_empty_table_listing_does_not_report_all_tables_missing():
+    """get_tables 返回空列表属于探测异常：不得据此把所有纳管表判成整表缺失。"""
+    mock_db = AsyncMock()
+    table = MetaTable(
+        physical_name="sales_orders",
+        columns=[MetaColumn(physical_name="id", type="bigint", description="主键")],
+    )
+    dataset = MetaDataset(id=25, name="sales_ds", data_source="mysql_main", tables=[table])
+
+    mock_adapter = AsyncMock()
+    mock_adapter.get_tables.return_value = []
+    mock_adapter.get_columns.return_value = [{"name": "id", "type": "bigint"}]
+
+    with patch("app.services.metadata_service.MetadataService.get_dataset_by_id", new_callable=AsyncMock) as mock_get_ds, \
+         patch("app.services.metadata_inspection_service.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
+         patch("app.services.metadata_drift_service.MetadataDriftService.record_drift_alert_core", new_callable=AsyncMock) as mock_record_alert, \
+         patch("app.services.metadata_sync_log_service.metadata_sync_log_service.publish", new_callable=AsyncMock):
+
+        mock_get_ds.return_value = dataset
+        mock_get_adapter.return_value = mock_adapter
+
+        res = await MetadataInspectionService.inspect_dataset(mock_db, dataset_id=25, task_id="task_empty_listing")
+
+    assert res["success"] is True
+    assert res["missing_tables_count"] == 0
+    assert res["stale_count"] == 0
+    mock_adapter.get_columns.assert_awaited_once_with(table_name="sales_orders")
+    mock_record_alert.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_inspect_dataset_suppresses_ignored_missing_table():
+    """整表缺失告警被忽略时，后续巡检命中同一差异不再计入待处理表缺失。"""
+    mock_db = AsyncMock()
+    table = MetaTable(
+        physical_name="dropped_orders",
+        columns=[MetaColumn(physical_name="id", type="bigint", description="主键")],
+    )
+    dataset = MetaDataset(id=26, name="orders_ds", data_source="mysql_main", tables=[table])
+
+    mock_adapter = AsyncMock()
+    mock_adapter.get_tables.return_value = [{"name": "other_table"}]
+    ignored_alert = MetaSchemaDriftAlert(id=9, dataset_id=26, status=2)
+
+    async def fake_record(_db, **kwargs):
+        assert kwargs.get("drift_type") == "table_missing_in_db"
+        return ignored_alert
+
+    with patch("app.services.metadata_service.MetadataService.get_dataset_by_id", new_callable=AsyncMock) as mock_get_ds, \
+         patch("app.services.metadata_inspection_service.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
+         patch("app.services.metadata_drift_service.MetadataDriftService.record_drift_alert_core", side_effect=fake_record) as mock_record_alert, \
+         patch("app.services.metadata_sync_log_service.metadata_sync_log_service.publish", new_callable=AsyncMock) as mock_publish:
+
+        mock_get_ds.return_value = dataset
+        mock_get_adapter.return_value = mock_adapter
+
+        res = await MetadataInspectionService.inspect_dataset(mock_db, dataset_id=26, task_id="task_ignored_table")
+
+    assert res["success"] is True
+    assert res["missing_tables_count"] == 0
+    assert res["stale_count"] == 0
+    assert res["ignored_suppressed_count"] == 1
+    assert res["diff_summary"] == []
+    assert mock_record_alert.call_count == 1
+    mock_adapter.get_columns.assert_not_awaited()
+    publish_text = "\n".join(c.kwargs.get("message", "") for c in mock_publish.call_args_list)
+    assert "已忽略差异: dropped_orders（整表缺失）命中忽略记录，本次不再提示" in publish_text
+    completed_calls = [c for c in mock_publish.call_args_list if c.kwargs.get("event") == "completed"]
+    assert "另有 1 处已忽略差异不再提示" in completed_calls[0].kwargs["message"]

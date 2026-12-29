@@ -21,10 +21,15 @@ from app.models.metadata import MetaColumn, MetaDataset, MetaSchemaDriftAlert, M
 
 logger = logging.getLogger(__name__)
 
-# 「忽略」只适用于非删除类差异：物理新增字段 / 类型不匹配 / 备注缺失。
-# 字段缺失（missing_in_db）与整表缺失（table_missing_in_db）必须显式处理，
-# 不允许忽略，否则元数据会持续引用物理库已不存在的对象。
-IGNORABLE_DRIFT_TYPES = frozenset({"new_in_db", "type_mismatch", "missing_comment"})
+# 「忽略」对所有已知差异类型开放（含字段缺失 / 整表缺失，是否忽略由管理员决定）；
+# 未知/空类型仍不允许忽略，避免无法识别类型的脏数据被静默抑制。
+IGNORABLE_DRIFT_TYPES = frozenset({
+    "new_in_db",
+    "type_mismatch",
+    "missing_comment",
+    "missing_in_db",
+    "table_missing_in_db",
+})
 
 # 告警状态机：
 # 0 待处理 / 1 已处置（人工）/ 2 已忽略（生效中）
@@ -63,6 +68,45 @@ def _alert_target_name(alert: Any) -> str:
     if getattr(alert, "drift_type", None) == "table_missing_in_db" or getattr(alert, "column_name", None) == "*":
         return str(getattr(alert, "table_name", "") or "")
     return f"{getattr(alert, 'table_name', '')}.{getattr(alert, 'column_name', '')}"
+
+
+def _strip_identifier_quotes(value: str) -> str:
+    return value.strip().strip('"').strip("`").strip("'").strip("[").strip("]").strip()
+
+
+def bare_column_name(name: Optional[str]) -> str:
+    """把告警里的列名归一化为裸列名。
+
+    运行时反哺可能保留表限定/引号形式（如 ``a.name``、``dim_proj.prod_pdt_cd``、
+    ``"name"``、``[a].[name]``），统一剥离为物理列名，保证告警去重、巡检对账、
+    下线字段口径一致。
+    """
+    raw = str(name or "").strip()
+    if not raw:
+        return ""
+    # 整体被一对引号/方括号包裹（如 `a.b`、"a.b"）视为单个标识符，不按点拆限定前缀
+    for left, right in (('"', '"'), ("`", "`"), ("'", "'"), ("[", "]")):
+        if len(raw) > 1 and raw.startswith(left) and raw.endswith(right):
+            inner = raw[1:-1]
+            if right not in inner:
+                return inner.strip()
+    raw = _strip_identifier_quotes(raw)
+    if "." in raw:
+        raw = _strip_identifier_quotes(raw.rsplit(".", 1)[-1])
+    return raw
+
+
+def _physical_column_name_set(physical_columns: Iterable[Any]) -> set[str]:
+    """物理列定义列表 → 小写去空白的列名集合。"""
+    return {
+        str(col.get("name") or "").strip().lower()
+        for col in (physical_columns or [])
+        if isinstance(col, dict) and col.get("name")
+    }
+
+
+# 运行时反哺回查物理库的等待上限：外部数据源慢/不可达时不得长期阻塞后台任务与 SSE 关闭
+RUNTIME_PHYSICAL_CHECK_TIMEOUT_SECONDS = 5.0
 
 
 def _drift_fingerprint(alert: MetaSchemaDriftAlert) -> Tuple[int, str, str, str]:
@@ -201,6 +245,93 @@ class MetadataDriftService:
     """Schema 漂移告警服务。"""
 
     @staticmethod
+    async def record_runtime_stale_alerts(
+        *,
+        dataset_id: Optional[int] = None,
+        dataset_name: Optional[str] = None,
+        table_name: str,
+        column_names: Iterable[str],
+        error_sample: str = "",
+    ) -> None:
+        """从运行时异步记录一批未知列报错告警（按表合并一次物理库回查）。
+
+        设计为独立打开数据库 Session，保证独立于外部长请求生命周期，并吞掉所有内部异常。
+        支持传入 dataset_id 或 dataset_name，若均无则根据 table_name 智能反查。
+
+        落告警前必须回查物理库确认列确实不存在：数据库报 ``unknown column`` 也可能
+        来自子查询/CTE/别名作用域问题，只凭报错文本会把物理库仍存在的列误报为字段缺失。
+        多列合并为一次物理库查询与一次告警写入会话；列名归一化为裸列名。
+        """
+        try:
+            from app.core.orm import AsyncSessionLocal
+
+            normalized_columns: List[str] = []
+            seen_columns: set[str] = set()
+            for name in column_names or []:
+                normalized = bare_column_name(name)
+                if not normalized:
+                    continue
+                key = normalized.lower()
+                if key in seen_columns:
+                    continue
+                seen_columns.add(key)
+                normalized_columns.append(normalized)
+            if not normalized_columns:
+                return
+
+            async with AsyncSessionLocal() as session:
+                dataset = await MetadataDriftService._resolve_runtime_dataset(
+                    session,
+                    dataset_id=dataset_id,
+                    dataset_name=dataset_name,
+                    table_name=table_name,
+                )
+                if not dataset:
+                    logger.warning(
+                        f"[MetadataDrift] 运行时反哺无法关联有效数据集，跳过告警: "
+                        f"{table_name}.{normalized_columns}"
+                    )
+                    return
+                resolved_dataset_id = dataset.id
+                data_source = str(getattr(dataset, "data_source", "") or "").strip()
+
+            # 物理库回查放在会话之外并带超时，避免等待外部连接时占用数据库连接或拖住后台任务
+            physical_names = await MetadataDriftService._fetch_runtime_physical_column_names(
+                data_source,
+                table_name=table_name,
+            )
+            if physical_names is None:
+                return
+            missing_columns = [
+                col for col in normalized_columns if col.lower() not in physical_names
+            ]
+            if not missing_columns:
+                logger.info(
+                    f"[MetadataDrift] 运行时反哺已忽略：物理库仍存在该字段或无法确认缺失 "
+                    f"({table_name}.{normalized_columns}, dataset_id={resolved_dataset_id})"
+                )
+                return
+
+            async with AsyncSessionLocal() as session:
+                for col in missing_columns:
+                    await MetadataDriftService.record_drift_alert_core(
+                        session,
+                        dataset_id=resolved_dataset_id,
+                        table_name=table_name,
+                        column_name=col,
+                        drift_type="missing_in_db",
+                        source="runtime",
+                        error_sample=error_sample,
+                    )
+                await session.commit()
+        except Exception:
+            logger.warning(
+                f"[MetadataDrift] 异步记录运行时漂移告警失败 "
+                f"(dataset_name={dataset_name}, {table_name}.{column_names})",
+                exc_info=True,
+            )
+
+    @staticmethod
     async def record_runtime_stale_alert(
         *,
         dataset_id: Optional[int] = None,
@@ -209,31 +340,96 @@ class MetadataDriftService:
         column_name: str,
         error_sample: str = "",
     ) -> None:
-        """从运行时异步记录一个未知列报错告警（非阻塞）。
+        """兼容单列入口：内部走批量方法，复用同一套物理库回查与裸列名归一逻辑。"""
+        await MetadataDriftService.record_runtime_stale_alerts(
+            dataset_id=dataset_id,
+            dataset_name=dataset_name,
+            table_name=table_name,
+            column_names=[column_name],
+            error_sample=error_sample,
+        )
 
-        设计为独立打开数据库 Session，保证独立于外部长请求生命周期，并吞掉所有内部异常。
-        支持传入 dataset_id 或 dataset_name，若均无则根据 table_name 智能反查。
-        """
-        try:
-            from app.core.orm import AsyncSessionLocal
-
-            async with AsyncSessionLocal() as session:
-                await MetadataDriftService.record_drift_alert_core(
-                    session,
-                    dataset_id=dataset_id,
-                    dataset_name=dataset_name,
-                    table_name=table_name,
-                    column_name=column_name,
-                    drift_type="missing_in_db",
-                    source="runtime",
-                    error_sample=error_sample,
-                )
-                await session.commit()
-        except Exception:
-            logger.warning(
-                f"[MetadataDrift] 异步记录运行时漂移告警失败 (dataset_name={dataset_name}, {table_name}.{column_name})",
-                exc_info=True,
+    @staticmethod
+    async def _resolve_runtime_dataset(
+        db: AsyncSession,
+        *,
+        dataset_id: Optional[int],
+        dataset_name: Optional[str],
+        table_name: str,
+    ) -> Optional[MetaDataset]:
+        """按 dataset_id → dataset_name → 物理表名反查的方式解析数据集（含 data_source）。"""
+        dataset: Optional[MetaDataset] = None
+        if dataset_id:
+            stmt = select(MetaDataset).where(MetaDataset.id == dataset_id)
+            dataset = (await db.execute(stmt)).scalars().first()
+        if dataset is None and dataset_name:
+            stmt = select(MetaDataset).where(
+                (func.lower(MetaDataset.name) == dataset_name.lower().strip())
+                | (func.lower(MetaDataset.display_name) == dataset_name.lower().strip())
             )
+            dataset = (await db.execute(stmt)).scalars().first()
+        if dataset is None and table_name:
+            table_stmt = select(MetaTable.dataset_id).where(
+                func.lower(MetaTable.physical_name) == table_name.lower().strip()
+            )
+            candidate_ids: set[int] = set()
+            for row in (await db.execute(table_stmt)).scalars().all() or []:
+                if row is not None:
+                    candidate_ids.add(int(row))
+            if len(candidate_ids) > 1:
+                logger.warning(
+                    f"[MetadataDrift] 物理表 {table_name} 对应多个数据集 "
+                    f"{sorted(candidate_ids)}，无法唯一定位，跳过运行时告警"
+                )
+                return None
+            if candidate_ids:
+                resolved_id = next(iter(candidate_ids))
+                stmt = select(MetaDataset).where(MetaDataset.id == resolved_id)
+                dataset = (await db.execute(stmt)).scalars().first()
+        return dataset
+
+    @staticmethod
+    async def _fetch_runtime_physical_column_names(
+        data_source: str,
+        *,
+        table_name: str,
+    ) -> Optional[set[str]]:
+        """回查物理库取列名集合；无数据源/超时/异常/空列等无法确认时返回 None。"""
+        data_source = str(data_source or "").strip()
+        physical_table = str(table_name or "").strip()
+        if not data_source or not physical_table:
+            return None
+
+        async def _load_columns() -> Any:
+            from app.services.data_adapter.factory import get_adapter
+
+            adapter = await get_adapter(data_source)
+            return await adapter.get_columns(table_name=physical_table)
+
+        try:
+            physical_columns = await asyncio.wait_for(
+                _load_columns(),
+                timeout=RUNTIME_PHYSICAL_CHECK_TIMEOUT_SECONDS,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                f"[MetadataDrift] 运行时反哺回查物理库超时"
+                f"（>{RUNTIME_PHYSICAL_CHECK_TIMEOUT_SECONDS}s），跳过处理: {physical_table}"
+            )
+            return None
+        except Exception as ex:
+            logger.warning(
+                f"[MetadataDrift] 运行时反哺回查物理库失败，跳过处理 "
+                f"({physical_table}): {ex}"
+            )
+            return None
+        if not physical_columns:
+            logger.info(
+                f"[MetadataDrift] 物理表 {physical_table} 未返回任何列，无法确认字段缺失，"
+                "跳过运行时告警"
+            )
+            return None
+        return _physical_column_name_set(physical_columns)
 
     @staticmethod
     async def record_drift_alert_core(
@@ -250,8 +446,8 @@ class MetadataDriftService:
     ) -> Optional[MetaSchemaDriftAlert]:
         """核心告警录入逻辑：同表同字段若已存在待处理告警，则累加频次；
 
-        若命中同差异的已忽略记录（仅可忽略类型：新增字段 / 类型不匹配 / 备注缺失），
-        直接返回该忽略记录、不再新建待处理告警；删除类差异始终重新生成待处理告警。
+        若命中同差异的已忽略记录（所有已知差异类型一致），直接返回该忽略记录、
+        不再新建待处理告警（忽略仅在差异持续存在期间生效）。
         """
         resolved_dataset_id = dataset_id
         if not resolved_dataset_id and dataset_name:
@@ -299,7 +495,7 @@ class MetadataDriftService:
             return existing
 
         # 命中已忽略记录：管理员已确认该差异可接受，后续巡检不再生成待处理告警。
-        # 仅可忽略类型生效；删除类差异即便存在历史忽略记录也必须重新提示处理。
+        # 已知差异类型（含字段缺失 / 整表缺失）统一生效；未知类型不参与忽略抑制。
         if (drift_type or "") in IGNORABLE_DRIFT_TYPES:
             ignored_stmt = (
                 select(MetaSchemaDriftAlert)
@@ -884,6 +1080,94 @@ class MetadataDriftService:
             await db.flush()
 
     @staticmethod
+    async def _fetch_physical_column_guard(
+        db: AsyncSession,
+        *,
+        dataset_id: int,
+        table_name: str,
+        cache: Optional[dict] = None,
+    ) -> tuple[Optional[set[str]], str]:
+        """读取下线核验用物理列名集合，返回 (列名集合, 无法确认原因)。
+
+        集合为 None 表示无法确认（无数据源 / 读取失败 / 空列）；支持传入批量缓存，
+        同一 (数据集, 表) 在一次批量处置中只查询一次。
+        """
+        physical_table = str(table_name or "").strip()
+        table_cache_key = ("physical_columns", dataset_id, physical_table.lower())
+        if cache is not None and table_cache_key in cache:
+            return cache[table_cache_key]
+
+        ds_cache_key = ("dataset_data_source", dataset_id)
+        if cache is not None and ds_cache_key in cache:
+            data_source = cache[ds_cache_key]
+        else:
+            dataset = (
+                await db.execute(select(MetaDataset).where(MetaDataset.id == dataset_id))
+            ).scalars().first()
+            data_source = str(getattr(dataset, "data_source", "") or "").strip() if dataset else ""
+            if cache is not None:
+                cache[ds_cache_key] = data_source
+
+        if not data_source:
+            result = (None, f"无法确认物理表 {physical_table} 的结构（数据集未绑定数据源）")
+        elif not physical_table:
+            result = (None, "物理表名为空")
+        else:
+            try:
+                from app.services.data_adapter.factory import get_adapter
+
+                adapter = await get_adapter(data_source)
+                physical_columns = await adapter.get_columns(table_name=physical_table)
+            except Exception as ex:
+                result = (
+                    None,
+                    f"读取物理表 {physical_table} 结构失败: {str(ex)[:120]}",
+                )
+            else:
+                if not physical_columns:
+                    result = (None, f"物理表 {physical_table} 未返回任何列")
+                else:
+                    result = (_physical_column_name_set(physical_columns), "")
+        if cache is not None:
+            cache[table_cache_key] = result
+        return result
+
+    @staticmethod
+    async def _assert_column_absent_in_physical_db(
+        db: AsyncSession,
+        *,
+        dataset_id: int,
+        table_name: str,
+        column_name: str,
+        cache: Optional[dict] = None,
+    ) -> None:
+        """下线字段前回查物理库：物理列仍存在或无法确认时拒绝处置。
+
+        运行时反哺可能把子查询/别名作用域报错误报成字段缺失；直接按告警删除元数据列
+        会误伤真实字段。这里以物理库为准，仅在能确认该列确已不存在时放行。
+        """
+        target_column = bare_column_name(column_name) or str(column_name or "").strip()
+        if not target_column:
+            raise ValueError(
+                f"告警缺少有效字段名，无法确认物理表 {table_name} 的结构，已拒绝下线字段"
+            )
+        physical_names, error_reason = await MetadataDriftService._fetch_physical_column_guard(
+            db,
+            dataset_id=dataset_id,
+            table_name=table_name,
+            cache=cache,
+        )
+        if physical_names is None:
+            raise ValueError(
+                f"{error_reason}，无法确认字段 {target_column} 已删除，已拒绝下线字段"
+            )
+        if target_column.lower() in physical_names:
+            raise ValueError(
+                f"物理表 {table_name} 仍存在字段 {target_column}，疑为运行时误报或物理结构已恢复，"
+                "已拒绝从元数据下线；请先重新巡检核实"
+            )
+
+    @staticmethod
     async def _resolve_single_alert_core(
         db: AsyncSession,
         alert: MetaSchemaDriftAlert,
@@ -893,6 +1177,7 @@ class MetadataDriftService:
         column_term: Optional[str] = None,
         column_description: Optional[str] = None,
         column_synonyms: Optional[List[str]] = None,
+        _physical_guard_cache: Optional[dict] = None,
     ) -> Dict[str, Any]:
         """核心单项告警处置逻辑，记录变更日志，不执行 db.commit()。
 
@@ -910,13 +1195,9 @@ class MetadataDriftService:
             raise ValueError("该告警已处置或已忽略，不能重复处置")
         if not _is_action_allowed(alert.drift_type, action):
             if action == "ignore":
-                if alert.drift_type in ("missing_in_db", "table_missing_in_db"):
-                    raise ValueError(
-                        f"告警类型 {alert.drift_type} 不支持处置动作 ignore（删除类差异必须处理，不可忽略）"
-                    )
                 raise ValueError(
                     f"告警类型 {alert.drift_type} 不支持处置动作 ignore"
-                    "（仅 new_in_db / type_mismatch / missing_comment 可忽略）"
+                    "（仅已知漂移类型可忽略）"
                 )
             allowed = "、".join(sorted(ACTION_DRIFT_TYPE_MAP.get(alert.drift_type or "", set())))
             raise ValueError(
@@ -986,15 +1267,23 @@ class MetadataDriftService:
                 message += "（已自动同步向量知识库）"
 
         elif action == "drop_column":
+            target_column = bare_column_name(alert.column_name) or str(alert.column_name or "").strip()
             t_stmt = select(MetaTable).where(
                 MetaTable.dataset_id == alert.dataset_id,
                 func.lower(MetaTable.physical_name) == alert.table_name.lower(),
             )
             table = (await db.execute(t_stmt)).scalars().first()
             if table:
+                await MetadataDriftService._assert_column_absent_in_physical_db(
+                    db,
+                    dataset_id=alert.dataset_id,
+                    table_name=alert.table_name,
+                    column_name=target_column,
+                    cache=_physical_guard_cache,
+                )
                 c_stmt = select(MetaColumn).where(
                     MetaColumn.table_id == table.id,
-                    func.lower(MetaColumn.physical_name) == alert.column_name.lower(),
+                    func.lower(MetaColumn.physical_name) == target_column.lower(),
                 )
                 col = (await db.execute(c_stmt)).scalars().first()
                 if col:
@@ -1024,7 +1313,7 @@ class MetadataDriftService:
                             user_name=user_name,
                             old_data=old_data,
                             new_data=new_data,
-                            reason=f"元数据巡检：下线物理缺失字段 {table.physical_name}.{alert.column_name}",
+                            reason=f"元数据巡检：下线物理缺失字段 {table.physical_name}.{target_column}",
                         )
                         await MetadataService._mark_dataset_as_modified(db, alert.dataset_id)
                     except Exception as ex:
@@ -1032,7 +1321,7 @@ class MetadataDriftService:
 
             alert.status = 1  # resolved
             alert.updated_at = datetime.now()
-            message = f"已成功从元数据中下线字段 {alert.table_name}.{alert.column_name}"
+            message = f"已成功从元数据中下线字段 {alert.table_name}.{target_column}"
             if column_dropped:
                 message += "（已自动同步向量知识库）"
 
@@ -1407,7 +1696,7 @@ class MetadataDriftService:
             raise ValueError("该告警当前不是已忽略状态，无需取消忽略")
         target = _alert_target_name(alert)
         if await MetadataDriftService._has_pending_same_fingerprint(db, alert):
-            # 同差异已有待处理告警（旧版本忽略后会新建 pending、历史删除类 ignored 等）：
+            # 同差异已有待处理告警（旧版本忽略后会新建 pending 等历史数据）：
             # 直接移除重复的忽略记录，避免恢复出两条同指纹待处理告警。
             await db.delete(alert)
             await db.commit()
@@ -1706,6 +1995,7 @@ class MetadataDriftService:
                 auto_ai_complete=auto_ai_complete,
             )
 
+        physical_guard_cache: Dict[str, Any] = {}
         processed_count = 0
         failed_count = 0
         skipped_count = 0
@@ -1761,6 +2051,7 @@ class MetadataDriftService:
                     column_term=col_term,
                     column_description=col_desc,
                     column_synonyms=col_syns,
+                    _physical_guard_cache=physical_guard_cache,
                 )
                 processed_count += 1
                 if meta_info and meta_info.get("is_ai"):
@@ -1803,7 +2094,7 @@ class MetadataDriftService:
             if action == "update_comment":
                 message += f"，{skipped_count} 项因物理库无有效备注已跳过"
             elif action == "ignore":
-                message += f"，{skipped_count} 项不可忽略已跳过"
+                message += f"，{skipped_count} 项已跳过（非待处理或类型不支持）"
             else:
                 message += f"，{skipped_count} 项已跳过（类型不匹配或已处置）"
 
@@ -1891,6 +2182,7 @@ class MetadataDriftService:
                 auto_ai_complete=auto_ai_complete,
             )
 
+        physical_guard_cache: Dict[str, Any] = {}
         processed_count = 0
         failed_count = 0
         skipped_count = 0
@@ -1946,6 +2238,7 @@ class MetadataDriftService:
                     column_term=col_term,
                     column_description=col_desc,
                     column_synonyms=col_syns,
+                    _physical_guard_cache=physical_guard_cache,
                 )
                 processed_count += 1
                 if meta_info and meta_info.get("is_ai"):
@@ -1989,7 +2282,7 @@ class MetadataDriftService:
             if action == "update_comment":
                 message += f"，{skipped_count} 项因物理库无有效备注已跳过"
             elif action == "ignore":
-                message += f"，{skipped_count} 项不可忽略已跳过"
+                message += f"，{skipped_count} 项已跳过（非待处理或类型不支持）"
             else:
                 message += f"，{skipped_count} 项已跳过（类型不匹配或已处置）"
 

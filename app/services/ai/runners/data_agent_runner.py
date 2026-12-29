@@ -80,6 +80,44 @@ from app.services.ai.runners.chatbi import where_condition_probe as chatbi_where
 from app.services.ai.runners.chatbi import resume_stream as chatbi_resume_stream
 from app.services.ai.runners.chatbi import followup_data as chatbi_followup_data
 
+
+RUNTIME_DRIFT_TASK_WAIT_TIMEOUT_SECONDS = 3.0
+
+
+async def _await_drift_tasks(
+    tasks: List[Any],
+    timeout: float = RUNTIME_DRIFT_TASK_WAIT_TIMEOUT_SECONDS,
+) -> int:
+    """等待运行时反哺后台任务但设置上限；超时后不取消任务，返回未完成数量。
+
+    物理库回查本身已带超时保护，这里再给 SSE 生成器收尾加一层上限，
+    避免外部数据源慢/不可达时把用户响应关闭拖住。
+    """
+    task_list = list(tasks or [])
+    for task in task_list:
+        if task.done() and not task.cancelled():
+            try:
+                task.exception()
+            except Exception:
+                pass
+    pending_tasks = [task for task in task_list if not task.done()]
+    if not pending_tasks:
+        return 0
+    done, pending = await asyncio.wait(pending_tasks, timeout=timeout)
+    for task in done:
+        if not task.cancelled():
+            try:
+                task.exception()
+            except Exception:
+                pass
+    if pending:
+        logger.warning(
+            "[DataAgentRunner] %d drift task(s) still running after %.1fs, detached",
+            len(pending), timeout,
+        )
+    return len(pending)
+
+
 class UpgradeToFederatedQuery(Exception):
 
     def __init__(self, sql: str, datasets: set[str], binding=None):
@@ -663,8 +701,7 @@ class DataAgentRunner(BaseExecutor):
                 drift_tasks = getattr(state, "_drift_tasks", None) if state else None
                 if drift_tasks:
                     try:
-                        import asyncio
-                        await asyncio.gather(*drift_tasks, return_exceptions=True)
+                        await _await_drift_tasks(drift_tasks)
                     except Exception as e:
                         logger.warning("[DataAgentRunner] Await drift tasks failed: %s", e)
 

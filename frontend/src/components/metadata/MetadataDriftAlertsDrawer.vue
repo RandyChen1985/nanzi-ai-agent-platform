@@ -86,9 +86,8 @@ onMounted(() => {
   document.addEventListener('keydown', handleBatchMenuKeydown)
 })
 
-// 仅「非删除类」差异允许忽略：物理新增字段 / 类型不匹配 / 备注缺失。
-// 字段缺失与整表缺失（删除类）必须显式处理，不提供忽略入口。
-const IGNORABLE_DRIFT_TYPES = new Set(['new_in_db', 'type_mismatch', 'missing_comment'])
+// 所有已知差异类型均可忽略（是否忽略由管理员决定）；忽略仅在差异持续存在期间生效。
+const IGNORABLE_DRIFT_TYPES = new Set(['new_in_db', 'type_mismatch', 'missing_comment', 'missing_in_db', 'table_missing_in_db'])
 const DRIFT_TYPE_SHORT_LABELS: Record<string, string> = {
   table_missing_in_db: '整表缺失',
   missing_in_db: '字段缺失',
@@ -97,7 +96,6 @@ const DRIFT_TYPE_SHORT_LABELS: Record<string, string> = {
   missing_comment: '备注缺失',
 }
 const isIgnorableType = (driftType: string) => IGNORABLE_DRIFT_TYPES.has(driftType)
-const isDeletionType = (driftType: string) => driftType === 'missing_in_db' || driftType === 'table_missing_in_db'
 const driftTypeShortLabel = (driftType: string) => DRIFT_TYPE_SHORT_LABELS[driftType] || driftType
 const DRIFT_BADGE_CLASS: Record<string, string> = {
   new_in_db: 'border-sky-200/70 bg-sky-50 text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300',
@@ -171,7 +169,7 @@ const scopeSummary = computed(() => {
 const ruleHintText = computed(() => {
   if (activeTab.value === 'ignored') return '已忽略的差异持续存在期间不再提示；差异消失后忽略自动失效，再次出现将重新提示。'
   if (activeTab.value === 'all') return '待处理、已忽略、已处置与自动失效/关闭的全部漂移记录。'
-  return '新增字段、类型不匹配、备注缺失可忽略，差异持续存在期间不再提示；字段缺失 / 整表缺失必须处理。'
+  return '物理新增字段、类型不匹配、备注缺失、字段缺失、整表缺失均可忽略；差异持续存在期间不再提示，差异消失后忽略自动失效。'
 })
 
 // --- 流式巡检控制台状态 ---
@@ -1258,15 +1256,15 @@ watch(
         <div v-if="showRulePanel" class="rounded-lg border border-slate-200/70 bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-600 dark:border-slate-700/70 dark:bg-slate-800/50 dark:text-slate-300">
           <template v-if="activeTab === 'ignored'">
             <p><span class="font-semibold text-slate-800 dark:text-slate-100">已忽略记录</span>按「数据集 + 表 + 字段 + 差异类型」生效：差异持续存在期间后续巡检命中同一差异时不再提示，也不计入待处理数量；巡检确认差异消失后记录自动失效（转为「已失效」，保留在全部历史）。</p>
-            <p class="mt-1">取消忽略后恢复为待处理项；待处理告警若在后续巡检中确认差异已消失，会自动关闭（转为「已消失」）。历史遗留的删除类忽略记录不会抑制巡检。</p>
+            <p class="mt-1">取消忽略后恢复为待处理项；待处理告警若在后续巡检中确认差异已消失，会自动关闭（转为「已消失」）。</p>
           </template>
           <template v-else-if="activeTab === 'all'">
             <p>全部历史包含<span class="font-semibold text-slate-800 dark:text-slate-100">待处理、已忽略、已处置、已失效与已消失</span>五种状态的记录；非待处理项不再出现在待处理列表中。</p>
             <p class="mt-1">「已失效」表示原已忽略的差异经巡检确认已消失；「已消失」表示待处理告警经巡检确认差异已消失后自动关闭。两者均为终态，仅保留历史追溯。</p>
           </template>
           <template v-else>
-            <p><span class="font-semibold text-slate-800 dark:text-slate-100">忽略规则：</span>可忽略「物理新增字段、类型不匹配、备注缺失」，忽略后差异持续存在期间不再提示；<span class="font-semibold text-slate-800 dark:text-slate-100">删除类差异（字段缺失 / 整表缺失）必须处理，不可忽略</span>。</p>
-            <p class="mt-1">历史遗留的删除类忽略记录不会抑制巡检；已忽略记录可在「已忽略」中随时取消忽略；差异消失后，忽略记录与待处理告警会在成功巡检时自动收口。</p>
+            <p><span class="font-semibold text-slate-800 dark:text-slate-100">忽略规则：</span>全部差异类型（物理新增字段、类型不匹配、备注缺失、字段缺失、整表缺失）均可忽略，忽略后差异持续存在期间不再提示。</p>
+            <p class="mt-1">是否忽略由管理员自行决定；已忽略记录可在「已忽略」中随时取消忽略；差异消失后，忽略记录与待处理告警会在成功巡检时自动收口。</p>
           </template>
         </div>
       </template>
@@ -1545,13 +1543,6 @@ watch(
               </template>
             </div>
 
-            <div
-              v-if="alert.status === 2 && isDeletionType(alert.drift_type)"
-              class="mt-1 text-[11.5px] leading-relaxed text-amber-700/80 dark:text-amber-400/80"
-            >
-              历史忽略记录：删除类差异不再受忽略保护，下次巡检仍会提示处理
-            </div>
-
             <div v-if="alert.error_sample" class="mt-1.5">
               <button
                 type="button"
@@ -1631,17 +1622,6 @@ watch(
               >
                 忽略
               </button>
-              <template v-if="!isIgnorableType(alert.drift_type)">
-                <span
-                  v-if="isDeletionType(alert.drift_type)"
-                  class="ml-0.5 whitespace-nowrap text-[11px] text-rose-600/70 dark:text-rose-400/70"
-                >
-                  必须处理 · 不可忽略
-                </span>
-                <span v-else class="ml-0.5 whitespace-nowrap text-[11px] text-slate-400 dark:text-slate-500">
-                  不可忽略
-                </span>
-              </template>
             </template>
             <template v-else-if="alert.status === 2 && activeTab === 'ignored'">
               <button

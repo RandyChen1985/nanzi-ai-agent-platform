@@ -33,7 +33,7 @@ def _make_async_db_mock() -> AsyncMock:
 async def test_record_drift_alert_creates_new_alert():
     """测试首次检出 Schema 漂移时，新增一条 pending 状态告警。"""
     mock_db = _make_async_db_mock()
-    # 第一次查询已存在告警返回 None，查询 table_id 返回 101
+    # 第一次查询已存在告警返回 None；第二次查询已忽略记录也返回 None；第三次查询 table_id 返回 101
     mock_scalars = MagicMock()
     mock_scalars.first.return_value = None
     mock_result_alert = MagicMock()
@@ -42,7 +42,7 @@ async def test_record_drift_alert_creates_new_alert():
     mock_result_table = MagicMock()
     mock_result_table.scalar.return_value = 101
 
-    mock_db.execute.side_effect = [mock_result_alert, mock_result_table]
+    mock_db.execute.side_effect = [mock_result_alert, mock_result_alert, mock_result_table]
 
     alert = await MetadataDriftService.record_drift_alert_core(
         mock_db,
@@ -81,11 +81,12 @@ async def test_record_drift_alert_with_dataset_name_resolution():
     mock_alert_res = MagicMock()
     mock_alert_res.scalars.return_value = mock_scalars
 
+    # 2b. 查询已忽略记录也返回 None（删除类现在同样参与忽略抑制）
     # 3. 反查 table_id 返回 202
     mock_t_res = MagicMock()
     mock_t_res.scalar.return_value = 202
 
-    mock_db.execute.side_effect = [mock_ds_res, mock_alert_res, mock_t_res]
+    mock_db.execute.side_effect = [mock_ds_res, mock_alert_res, mock_alert_res, mock_t_res]
 
     alert = await MetadataDriftService.record_drift_alert_core(
         mock_db,
@@ -150,20 +151,30 @@ async def test_resolve_alert_drop_column():
     )
     table = MetaTable(id=20, dataset_id=10, physical_name="device_pue", term="PUE指标表")
     col = MetaColumn(id=30, table_id=20, physical_name="cpu_power_old", term="旧功耗")
+    dataset = MetaDataset(id=10, name="pue_ds", data_source="mysql_pue")
 
-    # 查询 alert, 查询 table, 查询 col
+    # 查询 alert, 查询 table, 查询 dataset（物理核验）, 查询 col
     mock_alert_res = MagicMock()
     mock_alert_res.scalars.return_value.first.return_value = alert
 
     mock_table_res = MagicMock()
     mock_table_res.scalars.return_value.first.return_value = table
 
+    mock_ds_res = MagicMock()
+    mock_ds_res.scalars.return_value.first.return_value = dataset
+
     mock_col_res = MagicMock()
     mock_col_res.scalars.return_value.first.return_value = col
 
-    mock_db.execute.side_effect = [mock_alert_res, mock_table_res, mock_col_res]
+    mock_db.execute.side_effect = [mock_alert_res, mock_table_res, mock_ds_res, mock_col_res]
 
-    res = await MetadataDriftService.resolve_alert(mock_db, 1, action="drop_column")
+    adapter = AsyncMock()
+    adapter.get_columns = AsyncMock(return_value=[{"name": "id", "type": "int"}])
+
+    with patch("app.services.data_adapter.factory.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
+            patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock):
+        mock_get_adapter.return_value = adapter
+        res = await MetadataDriftService.resolve_alert(mock_db, 1, action="drop_column")
 
     assert res["status"] == 1
     assert res["column_dropped"] is True
@@ -443,18 +454,26 @@ async def test_resolve_alert_records_changelog():
     )
     mock_table = MetaTable(id=15, dataset_id=3, physical_name="t_test")
     mock_col = MetaColumn(id=99, table_id=15, physical_name="old_col", type="int", term="测试字段")
+    mock_dataset = MetaDataset(id=3, name="changelog_ds", data_source="mysql_main")
 
     mock_alert_res = MagicMock()
     mock_alert_res.scalars.return_value.first.return_value = alert
     mock_t_res = MagicMock()
     mock_t_res.scalars.return_value.first.return_value = mock_table
+    mock_ds_res = MagicMock()
+    mock_ds_res.scalars.return_value.first.return_value = mock_dataset
     mock_c_res = MagicMock()
     mock_c_res.scalars.return_value.first.return_value = mock_col
 
-    mock_db.execute.side_effect = [mock_alert_res, mock_t_res, mock_c_res]
+    mock_db.execute.side_effect = [mock_alert_res, mock_t_res, mock_ds_res, mock_c_res]
 
-    with patch("app.services.changelog_service.ChangelogService.log_change", new_callable=AsyncMock) as mock_log:
+    adapter = AsyncMock()
+    adapter.get_columns = AsyncMock(return_value=[{"name": "id", "type": "int"}])
+
+    with patch("app.services.data_adapter.factory.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
+         patch("app.services.changelog_service.ChangelogService.log_change", new_callable=AsyncMock) as mock_log:
         with patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock):
+            mock_get_adapter.return_value = adapter
             res = await MetadataDriftService.resolve_alert(
                 mock_db,
                 alert_id=77,
@@ -962,13 +981,12 @@ def test_action_drift_type_map_guards_cross_type_actions():
     assert _is_action_allowed("new_in_db", "add_column") is True
     assert _is_action_allowed("type_mismatch", "sync_type") is True
     assert _is_action_allowed("missing_comment", "update_comment") is True
-    # ignore 仅对可忽略类型开放：新增 / 类型不匹配 / 备注缺失
+    # ignore 对所有已知漂移类型开放（是否忽略由管理员决定）
     assert _is_action_allowed("new_in_db", "ignore") is True
     assert _is_action_allowed("type_mismatch", "ignore") is True
     assert _is_action_allowed("missing_comment", "ignore") is True
-    # 删除类必须处理，一律不允许忽略
-    assert _is_action_allowed("missing_in_db", "ignore") is False
-    assert _is_action_allowed("table_missing_in_db", "ignore") is False
+    assert _is_action_allowed("missing_in_db", "ignore") is True
+    assert _is_action_allowed("table_missing_in_db", "ignore") is True
     # 未知/空漂移类型遵循常规动作向后兼容放行，但不得忽略
     assert _is_action_allowed(None, "add_column") is True
     assert _is_action_allowed("legacy_type", "add_column") is True
@@ -1116,8 +1134,8 @@ async def test_batch_resolve_uses_savepoint_per_alert():
     "drift_type, column_name",
     [("missing_in_db", "cpu_power_old"), ("table_missing_in_db", "*")],
 )
-async def test_resolve_alert_ignore_rejects_deletion_types(drift_type, column_name):
-    """删除类差异（字段缺失 / 整表缺失）必须处理，忽略动作被拒绝且不落库。"""
+async def test_resolve_alert_ignore_allows_deletion_types(drift_type, column_name):
+    """删除类差异（字段缺失 / 整表缺失）同样可忽略：是否忽略由管理员决定。"""
     mock_db = _make_async_db_mock()
     alert = MetaSchemaDriftAlert(
         id=11, dataset_id=10, table_name="device_pue", column_name=column_name,
@@ -1127,18 +1145,22 @@ async def test_resolve_alert_ignore_rejects_deletion_types(drift_type, column_na
     mock_alert_res.scalars.return_value.first.return_value = alert
     mock_db.execute.return_value = mock_alert_res
 
-    with pytest.raises(ValueError, match="不支持处置动作 ignore"):
-        await MetadataDriftService.resolve_alert(mock_db, 11, action="ignore")
+    res = await MetadataDriftService.resolve_alert(
+        mock_db, 11, action="ignore", user_id=1, user_name="管理员"
+    )
 
-    assert alert.status == 0
-    assert alert.ignored_at is None
-    assert alert.ignored_by is None
-    mock_db.commit.assert_not_called()
+    assert res["status"] == 2
+    assert alert.status == 2
+    assert alert.ignored_at is not None
+    assert alert.ignored_by == "管理员"
+    assert "后续巡检不再提示" in res["message"]
+    mock_db.commit.assert_called_once()
+    mock_db.delete.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_batch_resolve_ignore_skips_deletion_alerts():
-    """批量忽略遇到删除类告警时跳过（不置 ignored），仅忽略可忽略类型。"""
+async def test_batch_resolve_ignore_handles_deletion_alerts():
+    """批量忽略同样可以忽略删除类告警（字段缺失 / 整表缺失）。"""
     mock_db = _make_async_db_mock()
     new_alert = MetaSchemaDriftAlert(
         id=1, dataset_id=10, table_name="t1", column_name="c1", drift_type="new_in_db", status=0,
@@ -1154,13 +1176,14 @@ async def test_batch_resolve_ignore_skips_deletion_alerts():
         mock_db, dataset_id=10, action="ignore", alert_ids=[1, 2], user_name="陈晓龙"
     )
 
-    assert res["processed_count"] == 1
-    assert res["skipped_count"] == 1
+    assert res["processed_count"] == 2
+    assert res["skipped_count"] == 0
     assert new_alert.status == 2
     assert new_alert.ignored_by == "陈晓龙"
-    assert missing_alert.status == 0
-    assert "成功忽略 1 项差异" in res["message"]
-    assert "不可忽略" in res["message"]
+    assert missing_alert.status == 2
+    assert missing_alert.ignored_by == "陈晓龙"
+    assert "成功忽略 2 项差异" in res["message"]
+    assert "不可忽略" not in res["message"]
     mock_db.commit.assert_called_once()
 
 
@@ -1206,14 +1229,18 @@ async def test_record_drift_alert_core_returns_existing_ignored_alert():
     "drift_type, column_name",
     [("missing_in_db", "cpu_power_old"), ("table_missing_in_db", "*")],
 )
-async def test_record_drift_alert_core_not_suppressed_for_deletion_types(drift_type, column_name):
-    """删除类差异不参与忽略抑制：即使历史上存在同名 ignored 记录，也要重新生成待处理告警。"""
+async def test_record_drift_alert_core_suppresses_ignored_deletion_types(drift_type, column_name):
+    """删除类差异命中已忽略记录时同样不再新建待处理告警（忽略持续存在期间生效）。"""
     mock_db = _make_async_db_mock()
+    ignored_alert = MetaSchemaDriftAlert(
+        id=42, dataset_id=1, table_name="device_pue", column_name=column_name,
+        drift_type=drift_type, status=2,
+    )
     pending_empty = MagicMock()
     pending_empty.scalars.return_value.first.return_value = None
-    table_res = MagicMock()
-    table_res.scalar.return_value = 101
-    mock_db.execute.side_effect = [pending_empty, table_res]
+    ignored_res = MagicMock()
+    ignored_res.scalars.return_value.first.return_value = ignored_alert
+    mock_db.execute.side_effect = [pending_empty, ignored_res]
 
     alert = await MetadataDriftService.record_drift_alert_core(
         mock_db,
@@ -1224,12 +1251,11 @@ async def test_record_drift_alert_core_not_suppressed_for_deletion_types(drift_t
         source="manual_inspection",
     )
 
-    assert alert is not None
-    assert alert.status == 0
-    assert alert.drift_type == drift_type
-    # 仅执行 pending 去重 + table_id 反查两次查询，没有走 ignored 查询
+    assert alert is ignored_alert
+    assert alert.status == 2
+    # pending 去重 + ignored 命中两次查询，不再新建待处理告警
     assert mock_db.execute.call_count == 2
-    mock_db.add.assert_called_once_with(alert)
+    mock_db.add.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -1659,3 +1685,239 @@ async def test_reconcile_alerts_after_scan_isolates_db_error_with_savepoint():
     mock_db.begin_nested.assert_called_once()
     mock_db.execute.assert_called_once()
     mock_db.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_resolve_alert_drop_column_rejects_when_physical_column_still_exists():
+    """物理库仍存在该字段时拒绝下线字段，防止对运行时误报告警误删真实元数据列。"""
+    mock_db = _make_async_db_mock()
+    alert = MetaSchemaDriftAlert(
+        id=1, dataset_id=10, table_name="dim_proj", column_name="prod_pdt_cd",
+        drift_type="missing_in_db", status=0,
+    )
+    table = MetaTable(id=20, dataset_id=10, physical_name="dim_proj")
+    dataset = MetaDataset(id=10, name="tb_ds", data_source="mysql_main")
+
+    mock_alert_res = MagicMock()
+    mock_alert_res.scalars.return_value.first.return_value = alert
+    mock_table_res = MagicMock()
+    mock_table_res.scalars.return_value.first.return_value = table
+    mock_ds_res = MagicMock()
+    mock_ds_res.scalars.return_value.first.return_value = dataset
+    mock_db.execute.side_effect = [mock_alert_res, mock_table_res, mock_ds_res]
+
+    adapter = AsyncMock()
+    adapter.get_columns = AsyncMock(return_value=[{"name": "prod_pdt_cd", "type": "varchar"}])
+
+    with patch("app.services.data_adapter.factory.get_adapter", new_callable=AsyncMock) as mock_get_adapter:
+        mock_get_adapter.return_value = adapter
+        with pytest.raises(ValueError, match="仍存在字段"):
+            await MetadataDriftService.resolve_alert(mock_db, 1, action="drop_column")
+
+    assert alert.status == 0
+    mock_db.delete.assert_not_called()
+    mock_db.commit.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["empty", "error"])
+async def test_resolve_alert_drop_column_rejects_when_physical_columns_unavailable(mode):
+    """物理结构读取失败/为空时无法确认字段已删除，同样拒绝下线字段。"""
+    mock_db = _make_async_db_mock()
+    alert = MetaSchemaDriftAlert(
+        id=1, dataset_id=10, table_name="dim_proj", column_name="prod_pdt_cd",
+        drift_type="missing_in_db", status=0,
+    )
+    table = MetaTable(id=20, dataset_id=10, physical_name="dim_proj")
+    dataset = MetaDataset(id=10, name="tb_ds", data_source="mysql_main")
+
+    mock_alert_res = MagicMock()
+    mock_alert_res.scalars.return_value.first.return_value = alert
+    mock_table_res = MagicMock()
+    mock_table_res.scalars.return_value.first.return_value = table
+    mock_ds_res = MagicMock()
+    mock_ds_res.scalars.return_value.first.return_value = dataset
+    mock_db.execute.side_effect = [mock_alert_res, mock_table_res, mock_ds_res]
+
+    adapter = AsyncMock()
+    if mode == "empty":
+        adapter.get_columns = AsyncMock(return_value=[])
+    else:
+        adapter.get_columns = AsyncMock(side_effect=RuntimeError("connection refused"))
+
+    with patch("app.services.data_adapter.factory.get_adapter", new_callable=AsyncMock) as mock_get_adapter:
+        mock_get_adapter.return_value = adapter
+        with pytest.raises(ValueError, match="拒绝下线字段"):
+            await MetadataDriftService.resolve_alert(mock_db, 1, action="drop_column")
+
+    assert alert.status == 0
+    mock_db.delete.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_resolve_alert_drop_column_matches_legacy_qualified_column_name():
+    """历史告警列名带表限定前缀时，仍按裸列名匹配元数据列并完成下线（物理核验已通过）。"""
+    mock_db = _make_async_db_mock()
+    alert = MetaSchemaDriftAlert(
+        id=5, dataset_id=10, table_name="dim_proj", column_name="dim_proj.prod_pdt_cd",
+        drift_type="missing_in_db", status=0,
+    )
+    table = MetaTable(id=20, dataset_id=10, physical_name="dim_proj")
+    dataset = MetaDataset(id=10, name="tb_ds", data_source="mysql_main")
+    col = MetaColumn(id=30, table_id=20, physical_name="prod_pdt_cd", term="产品代码")
+
+    mock_alert_res = MagicMock()
+    mock_alert_res.scalars.return_value.first.return_value = alert
+    mock_table_res = MagicMock()
+    mock_table_res.scalars.return_value.first.return_value = table
+    mock_ds_res = MagicMock()
+    mock_ds_res.scalars.return_value.first.return_value = dataset
+    mock_col_res = MagicMock()
+    mock_col_res.scalars.return_value.first.return_value = col
+    mock_db.execute.side_effect = [mock_alert_res, mock_table_res, mock_ds_res, mock_col_res]
+
+    adapter = AsyncMock()
+    adapter.get_columns = AsyncMock(return_value=[{"name": "id", "type": "bigint"}])
+
+    with patch("app.services.data_adapter.factory.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
+            patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock), \
+            patch("app.services.changelog_service.ChangelogService.log_change", new_callable=AsyncMock), \
+            patch("app.services.metadata_service.MetadataService._mark_dataset_as_modified", new_callable=AsyncMock):
+        mock_get_adapter.return_value = adapter
+        res = await MetadataDriftService.resolve_alert(mock_db, 5, action="drop_column")
+
+    assert res["status"] == 1
+    assert res["column_dropped"] is True
+    # 展示消息使用裸列名，不再出现 表名.限定前缀.列名 的重复拼接
+    assert "dim_proj.dim_proj.prod_pdt_cd" not in res["message"]
+    assert "dim_proj.prod_pdt_cd" in res["message"]
+    mock_db.delete.assert_called_once_with(col)
+
+
+@pytest.mark.asyncio
+async def test_batch_resolve_alerts_drop_column_counts_failed_when_physical_column_exists():
+    """批量下线字段时，物理库仍存在该字段的条目计入失败且保持待处理，不误删元数据。"""
+    mock_db = _make_async_db_mock()
+    alert = MetaSchemaDriftAlert(
+        id=1, dataset_id=10, table_name="dim_proj", column_name="prod_pdt_cd",
+        drift_type="missing_in_db", status=0,
+    )
+    table = MetaTable(id=20, dataset_id=10, physical_name="dim_proj")
+    dataset = MetaDataset(id=10, name="tb_ds", data_source="mysql_main")
+
+    mock_alerts_res = MagicMock()
+    mock_alerts_res.scalars.return_value.all.return_value = [alert]
+    mock_table_res = MagicMock()
+    mock_table_res.scalars.return_value.first.return_value = table
+    mock_ds_res = MagicMock()
+    mock_ds_res.scalars.return_value.first.return_value = dataset
+    mock_db.execute.side_effect = [mock_alerts_res, mock_table_res, mock_ds_res]
+
+    adapter = AsyncMock()
+    adapter.get_columns = AsyncMock(return_value=[{"name": "prod_pdt_cd", "type": "varchar"}])
+
+    with patch("app.services.data_adapter.factory.get_adapter", new_callable=AsyncMock) as mock_get_adapter:
+        mock_get_adapter.return_value = adapter
+        res = await MetadataDriftService.batch_resolve_alerts(
+            mock_db, dataset_id=10, action="drop_column", drift_type="missing_in_db"
+        )
+
+    assert res["processed_count"] == 0
+    assert res["failed_count"] == 1
+    assert alert.status == 0
+    mock_db.delete.assert_not_called()
+    assert "1 项处置失败" in res["message"]
+
+
+@pytest.mark.asyncio
+async def test_assert_column_absent_in_physical_db_reuses_cache_for_same_table():
+    """同一张表的下线核验复用缓存：数据集与物理列各只查询一次。"""
+    mock_db = _make_async_db_mock()
+    mock_ds_res = MagicMock()
+    mock_ds_res.scalars.return_value.first.return_value = MetaDataset(
+        id=10, name="tb_ds", data_source="mysql_main"
+    )
+    mock_db.execute.return_value = mock_ds_res
+
+    adapter = AsyncMock()
+    adapter.get_columns = AsyncMock(return_value=[{"name": "id", "type": "bigint"}])
+    cache = {}
+
+    with patch("app.services.data_adapter.factory.get_adapter", new_callable=AsyncMock) as mock_get_adapter:
+        mock_get_adapter.return_value = adapter
+        await MetadataDriftService._assert_column_absent_in_physical_db(
+            mock_db, dataset_id=10, table_name="dim_proj", column_name="prod_pdt_cd", cache=cache
+        )
+        await MetadataDriftService._assert_column_absent_in_physical_db(
+            mock_db, dataset_id=10, table_name="dim_proj", column_name="proj_name", cache=cache
+        )
+
+    assert mock_get_adapter.await_count == 1
+    assert adapter.get_columns.await_count == 1
+    assert mock_db.execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_resolve_alerts_drop_column_reuses_physical_lookup_per_table():
+    """批量下线同表多字段时，物理库列读取每个 (数据集, 表) 只执行一次。"""
+    mock_db = _make_async_db_mock()
+    alert1 = MetaSchemaDriftAlert(
+        id=1, dataset_id=10, table_name="dim_proj", column_name="c1",
+        drift_type="missing_in_db", status=0,
+    )
+    alert2 = MetaSchemaDriftAlert(
+        id=2, dataset_id=10, table_name="dim_proj", column_name="c2",
+        drift_type="missing_in_db", status=0,
+    )
+    table = MetaTable(id=20, dataset_id=10, physical_name="dim_proj")
+    dataset = MetaDataset(id=10, name="tb_ds", data_source="mysql_main")
+    col1 = MetaColumn(id=31, table_id=20, physical_name="c1")
+    col2 = MetaColumn(id=32, table_id=20, physical_name="c2")
+
+    alerts_res = MagicMock()
+    alerts_res.scalars.return_value.all.return_value = [alert1, alert2]
+    table_res = MagicMock()
+    table_res.scalars.return_value.first.return_value = table
+    ds_res = MagicMock()
+    ds_res.scalars.return_value.first.return_value = dataset
+    col_res1 = MagicMock()
+    col_res1.scalars.return_value.first.return_value = col1
+    col_res2 = MagicMock()
+    col_res2.scalars.return_value.first.return_value = col2
+    mock_db.execute.side_effect = [alerts_res, table_res, ds_res, col_res1, table_res, col_res2]
+
+    adapter = AsyncMock()
+    adapter.get_columns = AsyncMock(return_value=[{"name": "id", "type": "bigint"}])
+
+    with patch("app.services.data_adapter.factory.get_adapter", new_callable=AsyncMock) as mock_get_adapter, \
+            patch("app.services.changelog_service.ChangelogService.log_change", new_callable=AsyncMock), \
+            patch("app.services.metadata_service.MetadataService._mark_dataset_as_modified", new_callable=AsyncMock), \
+            patch.object(MetadataDriftService, "_try_sync_local_vector", new_callable=AsyncMock):
+        mock_get_adapter.return_value = adapter
+        res = await MetadataDriftService.batch_resolve_alerts(
+            mock_db, dataset_id=10, action="drop_column", drift_type="missing_in_db"
+        )
+
+    assert res["processed_count"] == 2
+    assert res["failed_count"] == 0
+    assert adapter.get_columns.await_count == 1
+
+
+def test_select_reconcile_targets_expires_ignored_table_missing_when_table_readable():
+    """被忽略的整表缺失告警在表恢复可读（差异消失）后自动失效；仍存在的字段缺失忽略保持。"""
+    alerts = [
+        MetaSchemaDriftAlert(
+            id=55, dataset_id=1, table_name="orders", column_name="*",
+            drift_type="table_missing_in_db", status=2,
+        ),
+        MetaSchemaDriftAlert(
+            id=56, dataset_id=1, table_name="orders", column_name="x",
+            drift_type="missing_in_db", status=2,
+        ),
+    ]
+    expired_ids, closed_ids = MetadataDriftService._select_reconcile_targets(
+        alerts, {"orders": {("x", "missing_in_db")}}
+    )
+
+    assert expired_ids == [55]
+    assert closed_ids == []
