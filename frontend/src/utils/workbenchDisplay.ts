@@ -65,7 +65,14 @@ export function formatWorkbenchDurationMs(ms?: number | null): string {
   return `${minutes}分${seconds}秒`
 }
 
-export type WorkbenchKind = "task" | "digest" | "report" | "conversation" | "notification" | "other"
+export type WorkbenchKind =
+  | "task"
+  | "digest"
+  | "report"
+  | "artifact"
+  | "conversation"
+  | "notification"
+  | "other"
 
 export function resolveWorkbenchKind(item: {
   type?: string | null
@@ -89,6 +96,13 @@ export function resolveWorkbenchKind(item: {
   ) {
     return "report"
   }
+  if (
+    type.includes("artifact") ||
+    action === "download_artifact" ||
+    action === "open_artifact"
+  ) {
+    return "artifact"
+  }
   if (type.includes("conversation") || action === "open_conversation") {
     return "conversation"
   }
@@ -106,9 +120,11 @@ export function workbenchActionLabel(item: {
   if (action === "open_task") return "查看任务"
   if (action === "open_digest") return "打开简报"
   if (action === "open_report") return "打开报表"
+  if (action === "download_artifact" || action === "open_artifact") return "下载文件"
   if (action === "open_conversation") return "继续对话"
   const kind = resolveWorkbenchKind(item)
   if (kind === "task") return "查看任务"
   if (kind === "conversation") return "继续对话"
+  if (kind === "artifact") return "下载文件"
   return "查看详情"
 }

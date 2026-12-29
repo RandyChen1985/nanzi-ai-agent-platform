@@ -162,7 +162,7 @@ const filteredItems = computed(() => {
   if (activeFilter.value === "report") {
     return props.items.filter((item) => {
       const kind = resolveWorkbenchKind(item)
-      return kind === "report" || kind === "digest"
+      return kind === "report" || kind === "digest" || kind === "artifact"
     })
   }
   return props.items.filter((item) => resolveWorkbenchKind(item) === activeFilter.value)
@@ -227,6 +227,12 @@ const kindPaths: Record<WorkbenchKind, string[]> = {
     "M8 8h6",
     "M8 12h6",
   ],
+  artifact: [
+    "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z",
+    "M14 2v6h6",
+    "M12 12v6",
+    "m9 15 3 3 3-3",
+  ],
   notification: [
     "M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9",
     "M13.7 21a2 2 0 0 1-3.4 0",
@@ -256,6 +262,9 @@ const kindBg = (item: WorkbenchItem) => {
   }
   if (kind === "digest") {
     return "bg-primary/5 text-primary dark:bg-primary-dark/50 dark:text-primary"
+  }
+  if (kind === "artifact") {
+    return "bg-sky-50 text-sky-600 dark:bg-sky-950/50 dark:text-sky-400"
   }
   return "bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400"
 }

@@ -661,6 +661,12 @@
       @import="triggerImportLayout"
     />
 
+    <WorkbenchArtifactPreviewModal
+      :visible="artifactPreviewOpen"
+      :item="artifactPreviewItem"
+      @close="closeArtifactPreview"
+    />
+
     <input
       ref="importLayoutInput"
       type="file"
@@ -677,6 +683,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, provide, ref, watch } f
 import { onBeforeRouteLeave, useRoute, useRouter } from "vue-router"
 import axios from "@/utils/axios"
 import ConfirmModal from "@/components/ConfirmModal.vue"
+import WorkbenchArtifactPreviewModal from "@/components/workbench/WorkbenchArtifactPreviewModal.vue"
 import WorkbenchCanvas from "@/components/workbench/WorkbenchCanvas.vue"
 import WorkbenchCatalogDrawer from "@/components/workbench/WorkbenchCatalogDrawer.vue"
 import WorkbenchNewViewModal from "@/components/workbench/WorkbenchNewViewModal.vue"
@@ -701,6 +708,8 @@ import { useWorkbenchTemplates } from "@/composables/useWorkbenchTemplates"
 import { useToast } from "@/composables/useToast"
 import { useBranding } from "@/composables/useBranding"
 import { useUser } from "@/composables/useUser"
+import { resolveGeneratedFileHref } from "@/utils/generatedFileUrl"
+import { buildArtifactDownloadUrl, resolveGeneratedPreviewPlan } from "@/utils/generatedFilePreviewPlan"
 import { validateWorkbenchViewsForRestore } from "@/utils/workbenchLayoutRestore"
 import {
   WORKBENCH_CATALOG,
@@ -1087,6 +1096,7 @@ const sourceLabels: Record<string, string> = {
   notifications: "通知",
   tasks: "任务",
   reports: "报表",
+  artifacts: "AI 产物",
   conversations: "会话",
   agents: "助手",
   scenarios: "场景",
@@ -1107,6 +1117,47 @@ const bannerMessage = computed(() => {
   }
   return parts.join(" ")
 })
+
+const artifactPreviewOpen = ref(false)
+const artifactPreviewItem = ref<WorkbenchItem | null>(null)
+
+function closeArtifactPreview() {
+  artifactPreviewOpen.value = false
+}
+
+function openArtifactDownload(item: WorkbenchItem) {
+  const raw = String(item.target?.download_url || "").trim()
+  const resolved = raw ? resolveGeneratedFileHref(raw) : ""
+  let url = ""
+  if (resolved.startsWith("/") && !resolved.startsWith("//")) {
+    url = resolved
+  } else if (/^https?:\/\//i.test(resolved)) {
+    try {
+      const parsed = new URL(resolved)
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        url = parsed.toString()
+      }
+    } catch {
+      url = ""
+    }
+  }
+  if (!url) {
+    showToast({ title: "该产物下载链接不可用或已过期，请前往会话重新获取", type: "warning" })
+    return
+  }
+  window.open(buildArtifactDownloadUrl(url), "_blank", "noopener,noreferrer")
+}
+
+function openArtifactPreview(item: WorkbenchItem) {
+  const filename = String(item.target?.filename || item.title || "AI 产物")
+  if (resolveGeneratedPreviewPlan(filename).kind === "download-only") {
+    showToast({ title: "该格式暂不支持在线预览，已为你下载原文件", type: "info" })
+    openArtifactDownload(item)
+    return
+  }
+  artifactPreviewItem.value = item
+  artifactPreviewOpen.value = true
+}
 
 // ==================== 自定义工作台交互 ====================
 
@@ -2063,6 +2114,8 @@ function openItem(item: WorkbenchItem) {
         run_id: target.run_id,
       },
     })
+  } else if (item.action === "download_artifact" || item.action === "open_artifact") {
+    openArtifactPreview(item)
   } else if (item.action === "open_conversation") {
     router.push({
       path: "/dashboard/chat",

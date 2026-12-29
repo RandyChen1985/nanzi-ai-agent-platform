@@ -277,3 +277,28 @@ def test_workbench_review_round2_follow_up_fixes():
     assert "hasRawAuthorityAtSign(rawUrl)" in drawer
     assert "isValidShareId(shareId)" in drawer
     assert "rawAuthority.includes" not in drawer
+
+    # 9. AI 聊天生成/保存的文档（ai_artifacts）并入「最近活动 → 产出」，点击直接打开下载链接
+    display = _read("utils/workbenchDisplay.ts")
+    assert '"artifact"' in display
+    assert 'type.includes("artifact")' in display
+    assert 'action === "download_artifact"' in display
+    feed = _read("components/workbench/WorkbenchFeed.vue")
+    assert 'kind === "artifact"' in feed
+    assert "artifact: [" in feed
+    personal = _read("views/PersonalWorkbench.vue")
+    assert "function openArtifactDownload(" in personal
+    assert "function openArtifactPreview(" in personal
+    assert "resolveGeneratedPreviewPlan(filename)" in personal
+    assert 'item.action === "download_artifact"' in personal
+    assert "openArtifactPreview(item)" in personal
+    assert "<WorkbenchArtifactPreviewModal" in personal
+    assert 'artifacts: "AI 产物"' in personal
+    assert "resolveGeneratedFileHref(raw)" in personal
+    assert "buildArtifactDownloadUrl(url)" in personal
+    preview_modal = _read("components/workbench/WorkbenchArtifactPreviewModal.vue")
+    assert "openGeneratedFileInCanvas(" in preview_modal
+    assert "DocumentViewer" in preview_modal
+    assert 'sandbox="allow-scripts"' in preview_modal
+    assert "buildArtifactDownloadUrl(" in preview_modal
+    assert "resolveGeneratedFileHref(" in preview_modal

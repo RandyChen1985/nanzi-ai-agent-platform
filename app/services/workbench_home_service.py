@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 import inspect
 import logging
 from typing import Any, Dict, Iterable, List, Mapping, Sequence
@@ -16,6 +16,7 @@ SOURCE_NAMES = (
     "notifications",
     "tasks",
     "reports",
+    "artifacts",
     "conversations",
     "agents",
     "scenarios",
@@ -37,6 +38,17 @@ PERSONAL_RESOURCE_DEFS = (
 )
 
 SEVERITY_ORDER = {"critical": 3, "warning": 2, "info": 1}
+
+ARTIFACT_TYPE_LABELS = {
+    "word": "Word 文档",
+    "excel": "Excel 表格",
+    "export": "导出文件",
+    "document": "文档",
+    "doc": "文档",
+    "markdown": "Markdown 文档",
+    "md": "Markdown 文档",
+    "txt": "文本文件",
+}
 
 
 def _item_value(item: Any, name: str, default: Any = None) -> Any:
@@ -219,11 +231,12 @@ def build_workbench_payload(
     running_items: Sequence[Dict[str, Any]] = (),
     personal_resources: Sequence[Mapping[str, Any]] = (),
     recent_task_run_items: Sequence[Dict[str, Any]] = (),
+    artifact_items: Sequence[Dict[str, Any]] = (),
 ) -> Dict[str, Any]:
     attention = normalize_notifications(notifications)
     attention.extend(item for item in task_items if item.get("needs_attention"))
     attention = _sort_limit(attention, limit=5, severity_first=True)
-    latest_results = _sort_limit(report_items, limit=4)
+    latest_results = _sort_limit([*report_items, *artifact_items], limit=4)
     resume_items = _sort_limit(_dedupe_conversations(conversation_items), limit=4)
     # 最近任务列：执行历史，不是任务配置列表
     recent_tasks = _sort_limit(recent_task_run_items, limit=4)
@@ -498,6 +511,79 @@ async def _load_conversations(db: AsyncSession, user_id: int) -> List[Dict[str, 
     from app.services.workbench_conversation_service import list_recent_conversations
 
     return await list_recent_conversations(db, user_id=user_id)
+
+
+async def _load_artifacts(db: AsyncSession, user_id: int) -> List[Dict[str, Any]]:
+    """加载当前用户最近未过期的 AI 产物（聊天中生成/保存的文档与导出，附带下载链接）。"""
+    from app.models.artifact import AiArtifact
+    from app.services.ai.tools.generated_file_service import (
+        build_artifact_token,
+        build_download_url,
+    )
+    from app.services.app_public_url_service import get_app_public_url
+
+    now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
+    result = await db.execute(
+        select(AiArtifact)
+        .where(
+            AiArtifact.owner_user_id == user_id,
+            AiArtifact.expires_at.isnot(None),
+            AiArtifact.expires_at > now_utc,
+        )
+        .order_by(desc(AiArtifact.created_at))
+        .limit(8)
+    )
+    rows = list(result.scalars().all())
+    if not rows:
+        return []
+    try:
+        public_base_url = await get_app_public_url()
+    except Exception:  # noqa: BLE001
+        public_base_url = ""
+    items: List[Dict[str, Any]] = []
+    for row in rows:
+        artifact_id = str(_item_value(row, "id") or "").strip()
+        expires_at = _item_value(row, "expires_at")
+        if not artifact_id or not isinstance(expires_at, datetime):
+            continue
+        filename = str(_item_value(row, "filename") or "AI 产物")
+        artifact_type = str(_item_value(row, "artifact_type") or "").strip().lower()
+        type_label = ARTIFACT_TYPE_LABELS.get(artifact_type, "文件")
+        token = build_artifact_token(artifact_id, expires_at)
+        download_url = build_download_url(
+            artifact_id, token, public_base_url=public_base_url
+        )
+        created_at = _item_value(row, "created_at")
+        conversation_id = _item_value(row, "conversation_id")
+        items.append(
+            {
+                "id": f"artifact:{artifact_id}",
+                "business_key": f"artifact:{artifact_id}",
+                "type": "artifact",
+                "title": filename,
+                "subtitle": f"AI 产物 · {type_label}",
+                "occurred_at": (
+                    created_at.isoformat()
+                    if isinstance(created_at, datetime)
+                    else str(created_at or "")
+                ),
+                "status": "success",
+                "severity": "info",
+                "action": "download_artifact",
+                "source": "ai_artifact",
+                "target": {
+                    key: value
+                    for key, value in {
+                        "artifact_id": artifact_id,
+                        "conversation_id": conversation_id,
+                        "filename": filename,
+                        "download_url": download_url,
+                    }.items()
+                    if value is not None and value != ""
+                },
+            }
+        )
+    return items
 
 
 async def _load_saved_report_running_items(
@@ -884,6 +970,9 @@ class WorkbenchHomeService:
             lambda: _load_portal_activity(db, user_id, role_ids, current_time),
             db=db,
         )
+        artifacts, artifact_status = await _safe_load(
+            "artifacts", lambda: _load_artifacts(db, user_id), db=db
+        )
         conversations, conversation_status = await _safe_load(
             "conversations", lambda: _load_conversations(db, user_id), db=db
         )
@@ -904,6 +993,7 @@ class WorkbenchHomeService:
         )
         portal = portal if isinstance(portal, dict) else {}
         reports = portal.get("reports", [])
+        artifact_items = artifacts if isinstance(artifacts, list) else []
 
         # 任务来源：配置列表失败态 + 执行历史；任一失败则标 error
         combined_task_status = (
@@ -918,6 +1008,7 @@ class WorkbenchHomeService:
             task_items=tasks,
             recent_task_run_items=task_runs if isinstance(task_runs, list) else [],
             report_items=reports,
+            artifact_items=artifact_items,
             conversation_items=conversations,
             agent_items=agents,
             scenario_items=scenarios,
@@ -927,6 +1018,7 @@ class WorkbenchHomeService:
                 "notifications": notification_status,
                 "tasks": combined_task_status,
                 "reports": portal_status if reports else ("error" if portal_status == "error" else "empty"),
+                "artifacts": artifact_status,
                 "conversations": conversation_status,
                 "agents": agent_status,
                 "scenarios": scenario_status,

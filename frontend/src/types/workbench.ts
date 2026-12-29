@@ -15,6 +15,9 @@ export interface WorkbenchTarget {
   agent_id?: string
   scenario_id?: string
   trace_id?: string
+  artifact_id?: string
+  download_url?: string
+  filename?: string
 }
 
 export interface WorkbenchItem {
