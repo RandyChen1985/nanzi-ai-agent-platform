@@ -1812,6 +1812,11 @@ def _build_serve_ticket_payload(safe_path: str) -> Dict[str, Any]:
 class ServeTicketRequest(BaseModel):
     path: Optional[str] = Field(None, description="文件绝对路径或工作区路径（与 ref 二选一）")
     ref: Optional[str] = Field(None, description="资源标识，优先于 path")
+    artifact_id: Optional[str] = Field(
+        None,
+        max_length=64,
+        description="AI 产物 ID（与 path/ref 三选一；按产物归属换取其所在目录的预览票据）",
+    )
     conversation_id: Optional[str] = Field(None, description="所属会话 ID（用于解析相对路径）")
 
 
@@ -1847,6 +1852,47 @@ def _assert_serve_dir_readable(real_dir: str, user_info: Dict[str, Any]) -> None
             )
 
 
+async def _resolve_owned_artifact_path(
+    artifact_id: str,
+    user_info: Dict[str, Any],
+    db: AsyncSession,
+) -> tuple[str, Optional[str]]:
+    """按 AI 产物 ID 解析工作区内的真实文件路径，校验归属与有效期。
+
+    产物（如带 `css/`、`js/` 的子目录原型页）登记在 `ai_artifacts` 中，前端只有
+    `download_url` 与 `artifact_id`。目录级预览需要真实路径才能换签名票据，
+    因此在这里按产物归属反查，避免把服务器路径暴露给前端后再回传。
+    """
+    from datetime import datetime, timezone
+
+    from app.models.artifact import AiArtifact
+
+    raw_user_id = user_info.get("user_id") or user_info.get("id")
+    try:
+        user_id = int(raw_user_id) if raw_user_id is not None else None
+    except (TypeError, ValueError):
+        user_id = None
+    if user_id is None:
+        raise HTTPException(status_code=403, detail="无权访问该产物。")
+
+    raw_id = str(artifact_id or "").strip()
+    if not raw_id or len(raw_id) > 64:
+        raise HTTPException(status_code=404, detail="产物不存在或已过期。")
+    record = await db.get(AiArtifact, raw_id) if db is not None else None
+    if record is None or int(getattr(record, "owner_user_id", 0) or 0) != user_id:
+        raise HTTPException(status_code=404, detail="产物不存在或已过期。")
+    expires_at = getattr(record, "expires_at", None)
+    if expires_at is not None:
+        exp = expires_at if expires_at.tzinfo else expires_at.replace(tzinfo=timezone.utc)
+        if exp <= datetime.now(timezone.utc):
+            raise HTTPException(status_code=404, detail="产物不存在或已过期。")
+    storage_path = str(getattr(record, "storage_path", "") or "").strip()
+    if not storage_path:
+        raise HTTPException(status_code=404, detail="产物不存在或已过期。")
+    conversation_id = str(getattr(record, "conversation_id", "") or "").strip() or None
+    return storage_path, conversation_id
+
+
 @router.post(
     "/serve-ticket",
     response_model=StandardResponse[ServeTicketResponse],
@@ -1865,11 +1911,17 @@ async def create_serve_ticket(
 ):
     from app.services.ai.runtime.agentscope.workspace import resolve_workspace_root
 
-    target = await _require_target_path(payload.ref, payload.path, user_info, db)
+    if payload.artifact_id:
+        target, conversation_id = await _resolve_owned_artifact_path(
+            payload.artifact_id, user_info, db
+        )
+    else:
+        target = await _require_target_path(payload.ref, payload.path, user_info, db)
+        conversation_id = payload.conversation_id
     workspace_root = await resolve_workspace_root()
     safe_path = _resolve_fs_file_path(
         target,
-        payload.conversation_id,
+        conversation_id,
         user_info,
         workspace_root=workspace_root,
         must_exist=True,

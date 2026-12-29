@@ -299,6 +299,20 @@ def test_workbench_review_round2_follow_up_fixes():
     preview_modal = _read("components/workbench/WorkbenchArtifactPreviewModal.vue")
     assert "openGeneratedFileInCanvas(" in preview_modal
     assert "DocumentViewer" in preview_modal
-    assert 'sandbox="allow-scripts"' in preview_modal
     assert "buildArtifactDownloadUrl(" in preview_modal
     assert "resolveGeneratedFileHref(" in preview_modal
+    # 带相对 css/js 的 HTML 产物：优先目录级签名票据 iframe src，失败回退 srcdoc
+    assert "htmlServeUrl" in preview_modal
+    assert ':src="htmlServeUrl || undefined"' in preview_modal
+    assert ':srcdoc="htmlServeUrl ? undefined : String(previewData.content || \'\')"' in preview_modal
+    assert "allow-scripts allow-forms allow-modals allow-popups" in preview_modal
+    assert "allow-same-origin" not in preview_modal
+    assert "scheduleServeRenewal" in preview_modal
+    assert "requestWorkspaceServeTicket({ artifactId })" in preview_modal
+    preview_loader = _read("utils/generatedFilePreview.ts")
+    assert "extractArtifactId(url)" in preview_loader
+    assert "requestWorkspaceServeTicket({ artifactId })" in preview_loader
+    assert "serveUrl: serveTicket.entryUrl" in preview_loader
+    canvas_composable = _read("composables/chat/useWorkspaceCanvas.ts")
+    assert "artifactId?: string" in canvas_composable
+    assert "scheduleServeRenewalFor(" in canvas_composable

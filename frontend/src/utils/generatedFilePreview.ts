@@ -17,8 +17,10 @@ import axios from '@/utils/axios'
 import type { CanvasPanelData } from '@/types/canvas'
 import { resolveDocumentViewerMime } from '@/utils/documentPreviewFormats'
 import { resolveGeneratedPreviewPlan } from '@/utils/generatedFilePreviewPlan'
+import { extractArtifactId } from '@/utils/generatedArtifact'
 import { readErrorDetail } from '@/utils/httpErrorDetail'
 import { decodeAxiosTextData } from '@/utils/textEncoding'
+import { requestWorkspaceServeTicket } from '@/utils/workspaceFilePreview'
 
 type ShowToast = (message: string, type?: 'success' | 'error' | 'warning' | 'info') => void
 
@@ -116,14 +118,25 @@ export async function openGeneratedFileInCanvas(
     })
     if (isStale()) return false
     const decoded = decodeAxiosTextData(response.data)
+    const isHtml = plan.canvasType === 'html'
+    // 多文件 HTML 产物（引用同目录 css/js/图片）需要目录级签名票据才能解析相对路径；
+    // 拿不到票据（旧版 manifest 产物 / 无权限）不报错，回退 srcdoc 单文件预览。
+    const artifactId = isHtml ? extractArtifactId(url) : ''
+    const serveTicket = artifactId
+      ? await requestWorkspaceServeTicket({ artifactId })
+      : null
+    if (artifactId && isStale()) return false
     onOpen({
-      type: plan.canvasType === 'html' ? 'html' : 'code',
+      type: isHtml ? 'html' : 'code',
       title: name,
       // 解码结果为空时只能用原始字符串兜底；不能对 ArrayBuffer 调 String()，
       // 否则空文件会显示成 "[object ArrayBuffer]"
       content: decoded.text || (typeof response.data === 'string' ? response.data : ''),
       textEncoding: decoded.encoding,
       textDecodeLossy: decoded.lossy,
+      ...(serveTicket
+        ? { serveUrl: serveTicket.entryUrl, serveExpiresAt: serveTicket.expiresAt }
+        : {}),
     })
     return true
   } catch (error: any) {

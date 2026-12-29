@@ -94,8 +94,14 @@
             </div>
             <iframe
               v-else-if="previewData.type === 'html'"
-              :srcdoc="String(previewData.content || '')"
-              sandbox="allow-scripts"
+              :key="serveFrameKey"
+              :src="htmlServeUrl || undefined"
+              :srcdoc="htmlServeUrl ? undefined : String(previewData.content || '')"
+              :sandbox="
+                htmlServeUrl
+                  ? 'allow-scripts allow-forms allow-modals allow-popups'
+                  : 'allow-scripts'
+              "
               class="h-full w-full flex-1 border-0 bg-white"
               :title="previewData.title || filename"
             ></iframe>
@@ -130,7 +136,9 @@ import { useDarkThemeFlag } from "@/composables/useDarkThemeFlag"
 import { useToast } from "@/composables/useToast"
 import { openGeneratedFileInCanvas } from "@/utils/generatedFilePreview"
 import { buildArtifactDownloadUrl } from "@/utils/generatedFilePreviewPlan"
+import { extractArtifactId } from "@/utils/generatedArtifact"
 import { resolveGeneratedFileHref } from "@/utils/generatedFileUrl"
+import { computeServeRenewalDelay, requestWorkspaceServeTicket } from "@/utils/workspaceFilePreview"
 import { useWorkbenchDialogFocus } from "./useWorkbenchDialogFocus"
 import type { CanvasPanelData } from "@/types/canvas"
 import type { WorkbenchItem } from "@/types/workbench"
@@ -157,8 +165,10 @@ useWorkbenchDialogFocus({
 const loading = ref(false)
 const errorMessage = ref("")
 const previewData = ref<CanvasPanelData | null>(null)
+const serveFrameKey = ref(0)
 const blobUrlRef = { value: "" }
 let previewSeq = 0
+let serveRenewalTimer: ReturnType<typeof setTimeout> | null = null
 
 const filename = computed(() => {
   const target = props.item?.target || {}
@@ -168,6 +178,53 @@ const subtitle = computed(() => props.item?.subtitle || "AI 产物")
 const isDocumentPreview = computed(
   () => previewData.value?.type === "document" || previewData.value?.type === "pdf",
 )
+const htmlServeUrl = computed(() =>
+  previewData.value?.type === "html" ? String(previewData.value.serveUrl || "") : "",
+)
+
+function clearServeRenewal() {
+  if (serveRenewalTimer !== null) {
+    clearTimeout(serveRenewalTimer)
+    serveRenewalTimer = null
+  }
+}
+
+function artifactIdOf(item: WorkbenchItem | null): string {
+  const fromTarget = String(item?.target?.artifact_id || "").trim()
+  if (fromTarget) return fromTarget
+  const raw = String(item?.target?.download_url || "").trim()
+  return raw ? extractArtifactId(raw) : ""
+}
+
+/**
+ * 多文件 HTML 产物的目录票据 10 分钟过期：到期前换一张新票并重建 iframe，
+ * 否则停留在预览里的相对资源（css/js/图片）会全部 403。
+ */
+function scheduleServeRenewal(data: CanvasPanelData | null) {
+  clearServeRenewal()
+  const serveUrl = String(data?.serveUrl || "")
+  const expiresAt = Number(data?.serveExpiresAt || 0)
+  if (!serveUrl || !expiresAt) return
+  const artifactId = artifactIdOf(props.item)
+  if (!artifactId) return
+  const delay = computeServeRenewalDelay(expiresAt)
+  if (delay <= 0) return
+  const timer = setTimeout(async () => {
+    serveRenewalTimer = null
+    if (!props.visible) return
+    const ticket = await requestWorkspaceServeTicket({ artifactId })
+    if (!ticket || !props.visible || !previewData.value) return
+    previewData.value = {
+      ...previewData.value,
+      serveUrl: ticket.entryUrl,
+      serveExpiresAt: ticket.expiresAt,
+    }
+    serveFrameKey.value += 1
+    scheduleServeRenewal(previewData.value)
+  }, delay)
+  ;(timer as unknown as { unref?: () => void })?.unref?.()
+  serveRenewalTimer = timer
+}
 
 function revokeBlobUrl() {
   if (!blobUrlRef.value) return
@@ -191,6 +248,7 @@ function download() {
 
 async function loadPreview() {
   const seq = ++previewSeq
+  clearServeRenewal()
   revokeBlobUrl()
   previewData.value = null
   errorMessage.value = ""
@@ -216,6 +274,7 @@ async function loadPreview() {
           return
         }
         previewData.value = data
+        scheduleServeRenewal(data)
       },
     })
     if (seq !== previewSeq) return
@@ -236,6 +295,7 @@ watch(
   ([visible]) => {
     if (!visible) {
       previewSeq += 1
+      clearServeRenewal()
       loading.value = false
       errorMessage.value = ""
       previewData.value = null
@@ -254,6 +314,7 @@ function onKeydown(event: KeyboardEvent) {
 onMounted(() => window.addEventListener("keydown", onKeydown))
 onBeforeUnmount(() => {
   previewSeq += 1
+  clearServeRenewal()
   revokeBlobUrl()
   window.removeEventListener("keydown", onKeydown)
 })

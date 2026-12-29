@@ -48,7 +48,8 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
   let serveRenewalTimer: ReturnType<typeof setTimeout> | null = null;
   /** 当前排期对应的票据上下文：画布被隐藏时定时器会清掉，重新显示要能续上。 */
   let serveRenewalContext: {
-    path: string;
+    path?: string;
+    artifactId?: string;
     filename: string;
     serveUrl: string;
     expiresAt: number;
@@ -84,7 +85,8 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
    * 相对链接、翻页、懒加载都会撞 403 JSON，而用户没有任何恢复入口。
    */
   const scheduleServeRenewal = (params: {
-    path: string;
+    path?: string;
+    artifactId?: string;
     filename: string;
     serveUrl: string;
     expiresAt: number;
@@ -101,7 +103,8 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
       serveRenewalTimer = null;
       if (!stillShowing()) return;
       const ticket = await requestWorkspaceServeTicket({
-        path: params.path,
+        ...(params.path ? { path: params.path } : {}),
+        ...(params.artifactId ? { artifactId: params.artifactId } : {}),
         name: params.filename,
         conversationId: options.getConversationId(),
       });
@@ -185,10 +188,13 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
     data: WorkspaceCanvasPayload,
     path: string,
     filename: string,
+    artifactId = "",
   ) => {
     if (!data.serveUrl || !data.serveExpiresAt) return;
+    if (!path && !artifactId) return;
     scheduleServeRenewal({
-      path,
+      ...(path ? { path } : {}),
+      ...(artifactId ? { artifactId } : {}),
       filename,
       serveUrl: data.serveUrl,
       expiresAt: data.serveExpiresAt,
@@ -293,6 +299,16 @@ export function useWorkspaceCanvas(options: UseWorkspaceCanvasOptions) {
         replaceActiveBlobUrl(localBlobUrl.value);
         canvasFromWorkspace.value = false;
         canvasData.value = data;
+        // 多文件 HTML 产物带 serveUrl 时按产物 ID 排续签，避免停留超过 10 分钟后相对资源全 403
+        const artifactMatch = String(payload.url || "").match(
+          /\/generated-files\/([0-9a-f]{32})(?:[?#/]|$)/i,
+        );
+        scheduleServeRenewalFor(
+          canvasData.value,
+          "",
+          payload.name,
+          artifactMatch ? artifactMatch[1] : "",
+        );
         // 钉住：桌面端与对话并排，移动端由 showCanvas 内部自动降级为全屏
         showCanvas(true);
       },

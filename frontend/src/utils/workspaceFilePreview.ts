@@ -69,15 +69,18 @@ export async function requestWorkspaceServeTicket(options: {
   path?: string | null
   name?: string
   ref?: string | null
+  artifactId?: string | null
   conversationId?: string | null
 }): Promise<WorkspaceServeTicket | null> {
   const path = String(options.path || '').trim()
   const ref = String(options.ref || '').trim()
-  if (!path && !ref) return null
+  const artifactId = String(options.artifactId || '').trim()
+  if (!path && !ref && !artifactId) return null
   try {
     const response = await axios.post('/api/v1/chat/fs/serve-ticket', {
       ...(path ? { path } : {}),
       ...(ref ? { ref } : {}),
+      ...(artifactId ? { artifact_id: artifactId } : {}),
       conversation_id: options.conversationId || undefined,
     })
     const data = response.data?.data
