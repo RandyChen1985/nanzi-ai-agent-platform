@@ -16,6 +16,7 @@ pytestmark = pytest.mark.no_infrastructure
 
 HANDLERS = ROOT / "frontend/src/utils/agentscopeSseHandlers.ts"
 EMBED = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_INTERACTIVE = ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts"
 CARD = ROOT / "frontend/src/components/chat/ToolPermissionCard.vue"
 
 
@@ -50,17 +51,21 @@ def test_permission_card_shows_subagent_badge():
 
 
 def test_embed_chat_stores_directive_and_resumes_subagent_after_confirm_flow():
-    source = _read(EMBED)
+    embed = _read(EMBED)
+    actions = _read(EMBED_INTERACTIVE)
+    send = _read(ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts")
+    assert "useEmbedInteractiveActions(" in embed
+    assert "useEmbedSendMessage(" in embed
     # 1) 收到 handoff 事件时把指令收在卡片上
-    assert 'data?.type === "subagent_permission_handoff"' in source
-    assert "resumeDirective = data.directive" in source
+    assert 'data?.type === "subagent_permission_handoff"' in actions
+    assert "resumeDirective = data.directive" in actions
     # 2) 确认流收尾时把指令发回父会话；发完必须清空，否则重渲染会反复发
-    assert "if (resumeDirective && !pending.discarded)" in source
-    assert "pending.resumeDirective = undefined;" in source
+    assert "if (resumeDirective && !pending.discarded)" in actions
+    assert "pending.resumeDirective = undefined;" in actions
     # 3) 发送要等运行态释放：直接 sendMessage 会被静默 return，指令就丢了
-    assert "void dispatchResumeDirective(msg, resumeDirective);" in source
-    assert "const dispatchResumeDirective = async" in source
-    assert "await sendMessage({ content: directive });" in source
+    assert "void options.dispatchResumeDirective(msg, resumeDirective);" in actions
+    assert "const dispatchResumeDirective = async" in send
+    assert "await sendMessage({ content: directive });" in send
 
 
 def test_revoke_session_grant_uses_the_scope_backend_reported():
@@ -69,5 +74,5 @@ def test_revoke_session_grant_uses_the_scope_backend_reported():
     assert "sessionGrantScope?: string;" in handlers
     assert "msg.pendingPermission.sessionGrantScope = String(sessionGrant.conversation_id);" in handlers
 
-    source = _read(EMBED)
-    assert "pending?.sessionGrantScope || conversationId.value" in source
+    actions = _read(EMBED_INTERACTIVE)
+    assert "pending?.sessionGrantScope || options.conversationId.value" in actions

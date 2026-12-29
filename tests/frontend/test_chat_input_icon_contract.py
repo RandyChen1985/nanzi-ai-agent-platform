@@ -57,12 +57,16 @@ def test_system_shortcuts_render_icons_separately_from_labels() -> None:
 
 
 def test_collapsed_shortcuts_hint_uses_svg_lightning_icon() -> None:
-    source = EMBED_CHAT.read_text(encoding="utf-8")
+    embed = EMBED_CHAT.read_text(encoding="utf-8")
+    header = (
+        Path(__file__).parents[2] / "frontend/src/components/embed/EmbedChatHeader.vue"
+    ).read_text(encoding="utf-8")
 
-    assert "import { CommandLineIcon } from \"@heroicons/vue/24/outline\";" in source
-    assert '<CommandLineIcon class="h-4 w-4 shrink-0 text-white"' in source
-    assert "<BoltIcon" not in source
-    assert 'aria-hidden="true">⚡️</span>' not in source
+    assert "<EmbedChatHeader" in embed
+    assert "import { CommandLineIcon } from \"@heroicons/vue/24/outline\";" in header
+    assert '<CommandLineIcon class="h-4 w-4 shrink-0 text-white"' in header
+    assert "<BoltIcon" not in header
+    assert 'aria-hidden="true">⚡️</span>' not in header
 
 
 def test_agent_cards_use_svg_for_default_avatars_but_keep_custom_avatar_urls() -> None:
@@ -168,7 +172,11 @@ def test_report_dataset_resolution_guards_indexed_value() -> None:
 
 
 def test_edit_report_form_keeps_dataset_name() -> None:
-    source = EMBED_CHAT.read_text(encoding="utf-8")
-    edit_block = source.split("const openEditReportModal", 1)[1].split("const closeSavedReportEditor", 1)[0]
+    embed_source = EMBED_CHAT.read_text(encoding="utf-8")
+    assert "useEmbedSavedReport" in embed_source
+    saved_report_source = (
+        Path(__file__).parents[2] / "frontend/src/composables/embed/useEmbedSavedReport.ts"
+    ).read_text(encoding="utf-8")
+    edit_block = saved_report_source.split("const openEditReportModal", 1)[1].split("const closeSavedReportEditor", 1)[0]
 
-    assert "dataset_name: report.dataset_name || ''" in edit_block
+    assert "dataset_name: report.dataset_name || ''" in edit_block or 'dataset_name: report.dataset_name || ""' in edit_block

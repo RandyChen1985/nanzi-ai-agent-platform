@@ -132,11 +132,13 @@ def test_browser_panel_exposes_human_handoff_refresh_and_captcha_state():
 
 def test_embed_chat_contains_browser_panel_toggle_and_session_binding():
     source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
     assert "BrowserPanel" in source
+    assert "useEmbedSendMessage(" in source
     assert "/api/v1/chat/browser/sessions/open" in source
-    assert "browser_session_id" in source
+    assert "browser_session_id" in send_source
     assert "browserViewerToken" in source
-    assert "browser_session" in source
+    assert "browser_session" in send_source
     assert "v-model:pinned=\"browserPinned\"" in source
     assert "v-model:panel-width=\"browserPanelWidthReactive\"" in source
     assert 'const browserApprovalMode = ref<BrowserApprovalMode>("autopilot")' in source
@@ -207,32 +209,46 @@ def test_browser_panel_does_not_request_duplicate_initial_snapshot_and_reports_d
 def test_browser_panel_ignores_stale_socket_events_and_token_attachment_respects_open_generation():
     panel = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
     assert "if (socket.value !== client) return" in panel
     assert "openingGeneration?: number" in embed
     assert "openingGeneration !== undefined && openingGeneration !== browserOpenGeneration" in embed
-    assert "const openingGeneration = browserOpenGeneration;" in embed
+    assert "getBrowserOpenGeneration: () => browserOpenGeneration" in embed
+    assert "const openingGeneration = options.getBrowserOpenGeneration();" in send_source
     # session_id 现在在传入 attachBrowserSession 前先 trim 归一化。
-    assert "String(data.session_id || \"\").trim()" in embed
-    assert "data.approval_mode," in embed
-    assert "openingGeneration," in embed
+    assert "String(data.session_id || \"\").trim()" in send_source
+    assert "data.approval_mode," in send_source
+    assert "openingGeneration," in send_source
 
 
 def test_browser_panel_refreshes_after_ai_browser_action_without_short_polling():
     panel = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
     assert "refreshSignal?: number" in panel
     assert "watch(() => props.refreshSignal" in panel
     assert ":refresh-signal=\"browserRefreshSignal\"" in embed
-    assert "data.type === \"browser_refresh\"" in embed
+    assert "useEmbedSendMessage(" in embed
+    assert "data.type === \"browser_refresh\"" in send_source
 
 
 def test_browser_refresh_event_auto_opens_panel_if_closed():
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
-    assert "data.type === \"browser_refresh\"" in embed
-    assert "!browserPanelVisible.value || browserSessionId.value !== targetSessionId" in embed
-    assert "attachBrowserSession(" in embed
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed
+    assert "data.type === \"browser_refresh\"" in send_source
+    assert "!options.browserPanelVisible.value" in send_source
+    assert "options.browserSessionId.value !== targetSessionId" in send_source
+    refresh_idx = send_source.index('data.type === "browser_refresh"')
+    refresh_region = " ".join(send_source[refresh_idx : refresh_idx + 900].split())
+    assert (
+        "if ( !options.browserPanelVisible.value "
+        "|| options.browserSessionId.value !== targetSessionId ) {"
+        in refresh_region
+    ), "自动唤醒面板的条件必须保留「面板未开或会话不一致」的或关系"
+    assert "options.attachBrowserSession(" in send_source
 
 
 def test_browser_panel_normalizes_protocol_less_navigation_addresses():

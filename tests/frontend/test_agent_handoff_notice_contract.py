@@ -16,9 +16,14 @@ def test_handoff_notice_is_shared_and_rendered_before_message_body():
     component = _source("frontend/src/components/chat/AgentHandoffNotice.vue")
     assert 'event?.type !== "agent_handoff"' in reducer
     assert "已转交给" in component
+    embed_send = _source("frontend/src/composables/embed/useEmbedSendMessage.ts")
     for view_path in ("frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"):
         source = _source(view_path)
-        assert "applyAgentHandoffEvent" in source
+        if view_path.endswith("EmbedChat.vue"):
+            assert "useEmbedSendMessage(" in source
+            assert "applyAgentHandoffEvent" in embed_send
+        else:
+            assert "applyAgentHandoffEvent" in source
         notice_at = source.index("<AgentHandoffNotice")
         renderer_at = source.index("<MessageRenderer", notice_at)
         assert notice_at < renderer_at

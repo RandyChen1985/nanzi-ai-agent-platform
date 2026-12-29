@@ -244,14 +244,21 @@ def test_shared_chat_input_exposes_session_reasoning_submenu_contract():
 
 def test_embedchat_and_agentdebug_send_session_reasoning_overrides():
     embed_source = EMBED_CHAT.read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
     debug_source = AGENT_DEBUG.read_text(encoding="utf-8")
 
-    for source in (embed_source, debug_source):
-        assert "thinking_enable" in source
-        assert "reasoning_effort" in source
-        assert "update:thinking-enable-override" in source
-        assert "update:reasoning-effort-override" in source
-        assert "reset" in source and "ThinkingOverrides" in source
+    assert "useEmbedSendMessage(" in embed_source
+    assert "thinking_enable" in embed_send
+    assert "reasoning_effort" in embed_send
+    assert "update:thinking-enable-override" in embed_source
+    assert "update:reasoning-effort-override" in embed_source
+    assert "reset" in embed_source and "ThinkingOverrides" in embed_source
+
+    assert "thinking_enable" in debug_source
+    assert "reasoning_effort" in debug_source
+    assert "update:thinking-enable-override" in debug_source
+    assert "update:reasoning-effort-override" in debug_source
+    assert "reset" in debug_source and "ThinkingOverrides" in debug_source
 
 
 def test_chat_input_scrolls_to_selected_model_when_menu_opens():
@@ -401,10 +408,12 @@ def test_chat_input_and_embedchat_temperature_override_contract():
     assert "getTemperatureGuidance" in chat_input_source
 
     # EmbedChat 声明了 temperatureOverride 并绑定至 ChatInput 和 execution_options
+    embed_send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed_chat_source
     assert "const temperatureOverride = ref<number | null>(null);" in embed_chat_source
     assert ':temperature-override="temperatureOverride"' in embed_chat_source
     assert '@update:temperature-override="temperatureOverride = $event"' in embed_chat_source
-    assert "(body.execution_options as Record<string, unknown>).temperature = temperatureOverride.value;" in embed_chat_source
+    assert "(body.execution_options as Record<string, unknown>).temperature = options.temperatureOverride.value;" in " ".join(embed_send_source.split())
     assert "temperatureOverride.value = null;" in embed_chat_source
 
     # 温度大于 1 时的警示提示与高亮样式

@@ -18,6 +18,8 @@ pytestmark = pytest.mark.no_infrastructure
 
 CHAT = "frontend/src/views/Chat.vue"
 EMBED = "frontend/src/views/EmbedChat.vue"
+EMBED_HOST_BRIDGE = "frontend/src/composables/embed/useEmbedHostBridge.ts"
+EMBED_AUTH = "frontend/src/composables/embed/useEmbedAuth.ts"
 
 
 def _read(path: str) -> str:
@@ -68,70 +70,73 @@ def test_embedded_chat_no_longer_fires_portal_question_on_a_bare_timeout():
 
 
 def test_embedded_chat_queues_and_dedups_host_portal_question():
-    embed = _read(EMBED)
+    assert "useEmbedHostBridge(" in _read(EMBED)
+    bridge = _read(EMBED_HOST_BRIDGE)
 
-    assert "let pendingHostPortalQuestion:" in embed
-    assert "const handledHostPortalRequestIds = new Set<string>();" in embed
-    assert "if (handledHostPortalRequestIds.has(requestId)) return;" in embed
+    assert "let pendingHostPortalQuestion:" in bridge
+    assert "const handledHostPortalRequestIds = new Set<string>();" in bridge
+    assert "if (handledHostPortalRequestIds.has(requestId)) return;" in bridge
     # 宿主没给请求号时退回问题内容做幂等键，同一次握手重推不会发两次
-    assert "`host-portal-${query}`" in embed
+    assert "`host-portal-${query}`" in bridge
 
 
 def test_embedded_chat_flushes_after_host_init_finishes():
-    embed = _read(EMBED)
+    assert "useEmbedAuth(" in _read(EMBED)
+    auth = _read(EMBED_AUTH)
 
-    start = embed.index("const handleInitConfig = async")
-    end = embed.index("const applyHostInitConfig = async")
-    body = embed[start:end]
+    start = auth.index("const handleInitConfig = async")
+    end = auth.index("\n  };", start)
+    body = auth[start:end]
 
     assert "await applyHostInitConfig(data);" in body
     assert "finally {" in body
     # 放在 finally：认证失败的握手也要清空队列，别让旧问题滞留到下一次初始化
-    assert body.index("finally {") < body.index("void flushPendingHostPortalQuestion();")
+    assert body.index("finally {") < body.index("void options.flushPendingHostPortalQuestion();")
 
 
 def test_embedded_chat_waits_for_first_screen_history_before_sending():
     embed = _read(EMBED)
+    bridge = _read(EMBED_HOST_BRIDGE)
 
     # initChat 的首屏历史链要登记成信号，排队项才能等它落地
-    assert "initialHistorySettled = fetchConversationHistory(false, initGeneration)" in embed
-    assert "initialHistorySettled = Promise.resolve();" in embed
+    assert "setInitialHistorySettled(\n        fetchConversationHistory(false, initGeneration)" in embed
+    assert "setInitialHistorySettled(Promise.resolve());" in embed
     # 等待带超时上限：历史接口挂住时也不能把用户的点击吞掉
-    assert "HOST_PORTAL_QUESTION_HISTORY_WAIT_MS" in embed
-    assert "await waitInitialHistorySettled();" in embed
+    assert "HOST_PORTAL_QUESTION_HISTORY_WAIT_MS" in bridge
+    assert "await waitInitialHistorySettled();" in bridge
 
-    start = embed.index("const flushPendingHostPortalQuestion = async")
-    end = embed.index("const applyInitConfigPayload = (data: Record<string, any>) => {")
-    flush_body = embed[start:end]
+    start = bridge.index("const flushPendingHostPortalQuestion = async")
+    end = bridge.index("\n  };", start)
+    flush_body = bridge[start:end]
     # 顺序：先等历史落地，再交给统一的快捷提问入口
     assert flush_body.index("await waitInitialHistorySettled();") < flush_body.index(
-        "await handlePortalQuickQuestion(pending.query, pending.action);"
+        "await options.handlePortalQuickQuestion(pending.query, pending.action);"
     )
 
 
 def test_embedded_chat_drops_portal_question_when_auth_failed():
-    embed = _read(EMBED)
+    bridge = _read(EMBED_HOST_BRIDGE)
 
-    start = embed.index("const flushPendingHostPortalQuestion = async")
-    end = embed.index("const applyInitConfigPayload = (data: Record<string, any>) => {")
-    flush_body = embed[start:end]
+    start = bridge.index("const flushPendingHostPortalQuestion = async")
+    end = bridge.index("\n  };", start)
+    flush_body = bridge[start:end]
 
-    assert "if (!hasPermission.value) return;" in flush_body
+    assert "if (!options.getHasPermission()) return;" in flush_body
     # 队列先取出再判权限：认证失败时问题必须被丢弃，不能挂到下一次握手
     assert flush_body.index("pendingHostPortalQuestion = null;") < flush_body.index(
-        "if (!hasPermission.value) return;"
+        "if (!options.getHasPermission()) return;"
     )
 
 
 def test_embedded_chat_does_not_overwrite_user_draft_on_fill():
-    embed = _read(EMBED)
+    bridge = _read(EMBED_HOST_BRIDGE)
 
-    start = embed.index("const flushPendingHostPortalQuestion = async")
-    end = embed.index("const applyInitConfigPayload = (data: Record<string, any>) => {")
-    flush_body = embed[start:end]
+    start = bridge.index("const flushPendingHostPortalQuestion = async")
+    end = bridge.index("\n  };", start)
+    flush_body = bridge[start:end]
 
     # 「填入」只是写输入框：用户已开始打字时不能把草稿顶掉
-    assert 'pending.action === "fill" && hasUserComposerDraft()' in flush_body
+    assert 'pending.action === "fill" && options.hasUserComposerDraft()' in flush_body
     assert '"输入框已有内容，门户问题未填入"' in flush_body
 
 

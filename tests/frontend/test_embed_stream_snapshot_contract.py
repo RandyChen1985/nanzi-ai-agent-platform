@@ -18,10 +18,21 @@ pytestmark = pytest.mark.no_infrastructure
 
 MODULE_PATH = "frontend/src/utils/embedStreamSnapshot.ts"
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_RECOVERY = ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts"
+EMBED_SEND = ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts"
+EMBED_TYPES = ROOT / "frontend/src/types/embedChat.ts"
 
 
 def _embed_source() -> str:
     return EMBED_CHAT.read_text(encoding="utf-8")
+
+
+def _recovery_source() -> str:
+    return EMBED_RECOVERY.read_text(encoding="utf-8")
+
+
+def _send_source() -> str:
+    return EMBED_SEND.read_text(encoding="utf-8")
 
 
 def _call(expression: str):
@@ -220,27 +231,34 @@ return {
 
 
 def test_embed_chat_wires_snapshot_storage_helpers():
-    source = _embed_source()
-    assert 'from "@/utils/embedStreamSnapshot"' in source
-    assert "const streamSnapshotStorageKey = (" in source
-    assert "const persistStreamSnapshot = (" in source
-    assert "const maybePersistStreamSnapshot = (" in source
-    assert "const restoreEmbedStreamSnapshot = async (" in source
-    assert "const clearStreamSnapshot = (" in source
+    embed = _embed_source()
+    recovery = _recovery_source()
+    assert "useEmbedStreamRecovery(" in embed
+    assert 'from "@/utils/embedStreamSnapshot"' in recovery
+    assert "const streamSnapshotStorageKey = (" in embed
+    assert "const persistStreamSnapshot = (" in recovery
+    assert "const maybePersistStreamSnapshot = (" in recovery
+    assert "const restoreEmbedStreamSnapshot = async (" in recovery
+    assert "const clearStreamSnapshot = (" in embed
 
 
 def test_embed_chat_persists_stream_draft_on_throttle_and_force_on_unmount():
-    source = _embed_source()
+    embed = _embed_source()
+    send = _send_source()
+    recovery = _recovery_source()
+    assert "useEmbedSendMessage(" in embed
     # 流式过程中节流写入（正文/思考每次刷新都可能触发）
-    assert "maybePersistStreamSnapshot();" in source
+    assert "options.maybePersistStreamSnapshot();" in send
     # 卸载前强制写入一次，保证重建后能还原已输出的思考
-    assert "maybePersistStreamSnapshot(true);" in source
+    assert "maybePersistStreamSnapshot(true);" in embed
+    assert "maybePersistStreamSnapshot(true);" in recovery
 
 
 def test_embed_chat_restores_snapshot_after_history_load_and_clears_on_terminal():
-    source = _embed_source()
-    assert "restoreEmbedStreamSnapshot(initGeneration)" in source
-    assert "clearStreamSnapshot(conversationId.value);" in source
+    embed = _embed_source()
+    recovery = _recovery_source()
+    assert "restoreEmbedStreamSnapshot(initGeneration)" in embed
+    assert "options.clearStreamSnapshot(options.conversationId.value);" in recovery
 
 
 def test_build_keeps_replay_cursor():
@@ -344,7 +362,7 @@ return {
 
 
 def test_embed_chat_restores_interaction_state_from_snapshot():
-    source = _embed_source()
+    source = _recovery_source()
     assert "hasRestorableDraft" in source
     assert "pendingPermission:" in source
     assert "pendingExternalExecution:" in source
@@ -380,15 +398,17 @@ return {
 
 
 def test_embed_chat_does_not_persist_a_transient_client_transport_error():
-    source = _embed_source()
-    assert "stripClientStreamErrorSuffix(draft.content, draft.clientTransportErrorSuffix)" in source
-    assert "agentMsg.value.clientTransportErrorSuffix = transportErrorSuffix;" in source
-    assert "clientTransportErrorSuffix?: string;" in source
+    recovery = _recovery_source()
+    send = _send_source()
+    types = EMBED_TYPES.read_text(encoding="utf-8")
+    assert "stripClientStreamErrorSuffix(draft.content, draft.clientTransportErrorSuffix)" in recovery
+    assert "agentMsg.value.clientTransportErrorSuffix = transportErrorSuffix;" in send
+    assert "clientTransportErrorSuffix?: string;" in types
 
 
 def test_embed_chat_merges_resumable_card_snapshot_into_suspended_history_entry():
     """挂起轮已落库时刷新页面：同 trace_id 挂起历史必须与本地审批卡快照原地合并而非丢弃快照。"""
-    source = _embed_source()
+    source = _recovery_source()
     start = source.index("const restoreEmbedStreamSnapshot = async (")
     body = source[start : source.index("const restored: Message[] = [];", start)]
     assert "const existingSuspended = isSuspendedHistoryStatus(existingAgent.status);" in body
@@ -396,9 +416,14 @@ def test_embed_chat_merges_resumable_card_snapshot_into_suspended_history_entry(
     assert "snapshot.draft?.pendingExternalExecution" in body
     assert "existingAgent.pendingPermission =" in body
     assert "existingAgent.pendingExternalExecution =" in body
-    assert "reviveInterruptedResumeCards(existingAgent);" in body
+    # 挂起历史合并后必须先登记草稿，再统一经 armPendingRevive 核验服务端历史后才可复活。
+    assert "armPendingRevive(existingAgent);" in body
+    assert "reviveInterruptedResumeCards(existingAgent);" not in body
     # 纯等审批刷新（resumeOwned !== true）不得挂载 activeStreamDraft，避免触发无效事件重放清空已落库前半段。
     assert "if (snapshot.resumeOwned === true) {" in body
     resume_branch = body[body.index("if (snapshot.resumeOwned === true) {") :]
     assert "resumeOwned: true," in resume_branch
-    assert "activeStreamDraft = {" in resume_branch
+    assert "options.setActiveStreamDraft({" in resume_branch
+    assert resume_branch.index("options.setActiveStreamDraft({") < resume_branch.index(
+        "armPendingRevive(existingAgent);"
+    )

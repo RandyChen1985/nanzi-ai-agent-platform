@@ -42,7 +42,10 @@ def test_embedchat_resolves_instance_before_restoring_a_conversation():
     assert "pendingUrlTokenInitTimer = window.setTimeout" in source
     assert "let conversationInitializationGeneration = 0;" in source
     assert "const initGeneration = conversationInitializationGeneration;" in source
-    assert "if (initGeneration !== conversationInitializationGeneration) return;" in source
+    assert (
+        "if (embedUnmounted || initGeneration !== conversationInitializationGeneration) "
+        'return "superseded";'
+    ) in source
     assert "conversationInitializationGeneration += 1;" in source
     assert "fetchConversationHistory(false, initGeneration)" in source
     assert "expectedInitializationGeneration !== conversationInitializationGeneration" in source
@@ -84,10 +87,13 @@ def test_embedchat_passes_current_conversation_to_message_renderer():
 
 def test_embedchat_normalizes_instance_ids_before_postmessage_filtering():
     source = _source(EMBED_CHAT)
+    bridge = _source(ROOT / "frontend/src/composables/embed/useEmbedHostBridge.ts")
 
-    assert "const messageInstanceId = normalizeEmbedInstanceId(data.instance_id);" in source
-    assert "messageInstanceId !== config.instanceId" in source
+    assert "useEmbedHostBridge(" in source
+    assert "const messageInstanceId = options.normalizeEmbedInstanceId(data.instance_id);" in bridge
+    assert "messageInstanceId !== options.config.instanceId" in bridge
     assert "normalized.length <= 128" not in source
+    assert "normalized.length <= 128" not in bridge
 
 
 def test_mainline_chat_keeps_legacy_init_config_without_instance_id():

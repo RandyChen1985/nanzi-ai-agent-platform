@@ -33,6 +33,7 @@ const path = require("path");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const EMBED_CHAT_PATH = path.join(REPO_ROOT, "frontend", "src", "views", "EmbedChat.vue");
+const EMBED_SEND_PATH = path.join(REPO_ROOT, "frontend", "src", "composables", "embed", "useEmbedSendMessage.ts");
 
 const DUPLICATE_BODY_GUARD_CHARS = 32; // 与 frontend/src/utils/agentscopeSseHandlers.ts 保持一致
 
@@ -594,22 +595,28 @@ function verifySourceContract(check) {
     check(false, `EmbedChat.vue must exist at ${EMBED_CHAT_PATH}`);
     return;
   }
-  const content = fs.readFileSync(EMBED_CHAT_PATH, "utf8");
+  if (!fs.existsSync(EMBED_SEND_PATH)) {
+    check(false, `useEmbedSendMessage.ts must exist at ${EMBED_SEND_PATH}`);
+    return;
+  }
+  const embedView = fs.readFileSync(EMBED_CHAT_PATH, "utf8");
+  check(embedView.includes("useEmbedSendMessage("), "EmbedChat.vue must wire useEmbedSendMessage");
+  const content = fs.readFileSync(EMBED_SEND_PATH, "utf8");
   for (const [marker, label] of SOURCE_MARKERS) {
-    check(content.includes(marker), `EmbedChat.vue is missing ${label}: ${JSON.stringify(marker)}`);
+    check(content.includes(marker), `useEmbedSendMessage.ts is missing ${label}: ${JSON.stringify(marker)}`);
   }
 
   // flushContentBuffer 必须在流失效函数自身的 try/catch/finally 三条结束路径上都可被调用。
   const streamStart = content.indexOf("let isChatStreamDone = false;");
-  const streamEnd = content.indexOf("const BOTTOM_THRESHOLD_PX", streamStart);
-  check(streamStart >= 0 && streamEnd > streamStart, "EmbedChat.vue stream loop region must be locatable");
+  const streamEnd = content.indexOf("const sendSandboxHealthReport", streamStart);
+  check(streamStart >= 0 && streamEnd > streamStart, "useEmbedSendMessage.ts stream loop region must be locatable");
   const streamRegion = streamStart >= 0 && streamEnd > streamStart ? content.slice(streamStart, streamEnd) : "";
   check(/} catch \(e: any\) \{[\s\S]*?flushContentBuffer\(\);/.test(streamRegion),
-    "EmbedChat.vue stream catch block must call flushContentBuffer()");
+    "useEmbedSendMessage.ts stream catch block must call flushContentBuffer()");
   check(/} finally \{[\s\S]*?flushContentBuffer\(\);/.test(streamRegion),
-    "EmbedChat.vue stream finally block must call flushContentBuffer()");
+    "useEmbedSendMessage.ts stream finally block must call flushContentBuffer()");
   check(/for \(const dataStr of sseLineParser\.flush\(\)\)[\s\S]*?flushContentBuffer\(\);/.test(streamRegion),
-    "EmbedChat.vue must flush the buffer after sseLineParser.flush()");
+    "useEmbedSendMessage.ts must flush the buffer after sseLineParser.flush()");
 }
 
 // ---------------------------------------------------------------------------

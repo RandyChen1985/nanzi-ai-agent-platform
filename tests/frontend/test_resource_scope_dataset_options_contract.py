@@ -8,7 +8,9 @@ def _source(rel: str) -> str:
 
 
 def test_embed_resource_scope_loads_accessible_dataset_options():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    embed_source = _source("frontend/src/views/EmbedChat.vue")
+    assert "useEmbedResourceScope" in embed_source
+    source = _source("frontend/src/composables/embed/useEmbedResourceScope.ts")
     assert "/api/portal/metadata/datasets/accessible" in source
     assert "axios.get('/api/portal/metadata/datasets')" not in source or "datasets/accessible" in source
     # 会话资源候选列表不再走重的全量 metadata 列表

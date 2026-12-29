@@ -22,7 +22,9 @@ def test_embed_defines_conversation_routing_helpers():
 
 def test_switching_conversation_restores_its_routing():
     source = _embed()
-    assert "void loadConversationRouting(target);" in source
+    history_source = (ROOT / "frontend/src/composables/embed/useEmbedHistory.ts").read_text(encoding="utf-8")
+    assert "useEmbedHistory(" in source
+    assert "void options.loadConversationRouting(target);" in history_source
     assert "await loadConversationRouting(conversationId.value);" in source
 
 

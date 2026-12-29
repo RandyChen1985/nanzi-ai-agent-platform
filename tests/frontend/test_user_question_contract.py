@@ -140,7 +140,9 @@ def test_cards_collapsible_and_toggle_contract():
     assert "expanded" in biz_card
 
     # EmbedChat 与 AgentDebug 中的工具确认框与外部执行框折叠支持
-    assert "msg.pendingPermission.expanded" in embed
+    embed_actions = (ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts").read_text(encoding="utf-8")
+    assert "useEmbedInteractiveActions(" in embed
+    assert "msg.pendingPermission.expanded" in embed_actions
     assert "msg.pendingExternalExecution.expanded" in embed
     assert "msg.pendingPermission.expanded" in debug
     assert "msg.pendingExternalExecution.expanded" in debug
@@ -219,19 +221,32 @@ def test_card_emits_option_action_without_swallowing_submit():
 
 
 @pytest.mark.parametrize(
-    "page", ["frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"]
+    "page, actions_file, open_call",
+    [
+        (
+            "frontend/src/views/EmbedChat.vue",
+            "frontend/src/composables/embed/useEmbedInteractiveActions.ts",
+            "void options.openKnowledgePortal();",
+        ),
+        (
+            "frontend/src/views/AgentDebug.vue",
+            "frontend/src/views/AgentDebug.vue",
+            "void openKnowledgePortal();",
+        ),
+    ],
 )
-def test_pages_wire_option_action_to_knowledge_portal(page):
+def test_pages_wire_option_action_to_knowledge_portal(page, actions_file, open_call):
     """「我自己指定」点了就该把知识库门户拉出来，省得用户自己找入口。"""
-    source = (ROOT / page).read_text(encoding="utf-8")
+    page_source = (ROOT / page).read_text(encoding="utf-8")
+    source = (ROOT / actions_file).read_text(encoding="utf-8")
 
-    assert '@option-action="handleUserQuestionOptionAction"' in source
+    assert '@option-action="handleUserQuestionOptionAction"' in page_source
     assert "function handleUserQuestionOptionAction(action: string)" in source
     handler = source[source.index("function handleUserQuestionOptionAction"):]
-    handler = handler[: handler.index("\n}") + 2]
+    handler = handler[: handler.index("\n  }") + 4] if actions_file != page else handler[: handler.index("\n}") + 2]
     assert 'action === "open_dataset_picker"' in handler
     # 必须走统一入口：它才会 await fetchDatasets()，只翻开关会得到空面板
-    assert "void openKnowledgePortal();" in handler
+    assert open_call in handler
     assert "showKnowledgePortal.value = true" not in handler
 
 

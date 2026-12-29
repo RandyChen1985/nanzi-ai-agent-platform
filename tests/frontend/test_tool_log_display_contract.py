@@ -22,14 +22,16 @@ def test_tool_log_display_exposes_golden_report_helpers():
 
 def test_embed_chat_message_level_golden_report_button():
     source = _source("frontend/src/views/EmbedChat.vue")
+    saved_report = _source("frontend/src/composables/embed/useEmbedSavedReport.ts")
 
+    assert "useEmbedSavedReport(" in source
     assert "canSaveGoldenReportFromMessage(msg)" in source
     assert "handleSaveReportFromMessage(msg)" in source
     # 按钮文案与 saveReport 事件入口已抽到 MessageActionMenus 子组件（见 c1d5f563）
     assert '@save-report="handleSaveReportFromMessage(msg)"' in source
     assert "添加固化报表" in _source("frontend/src/components/chat/MessageActionMenus.vue")
     assert "resolveSavableSqlFromMessage(msg)" in source
-    assert "parseRequirementAnalysisFromMessage(agentMessage)" in source
+    assert "parseRequirementAnalysisFromMessage(agentMessage)" in saved_report
 
 
 def test_agent_debug_message_level_golden_report_button():

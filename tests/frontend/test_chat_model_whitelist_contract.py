@@ -64,9 +64,11 @@ def test_chat_rejection_copy_is_wired_on_both_sides():
     """后端 detail 与前端 403 判定共用同一文案子串——改文案会同时红，不会静默失效。"""
     chat = (ROOT / "app/api/v1/endpoints/chat.py").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
     assert "该模型不在你的可用范围内" in chat
-    assert 'errorMessage.includes("可用范围")' in embed
+    assert "useEmbedSendMessage(" in embed
+    assert 'errorMessage.includes("可用范围")' in embed_send
 
 
 def test_switch_visibility_no_longer_depends_on_agent_selection():

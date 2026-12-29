@@ -66,30 +66,43 @@ return { afterOld, afterNew, stopped: controller.isPolling() === false };
 
 
 def test_both_chat_surfaces_refresh_remote_status_on_visibility_and_bind_busy_states():
-    for relative_path in (
-        "frontend/src/views/EmbedChat.vue",
-        "frontend/src/views/AgentDebug.vue",
-    ):
-        source = (ROOT / relative_path).read_text(encoding="utf-8")
-        assert "useConversationRunStatus" in source
-        assert "run-status" in source
-        assert "refreshCurrentRunStatus" in source
-        assert "visibilitychange" in source
-        # 输入区绑定的是「本轮是否还占着输入」的 busy 判定，而不是后端锁真相：
-        # 锁真相要在输出完成后继续驱动恢复收敛，不能被输入解锁一并抹掉。
-        if relative_path.endswith("EmbedChat.vue"):
-            # EmbedChat 额外用 recoveryLocking 兜住「运行态未知但仍有未收敛草稿」的窗口。
-            # 实现又把 pendingPermissionLocking 并进 busy：确认卡挂起时这一轮已停下，
-            # 只看 isProcessing / remoteRunBusy 会把输入区误判成空闲。
-            assert (
-                ':is-processing="isProcessing || remoteRunBusy || recoveryLocking || pendingPermissionLocking"'
-                in source
-            )
-            assert "if (isProcessing.value || remoteRunBusy.value || recoveryLocking.value || pendingPermissionLocking.value) return;" in source
-        else:
-            assert ':is-processing="isProcessing || remoteRunBusy || pendingPermissionLocking"' in source
-            assert "if (isProcessing.value || remoteRunBusy.value || pendingPermissionLocking.value) return;" in source
-        assert ':is-submitting="sendLocked"' in source
+    embed_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    embed_recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    assert "useConversationRunStatus" in embed_source
+    assert "run-status" in embed_source
+    assert "refreshCurrentRunStatus" in embed_source
+    assert "useEmbedStreamRecovery(" in embed_source
+    assert "useEmbedSendMessage(" in embed_source
+    assert "visibilitychange" in embed_recovery
+    assert (
+        ':is-processing="isProcessing || remoteRunBusy || recoveryLocking || pendingPermissionLocking"'
+        in embed_source
+    )
+    normalized_send = " ".join(embed_send.split())
+    assert "options.isProcessing.value || options.remoteRunBusy.value || options.recoveryLocking.value || options.pendingPermissionLocking.value" in normalized_send
+    send_start = embed_send.index("const sendMessageInternal = async")
+    send_body = " ".join(
+        embed_send[
+            send_start : embed_send.index("options.dropPendingQuickSend();", send_start)
+        ].split()
+    )
+    assert (
+        "if ( (!content && files.length === 0) || options.isProcessing.value "
+        "|| options.remoteRunBusy.value || options.recoveryLocking.value "
+        "|| options.pendingPermissionLocking.value ) { return; }"
+        in send_body
+    ), "busy 早退守卫被退化成了表达式存在性检查，必须锁住控制流"
+    assert ':is-submitting="sendLocked"' in embed_source
+
+    debug_source = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
+    assert "useConversationRunStatus" in debug_source
+    assert "run-status" in debug_source
+    assert "refreshCurrentRunStatus" in debug_source
+    assert "visibilitychange" in debug_source
+    assert ':is-processing="isProcessing || remoteRunBusy || pendingPermissionLocking"' in debug_source
+    assert "if (isProcessing.value || remoteRunBusy.value || pendingPermissionLocking.value) return;" in debug_source
+    assert ':is-submitting="sendLocked"' in debug_source
 
 
 def test_mark_output_completed_keeps_lock_truth_alive_for_recovery():
@@ -217,13 +230,19 @@ return {
 
 def test_embed_chat_focuses_desktop_input_only_after_all_busy_states_clear():
     source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedSendMessage(" in source
     assert "const focusChatInputWhenReady = () =>" in source
     assert "if (isMobile.value || isProcessing.value || remoteRunBusy.value || recoveryLocking.value || pendingPermissionLocking.value || sendLocked.value) return;" in source
     assert "watch([isProcessing, remoteRunBusy, sendLocked], focusChatInputWhenReady);" in source
     assert "nextTick(() => chatInputRef.value?.focus());" in source
 
-    completion_block = source[source.index("isProcessing.value = false;", source.index("const sendMessageInternal")):source.index("const BOTTOM_THRESHOLD_PX")]
+    completion_start = send_source.index(
+        "options.isProcessing.value =",
+        send_source.index("const sendMessageInternal"),
+    )
+    completion_block = send_source[completion_start:send_source.index("const sendSandboxHealthReport")]
     assert "chatInputRef.value?.focus()" not in completion_block
 
 
@@ -286,15 +305,16 @@ def test_resume_flow_run_status_triggers_completion_finalization_on_both_surface
     该函数此前未处理 run_status，导致恢复后 Stall 计时与“进行中/已完成”文案失收（Bug-17）。
     必须在两个聊天表面的 applyPermissionStreamEvent 内补齐完成收尾。
     """
-    for relative_path in (
-        "frontend/src/views/EmbedChat.vue",
-        "frontend/src/views/AgentDebug.vue",
+    assert "useEmbedInteractiveActions(" in (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    for relative_path, mark_call in (
+        ("frontend/src/composables/embed/useEmbedInteractiveActions.ts", "options.markOutputCompleted()"),
+        ("frontend/src/views/AgentDebug.vue", "markOutputCompleted()"),
     ):
         source = (ROOT / relative_path).read_text(encoding="utf-8")
         fn_start = source.index("const applyPermissionStreamEvent")
-        region = source[fn_start : fn_start + 3000]
+        region = source[fn_start : fn_start + 3200]
         assert 'type === "run_status"' in region, f"{relative_path} 恢复流未处理 run_status"
-        assert "markOutputCompleted()" in region, f"{relative_path} 恢复流未做完成收尾"
+        assert mark_call in region, f"{relative_path} 恢复流未做完成收尾"
         assert 'data.status === "success"' in region, f"{relative_path} 恢复流未按 success 状态收尾"
 
 

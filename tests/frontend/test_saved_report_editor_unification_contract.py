@@ -35,16 +35,22 @@ def test_shared_report_editor_accepts_ai_draft_and_keeps_context_read_only():
 
 
 def test_ai_saved_report_draft_inherits_source_from_the_message_context():
-    for path in ("frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"):
+    assert "useEmbedSavedReport" in _read("frontend/src/views/EmbedChat.vue")
+    targets = (
+        ("frontend/src/composables/embed/useEmbedSavedReport.ts", "const openEditReportModal"),
+        ("frontend/src/views/AgentDebug.vue", "const handleSaveReportFromMessage"),
+    )
+    for path, end_marker in targets:
         source = _read(path)
         start = source.index("const openSaveReportModal")
-        end = source.index("const handleSaveReportFromMessage", start)
+        end = source.index(end_marker, start)
         block = source[start:end]
 
         assert "resolveSavedReportSourceContext(agentMessage)" in block
         assert "data_source: sourceContext.data_source" in block
         assert "dataset_name: sourceContext.dataset_name" in block
         assert "data_source: 'default_clickhouse'" not in block
+        assert 'data_source: "default_clickhouse"' not in block
 
 
 def test_report_editor_does_not_silently_fallback_when_ai_source_cannot_be_matched():

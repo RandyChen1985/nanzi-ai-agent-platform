@@ -29,18 +29,20 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_AUTH = ROOT / "frontend/src/composables/embed/useEmbedAuth.ts"
 
 COOKIE_FALLBACK = 'credentials: "include"'
 # 守卫只看「本次是否显式下发了凭据」：存储令牌被拒时要允许回落 Cookie。
-CLEAR_TOKEN_GUARD = "if (!config.token) {"
-STORED_CREDENTIAL_MARKER = "const storedSessionCredential = readEmbedSession();"
+CLEAR_TOKEN_GUARD = "if (!options.config.token) {"
+STORED_CREDENTIAL_MARKER = "const storedSessionCredential = options.readEmbedSession();"
 
 
 def _validate_token_body() -> str:
-    """截取 validateToken 函数体（到下一个顶层函数 initChat 为止）。"""
-    source = EMBED_CHAT.read_text(encoding="utf-8")
-    start = source.index("const validateToken = async")
-    end = source.index("const initChat = async", start)
+    """截取 validateToken 函数体（到下一个顶层函数 applyHostInitConfig 为止）。"""
+    assert "useEmbedAuth(" in EMBED_CHAT.read_text(encoding="utf-8")
+    source = EMBED_AUTH.read_text(encoding="utf-8")
+    start = source.index("const validateTokenCore = async")
+    end = source.index("const applyHostInitConfig = async", start)
     return source[start:end]
 
 

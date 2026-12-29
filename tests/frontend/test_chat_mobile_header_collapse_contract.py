@@ -93,7 +93,9 @@ def test_gesture_hotspots_do_not_cover_the_widget_header_controls():
     # 宿主的标题栏热区必须保持移除（回归判据）
     assert "left: 64px; right: 64px; top: 0; height: 48px;" not in chat
     # 双击能力不能跟着丢：挂件接管判定，宿主转发
-    assert '@click="handleHeaderTap"' in embed
+    embed_header = (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
+    assert '@header-tap="handleHeaderTap"' in embed
+    assert "@click=\"emit('header-tap', $event)\"" in embed_header
     assert "data.type === 'TOGGLE_TOPBAR'" in chat
     assert "new CustomEvent('nanzi-mobile-topbar-toggle')" in chat
     # 左缘：铺满整条边缘（用户要从最边缘起手），但纵向让开挂件标题栏的 ◧

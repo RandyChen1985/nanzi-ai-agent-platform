@@ -62,5 +62,7 @@ def test_project_conversation_path_uses_the_same_reset():
 
 def test_deleting_current_conversation_uses_the_same_reset():
     """生成中删掉当前会话，同样会把新会话的输入框留锁。"""
-    delete_group = _source().split("const confirmDeleteGroup")[1][:1500]
-    assert f"{ENTRY}()" in delete_group, "删除当前会话路径漏了停流，输入框会留锁"
+    assert "useEmbedHistory(" in _source()
+    history_source = (ROOT / "frontend/src/composables/embed/useEmbedHistory.ts").read_text(encoding="utf-8")
+    delete_group = history_source.split("const confirmDeleteGroup")[1][:1500]
+    assert f"options.{ENTRY}()" in delete_group, "删除当前会话路径漏了停流，输入框会留锁"

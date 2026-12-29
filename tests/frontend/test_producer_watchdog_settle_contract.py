@@ -15,6 +15,8 @@ import pytest
 pytestmark = pytest.mark.no_infrastructure
 
 EMBED = Path("frontend/src/views/EmbedChat.vue")
+EMBED_INTERACTIVE = Path("frontend/src/composables/embed/useEmbedInteractiveActions.ts")
+EMBED_SEND = Path("frontend/src/composables/embed/useEmbedSendMessage.ts")
 AGENT_DEBUG = Path("frontend/src/views/AgentDebug.vue")
 
 
@@ -24,21 +26,27 @@ def _read(path: Path) -> str:
 
 def test_error_frame_marks_message_status():
     embed = _read(EMBED)
+    interactive = _read(EMBED_INTERACTIVE)
     debug = _read(AGENT_DEBUG)
 
-    assert '(msg as any).status = "error";' in embed
+    assert "useEmbedInteractiveActions(" in embed
+    assert '(msg as any).status = "error";' in interactive
     assert '(agentMsg.value as any).status = "error";' in debug
 
 
 def test_stream_finalize_uses_error_settle_status():
     embed = _read(EMBED)
+    interactive = _read(EMBED_INTERACTIVE)
+    send = _read(EMBED_SEND)
     debug = _read(AGENT_DEBUG)
 
+    assert "useEmbedInteractiveActions(" in embed
+    assert "useEmbedSendMessage(" in embed
     # 两处恢复流（外部执行 / 权限确认）
-    assert embed.count('(msg as any).status === "error" ? "error" : "success"') == 2
+    assert interactive.count('(msg as any).status === "error" ? "error" : "success"') == 2
     # 主流收尾
     assert (
-        embed.count('(agentMsg.value as any).status === "error" ? "error" : "success"')
+        send.count('(agentMsg.value as any).status === "error" ? "error" : "success"')
         == 1
     )
     # 调试台收尾
@@ -54,14 +62,14 @@ def test_recovery_stream_error_frame_actually_hits_the_fallback_branch():
     因此仅给 dispatch 分支加 status 不够——恢复流真正的 error 处理在后面的
     ``else if (data.type === "error")`` 里；漏掉它，看门狗补的帧仍然落定不了。
     """
-    embed = _read(EMBED)
+    interactive = _read(EMBED_INTERACTIVE)
     debug = _read(AGENT_DEBUG)
 
-    assert '} else if (data.type === "error") {\n    (msg as any).status = "error";' in embed
+    assert '} else if (data.type === "error") {\n      (msg as any).status = "error";' in interactive
     assert 'if (data.type === "error" || data.status === "error") {' in debug
 
 
 def test_run_status_error_also_settles_as_error():
     """恢复流末尾的 run_status 报错时，流本身是正常结束的，也要按错误落定。"""
-    for source in (_read(EMBED), _read(AGENT_DEBUG)):
+    for source in (_read(EMBED_INTERACTIVE), _read(EMBED_SEND), _read(AGENT_DEBUG)):
         assert 'data.status === "error" || data.status === "failed"' in source

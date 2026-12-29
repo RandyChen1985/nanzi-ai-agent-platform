@@ -143,9 +143,13 @@ def test_banner_visibility_requires_all_three_conditions():
 # --- ④ 文案指向 Ticket 模式 ---
 
 
+def _header_source() -> str:
+    return (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
+
+
 def test_banner_copy_points_to_ticket_mode():
     """提示必须明确迁移目标：Ticket 模式。"""
-    source = _source()
+    source = _header_source()
     banner_start = source.index("showLegacyTokenHint")
     banner_section = source[banner_start : banner_start + 3000]
 
@@ -158,7 +162,7 @@ def test_banner_copy_tells_user_to_contact_developer():
     只有「联系开发人员」是终端用户真正能做的事；技术细节（接口地址、参数名）
     对他无意义，反而会拉长横幅、挤占嵌入页高度。
     """
-    source = _source()
+    source = _header_source()
     banner_start = source.index("showLegacyTokenHint")
     banner_section = source[banner_start : banner_start + 3000]
 
@@ -170,7 +174,7 @@ def test_banner_copy_stays_concise():
 
     这里限定横幅正文的整体长度，防止后续改文案时又加回技术细节。
     """
-    source = _source()
+    source = _header_source()
     banner_start = source.index("showLegacyTokenHint")
     banner_section = source[banner_start : banner_start + 3000]
 
@@ -190,7 +194,7 @@ def test_banner_copy_stays_concise():
 
 def test_banner_copy_does_not_leak_technical_endpoint_details():
     """终端用户向的提示不应包含接口地址等实现细节。"""
-    source = _source()
+    source = _header_source()
     banner_start = source.index("showLegacyTokenHint")
     banner_section = source[banner_start : banner_start + 3000]
 

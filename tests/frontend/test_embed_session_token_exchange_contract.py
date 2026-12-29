@@ -14,7 +14,8 @@ pytestmark = pytest.mark.no_infrastructure
 
 def test_frontend_prefers_issued_session_token():
     """校验成功后必须优先采用后端换发的会话令牌，而非传入的长期 API Key。"""
-    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    assert "useEmbedAuth(" in (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
 
     assert 'issuedSessionToken = String(response.data.data?.session_token || "")' in source
     assert "syncValidatedCredentials(issuedSessionToken || key)" in source
@@ -53,14 +54,14 @@ def test_init_config_without_token_falls_back_to_cookie_auth():
     父页（Chat.vue）不再向 iframe 下发凭据——会话凭据在 HttpOnly Cookie 里，JS 读不到。
     若此处直接 return，子页不会执行 initChat，会永远停在骨架屏。
     """
-    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
-    handler = source.split("const handleInitConfig", 1)[1].split("const handlePostMessage", 1)[0]
+    source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
+    handler = source.split("const applyHostInitConfig", 1)[1].split("const handleInitConfig", 1)[0]
     missing_branch = handler.split("if (!incomingToken) {", 1)[1].split(
-        "config.token = incomingToken;", 1
+        "options.config.token = incomingToken;", 1
     )[0]
 
     # 非 strict 分支必须继续初始化（走 Cookie 校验）
-    assert "await initChat();" in missing_branch
+    assert "await options.initChat();" in missing_branch
     # strict 调试模式仍必须显式失败，不得静默回落到 Cookie
     assert "if (strict) {" in missing_branch
     assert 'reason: "missing_token"' in missing_branch

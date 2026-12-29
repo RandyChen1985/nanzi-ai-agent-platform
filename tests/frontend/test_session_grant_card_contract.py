@@ -49,14 +49,17 @@ def test_permission_payload_carries_session_grant_support():
 
 
 def test_chat_pages_send_scope_and_revoke_grants():
-    for page in ("frontend/src/views/AgentDebug.vue", "frontend/src/views/EmbedChat.vue"):
-        source = _read(page)
+    embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_actions = _read("frontend/src/composables/embed/useEmbedInteractiveActions.ts")
+    debug = _read("frontend/src/views/AgentDebug.vue")
+    assert "useEmbedInteractiveActions(" in embed
 
-        assert "scope: \"once\" | \"session\" = \"once\"" in source
-        assert "JSON.stringify({ confirmed, scope })" in source
-        assert "@revoke=\"revokeSessionPermission(msg)\"" in source
-        assert "/api/v1/chat/permissions/grants/" in source
-        assert 'method: "DELETE"' in source
+    for page_source, actions_source in ((debug, debug), (embed, embed_actions)):
+        assert "scope: \"once\" | \"session\" = \"once\"" in actions_source
+        assert "JSON.stringify({ confirmed, scope })" in actions_source
+        assert "@revoke=\"revokeSessionPermission(msg)\"" in page_source
+        assert "/api/v1/chat/permissions/grants/" in actions_source
+        assert 'method: "DELETE"' in actions_source
 
 
 def test_timeline_marks_auto_approved_tool_calls():
@@ -71,8 +74,11 @@ def test_timeline_marks_auto_approved_tool_calls():
 def test_run_status_keeps_the_session_scope_marker():
     """恢复流末尾的 run_status 不能把「本会话已允许」抹成单次允许，否则撤销入口消失。"""
 
-    for page in ("frontend/src/views/AgentDebug.vue", "frontend/src/views/EmbedChat.vue"):
-        source = _read(page)
+    for path in (
+        "frontend/src/views/AgentDebug.vue",
+        "frontend/src/composables/embed/useEmbedInteractiveActions.ts",
+    ):
+        source = _read(path)
 
         assert 'msg.pendingPermission.status === "approved_session"' in source
 
@@ -80,9 +86,10 @@ def test_run_status_keeps_the_session_scope_marker():
 def test_embed_revives_interrupted_session_approved_cards():
     """恢复轮被刷新打断时，approved_session 也要能复活成待确认，否则卡片永久卡住。"""
 
-    embed = _read("frontend/src/views/EmbedChat.vue")
+    assert "useEmbedStreamRecovery(" in _read("frontend/src/views/EmbedChat.vue")
+    recovery = _read("frontend/src/composables/embed/useEmbedStreamRecovery.ts")
 
-    revive_at = embed.find("const reviveInterruptedResumeCards")
+    revive_at = recovery.find("const reviveInterruptedResumeCards")
     assert revive_at >= 0
-    revive_body = embed[revive_at : revive_at + 800]
+    revive_body = recovery[revive_at : revive_at + 800]
     assert 'permission.status === "approved_session"' in revive_body

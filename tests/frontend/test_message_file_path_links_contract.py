@@ -82,7 +82,8 @@ def test_message_renderer_verifies_workspace_paths_before_rendering_open_links()
     assert "'.jsonl'" in _source("frontend/src/utils/documentPreviewFormats.ts")
     # 登出/换号与 EmbedChat 切凭据时同步清空内存缓存，杜绝跨身份串缓存
     assert "clearWorkspacePathExistsCache()" in _source("frontend/src/utils/userSession.ts")
-    assert "clearWorkspacePathExistsCache()" in _source("frontend/src/views/EmbedChat.vue")
+    assert "useEmbedAuth(" in _source("frontend/src/views/EmbedChat.vue")
+    assert "clearWorkspacePathExistsCache()" in _source("frontend/src/composables/embed/useEmbedAuth.ts")
 
     # 已登录宿主传递 conversation-id，流式宿主补传 is-streaming
     for host in (

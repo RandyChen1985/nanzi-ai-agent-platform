@@ -20,12 +20,13 @@ def test_token_format_usage_functions_exist_in_utils():
 
 def test_embed_chat_uses_database_icon_and_compact_token_usage():
     content = _read("frontend/src/views/EmbedChat.vue")
+    helpers = _read("frontend/src/utils/embed/messageHelpers.ts")
 
     # Should have the new database icon and label
     assert "<span>用量 {{ getMessageTokenAmount(msg) }}</span>" in content
     assert "getMessageTokenTooltip(msg)" in content
-    assert "formatTokenUsageAmount" in content
-    assert "formatTokenUsageTooltip" in content
+    assert "formatTokenUsageAmount" in helpers
+    assert "formatTokenUsageTooltip" in helpers
 
     # Should have the database cylinder SVG
     assert '<ellipse cx="12" cy="5" rx="9" ry="3"' in content

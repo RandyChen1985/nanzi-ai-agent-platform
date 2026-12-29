@@ -101,12 +101,17 @@ def test_both_embed_views_report_themselves():
 
 
 def test_embedchat_handles_open_account_by_spa_navigation():
-    source = _normalized("frontend/src/views/EmbedChat.vue")
+    embed = _normalized("frontend/src/views/EmbedChat.vue")
+    bridge = _normalized("frontend/src/composables/embed/useEmbedHostBridge.ts")
 
-    assert 'case "OPEN_ACCOUNT":' in source
-    branch = source[source.index('case "OPEN_ACCOUNT":') : source.index('case "OPEN_ACCOUNT":') + 400]
-    assert 'router.push({ name: "EmbedPersonal" })' in branch
-    # 不能靠改 iframe src / location 跳转：那会重载挂件，对话上下文全丢
+    assert "useEmbedHostBridge(" in embed
+    assert 'case "OPEN_ACCOUNT":' in bridge
+    branch = bridge[bridge.index('case "OPEN_ACCOUNT":') : bridge.index('case "OPEN_ACCOUNT":') + 400]
+    assert "options.onOpenAccount();" in branch
+    # EmbedChat 侧通过 SPA 路由切换，不改 window.location 重载挂件
+    on_open = embed[embed.index("onOpenAccount:") : embed.index("onOpenAccount:") + 200]
+    assert 'router.push({ name: "EmbedPersonal" })' in on_open
+    assert "window.location" not in on_open
     assert "window.location" not in branch
 
 

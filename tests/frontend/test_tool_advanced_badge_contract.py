@@ -230,12 +230,14 @@ def test_legacy_logs_path_also_carries_timeout():
     调试页推入。只修「更新」那一处，pending 行仍然拿不到值。
     """
     embed = _source(EMBED)
+    embed_send = _source(Path("frontend/src/composables/embed/useEmbedSendMessage.ts"))
     debug = _source(DEBUG)
 
+    assert "useEmbedSendMessage(" in embed
     # 更新已有条目
-    assert "timeout_seconds:\n        (data.timeout_seconds as number | undefined) ?? currentLog.timeout_seconds" in embed
+    assert "timeout_seconds:\n          (data.timeout_seconds as number | undefined) ?? currentLog.timeout_seconds" in embed_send
     # 首次推入（pending 态，分母就在这一步）
-    assert "timeout_seconds:\n      (data.timeout_seconds as number | undefined) ?? null" in embed
-    assert "msg.logs.push({" in embed
+    assert "timeout_seconds:\n        (data.timeout_seconds as number | undefined) ?? null" in embed_send
+    assert "msg.logs.push({" in embed_send
     # 调试页同口径
     assert "timeout_seconds: (data.timeout_seconds as number | undefined) ?? null" in debug

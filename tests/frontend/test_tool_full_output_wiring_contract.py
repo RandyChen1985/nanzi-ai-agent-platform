@@ -100,8 +100,9 @@ def test_upsert_updates_fields_on_existing_node():
 
 
 def test_msg_logs_path_also_carries_fields():
-    chat = _read(EMBED)
-    assert chat.count("details_truncated") >= 2, "msg.logs 的新建与更新两条路径都要写"
+    assert "useEmbedSendMessage(" in _read(EMBED)
+    send = _read(ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts")
+    assert send.count("details_truncated") >= 2, "msg.logs 的新建与更新两条路径都要写"
 
 
 def test_snapshot_keeps_tool_name_and_marks_second_pass_truncation():

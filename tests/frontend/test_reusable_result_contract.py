@@ -152,8 +152,11 @@ def test_continue_analysis_buttons_use_neutral_visual_treatment():
 
 
 def test_chat_views_handle_server_terminal_status_before_done():
-    for source_path in (EMBED, ROOT / "frontend/src/views/AgentDebug.vue"):
-        source = source_path.read_text(encoding="utf-8")
+    embed_view = EMBED.read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    debug = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed_view
+    for source in (embed_send, debug):
         assert 'data.type === "run_status"' in source
         assert "data.status === \"success\"" in source
         assert "markOutputCompleted()" in source
@@ -286,19 +289,24 @@ def test_output_availability_failures_clear_stale_session_counts():
 
 
 def test_embed_chat_clears_selection_after_request_snapshot_is_captured():
-    source = EMBED.read_text(encoding="utf-8")
+    embed_view = EMBED.read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    types_source = (ROOT / "frontend/src/types/embedChat.ts").read_text(encoding="utf-8")
 
-    assert "reusableResultId?: string | null" in source
-    assert "selectedReusableResultId.value = null" in source
-    assert "snapshot.reusableResultId" in source
+    assert "useEmbedSendMessage(" in embed_view
+    assert "reusableResultId?: string | null" in types_source
+    assert "options.selectedReusableResultId.value = null" in send_source
+    assert "snapshot.reusableResultId" in send_source
 
 
 def test_embed_chat_keeps_reused_notice_when_followup_result_is_saved():
-    source = EMBED.read_text(encoding="utf-8")
+    embed_view = EMBED.read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
-    assert "data.status === \"saved\"" in source
-    assert "msg.reusableResultStatus?.status === \"reused\"" in source
-    assert "return true;" in source
+    assert "useEmbedSendMessage(" in embed_view
+    assert "data.status === \"saved\"" in send_source
+    assert "msg.reusableResultStatus?.status === \"reused\"" in send_source
+    assert "return true;" in send_source
 
 
 def test_new_empty_conversation_skips_reusable_and_artifact_queries_and_passes_instance_id():

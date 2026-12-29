@@ -103,8 +103,15 @@ def test_message_renderer_wraps_markdown_tables_with_scroll_container():
     assert "markdown-table-toolbar" in source
 
 
+def _embed_with_markdown_css() -> str:
+    embed = _source("frontend/src/views/EmbedChat.vue")
+    assert 'src="@/styles/embedChatMarkdown.css"' in embed
+    css = _source("frontend/src/styles/embedChatMarkdown.css")
+    return f"{embed}\n{css}"
+
+
 def test_embed_markdown_tables_have_breathing_room_and_mobile_overflow():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     assert ":deep(.markdown-body .markdown-table-scroll)" in source
     assert ":deep(.markdown-body table)" in source
@@ -123,7 +130,7 @@ def test_embed_markdown_tables_have_breathing_room_and_mobile_overflow():
 
 
 def test_embed_ai_bubble_and_tables_follow_selected_markdown_theme():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     assert "markdown-theme-${config.markdownTheme || 'default'}" in source
     for theme in ("default", "minimal", "academic", "apple", "warm", "compact", "bauhaus", "editorial", "zen"):
@@ -135,7 +142,7 @@ def test_embed_ai_bubble_and_tables_follow_selected_markdown_theme():
 def test_ai_message_border_visibility_is_configurable_and_persisted():
     management_source = _source("frontend/src/views/AgentManagement.vue")
     drawer_source = _source("frontend/src/components/agent/AgentVersionEditorDrawer.vue")
-    embed_source = _source("frontend/src/views/EmbedChat.vue")
+    embed_source = _embed_with_markdown_css()
 
     assert "hide_message_border" in management_source
     assert "hide_message_border" in drawer_source
@@ -148,7 +155,7 @@ def test_ai_message_border_visibility_is_configurable_and_persisted():
 
 
 def test_embed_markdown_table_cells_are_left_aligned():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     assert ":deep(.markdown-body th)" in source
     assert ":deep(.markdown-body td)" in source
@@ -172,7 +179,7 @@ def test_markdown_tables_get_mobile_layout_metadata():
 
 
 def test_embed_mobile_tables_use_compact_and_card_layouts():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     assert "@media (max-width: 639px)" in source
     assert "table-layout: fixed" in source
@@ -185,7 +192,7 @@ def test_embed_mobile_tables_use_compact_and_card_layouts():
 
 
 def test_embed_mobile_table_toggle_restores_scrollable_table_view():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
     renderer = _source("frontend/src/components/MessageRenderer.vue")
 
     assert "markdown-table-view-cards" in renderer
@@ -244,7 +251,7 @@ def test_embed_settings_exposes_and_persists_message_border_preference():
 
 
 def test_bauhaus_message_background_is_white():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     bauhaus_theme = source.split(".markdown-theme-bauhaus {", 1)[1].split("}", 1)[0]
     assert "--ai-bubble-background: #ffffff;" in bauhaus_theme
@@ -252,7 +259,7 @@ def test_bauhaus_message_background_is_white():
 
 
 def test_minimal_table_uses_near_white_borders():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     minimal_theme = source.split(".markdown-theme-minimal {", 1)[1].split("}", 1)[0]
     assert "--md-table-border: #f1f5f9;" in minimal_theme
@@ -261,7 +268,7 @@ def test_minimal_table_uses_near_white_borders():
 
 
 def test_apple_table_matches_minimal_table_style():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     apple_theme = source.split(".markdown-theme-apple {", 1)[1].split("}", 1)[0]
     for token in (
@@ -276,7 +283,7 @@ def test_apple_table_matches_minimal_table_style():
 
 
 def test_compact_table_uses_near_white_borders():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     compact_theme = source.split(".markdown-theme-compact {", 1)[1].split("}", 1)[0]
     assert "--md-table-header: #f8fafc;" in compact_theme
@@ -319,7 +326,7 @@ def test_multi_agent_toggle_has_single_toast_source():
 def test_markdown_code_block_renders_clear_foreground_and_fence_structure():
     md_source = _source("frontend/src/utils/markdown.ts")
     renderer_source = _source("frontend/src/components/MessageRenderer.vue")
-    embed_source = _source("frontend/src/views/EmbedChat.vue")
+    embed_source = _embed_with_markdown_css()
 
     assert "code-block-wrapper" in md_source
     assert "hljs-code" in md_source

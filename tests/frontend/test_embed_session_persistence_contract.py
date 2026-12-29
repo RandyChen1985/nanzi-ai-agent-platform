@@ -102,11 +102,12 @@ def test_legacy_unscoped_session_key_is_not_read_back():
 
 def test_validated_credentials_are_persisted():
     """校验通过后的统一入口必须把令牌写进本 tab，否则刷新仍然无据可依。"""
-    source = _source()
+    assert "useEmbedAuth(" in _source()
+    source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
     fn_start = source.index("const syncValidatedCredentials")
     fn_body = source[fn_start : fn_start + 800]
 
-    assert "persistEmbedSession(" in fn_body, (
+    assert "options.persistEmbedSession(" in fn_body, (
         "校验通过后未持久化会话令牌：刷新时只能依赖可能不发送的 Cookie"
     )
     # 长期 Key 不得落 localStorage（sessionStorage 只放换发来的会话令牌）
@@ -117,24 +118,24 @@ def test_validated_credentials_are_persisted():
 
 def test_validate_candidates_include_persisted_session():
     """刷新后 config.token 为空，候选必须补上本 tab 持久化的会话令牌。"""
-    source = _source()
-    start = source.index("const validateToken = async")
-    end = source.index("const initChat = async", start)
+    source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
+    start = source.index("const validateTokenCore = async")
+    end = source.index("const applyHostInitConfig = async", start)
     body = source[start:end]
 
-    assert "readEmbedSession()" in body, (
+    assert "options.readEmbedSession()" in body, (
         "校验候选未包含 sessionStorage 中的会话令牌，刷新后无法重建请求头"
     )
 
 
 def test_rejected_session_is_cleared():
     """服务端明确拒绝（401/403）时必须清掉本 tab 的令牌，避免每次刷新白试一次。"""
-    source = _source()
-    start = source.index("const validateToken = async")
-    end = source.index("const initChat = async", start)
+    source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
+    start = source.index("const validateTokenCore = async")
+    end = source.index("const applyHostInitConfig = async", start)
     body = source[start:end]
 
-    assert "clearEmbedSession()" in body, (
+    assert "options.clearEmbedSession()" in body, (
         "会话被拒后未清除本地令牌：会一直带着失效凭据重试"
     )
 
@@ -145,7 +146,7 @@ def test_ticket_exchange_is_deduplicated():
     ticket 一次性（后端 GETDEL 原子核销），URL `?ticket=` 与宿主 postMessage 下发的
     ticket 可能同时到达，并发兑换必有一方失败并误报「凭证已失效」。
     """
-    source = _source()
+    source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
 
     assert "const exchangeTicketOnce" in source, "缺少 ticket 兑换去重入口"
     fn_start = source.index("const exchangeTicketOnce")
@@ -157,11 +158,12 @@ def test_ticket_exchange_is_deduplicated():
         "exchangeTicketAndApply 只应在 exchangeTicketOnce 内部被调用一次，"
         "其他位置必须走 exchangeTicketOnce"
     )
+    assert "exchangeTicketAndApply(" not in _source()
 
 
 def test_ticket_exchange_persists_session_too():
     """ticket 路径同样要把会话令牌落到本 tab（ticket 一次性，撑不住刷新）。"""
-    source = _source()
+    source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
     fn_start = source.index("const exchangeTicketAndApply")
     fn_body = source[fn_start : fn_start + 1200]
 

@@ -25,7 +25,7 @@ CONSUMERS = [
     "views/SkillsManagement.vue",
     "components/embed/SkillCascadeMenu.vue",
     "views/AgentManagement.vue",
-    "views/EmbedChat.vue",
+    "composables/embed/useEmbedResourceScope.ts",
     "components/task/TaskPromptComposer.vue",
 ]
 
@@ -62,7 +62,10 @@ def test_helper_handles_bool_null_and_case():
 def test_all_consumers_use_the_shared_helper():
     for rel in CONSUMERS:
         text = (FRONTEND / rel).read_text(encoding="utf-8")
-        assert "import { isSkillEnabled } from '@/utils/skillEnabled'" in text, (
+        assert (
+            "import { isSkillEnabled } from '@/utils/skillEnabled'" in text
+            or 'import { isSkillEnabled } from "@/utils/skillEnabled"' in text
+        ), (
             f"{rel} 未接入统一判定"
         )
         assert "isSkillEnabled(" in text, f"{rel} 导入了却没有使用"

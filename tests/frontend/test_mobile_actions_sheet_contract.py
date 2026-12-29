@@ -244,9 +244,14 @@ def test_embedchat_wires_sheet_content_close_to_the_sheet():
 def test_embedchat_renders_legacy_continue_components_in_desktop_form_only():
     """EmbedChat 的移动端入口统一走操作抽屉；调试页没有抽屉，必须保留移动端形态。"""
     source = _read("frontend/src/views/EmbedChat.vue")
-    # 触发按钮被 hidden sm:flex 隐藏 ⇒ 组件移动端形态不可达，恒传 false，别再多挂空抽屉壳
+    # 触发按钮被 hidden sm:flex 隐藏 ⇒ 两个继续分析组件恒按桌面形态渲染，别再多挂空抽屉壳
     assert source.count(':is-mobile="false"') == 2, "两个继续分析组件都应恒按桌面形态渲染"
-    assert ':is-mobile="isMobile"' not in source
+    for tag in ("<ChatBIContinueAnalysis", "<MessageContinueAnalysis"):
+        start = source.index(tag)
+        end = source.index("/>", start)
+        block = source[start:end]
+        assert ':is-mobile="false"' in block, f"{tag} 必须恒传 :is-mobile=\"false\""
+        assert ':is-mobile="isMobile"' not in block, f"{tag} 不得传入 :is-mobile=\"isMobile\""
     # 反向保护：调试页仍按真实宽度传值，避免联带删掉它的移动端抽屉
     debug = _read("frontend/src/views/AgentDebug.vue")
     assert ':is-mobile="isMobile"' in debug, "调试页仍需移动端形态，不得联带清理"

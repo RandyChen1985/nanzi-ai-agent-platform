@@ -17,6 +17,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_RECOVERY = ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts"
+EMBED_SEND = ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts"
 pytestmark = pytest.mark.no_infrastructure
 
 
@@ -48,6 +50,14 @@ process.stdout.write(JSON.stringify(result));
 
 def _embed_source() -> str:
     return EMBED_CHAT.read_text(encoding="utf-8")
+
+
+def _recovery_source() -> str:
+    return EMBED_RECOVERY.read_text(encoding="utf-8")
+
+
+def _send_source() -> str:
+    return EMBED_SEND.read_text(encoding="utf-8")
 
 
 def test_updates_matching_trace_when_server_summary_is_longer():
@@ -122,21 +132,25 @@ def test_ignores_when_latest_record_has_no_persisted_summary():
 
 
 def test_embed_chat_routes_history_sync_through_decision_helper():
-    source = _embed_source()
+    assert "useEmbedStreamRecovery(" in _embed_source()
+    source = _recovery_source()
     assert 'from "@/utils/runRecoverySync"' in source
     assert "planHistorySync(" in source
     assert "action.kind ===" in source
 
 
 def test_embed_chat_runs_status_driven_recovery_sync():
-    source = _embed_source()
-    assert "let streamInFlight = false;" in source
+    embed = _embed_source()
+    source = _recovery_source()
+    assert "let streamInFlight = false;" in embed
+    assert "useEmbedStreamRecovery(" in embed
     assert "const RUN_RECOVERY_SYNC_INTERVAL_MS = 3000;" in source
     assert "const scheduleRunRecoverySync = ()" in source
-    assert "watch(remoteRunActive, (active) =>" in source
+    assert "[options.remoteRunActive, options.statusUnknown, recoveryGraceExpired]," in source
+    assert "if (active || (unknown && !graceExpired)) return;" in source
     assert "void syncLatestSessionHistory(1, 5);" in source
     # busy 复位必须以 run-status 为准，且不能在有流在途时误复位
-    assert "if (!streamInFlight && isProcessing.value && !hasPendingConfirmation())" in source
+    assert "if (!options.getStreamInFlight() && options.isProcessing.value && !hasPendingConfirmation())" in source
 
 
 def test_embed_chat_starts_recovery_when_run_status_resolved_before_mount():
@@ -145,16 +159,16 @@ def test_embed_chat_starts_recovery_when_run_status_resolved_before_mount():
     锚点必须带缩进：`scheduleRunRecoverySync` 的 setTimeout 回调里有一行同样的调用，
     只按裸字符串断言会变成永真式（删掉兜底也照样通过）。
     """
-    source = _embed_source()
+    source = _recovery_source()
     assert "// 挂载竞态兜底" in source
-    assert "\n  if (remoteRunActive.value) scheduleRunRecoverySync();" in source
+    assert "\n    if (options.remoteRunActive.value) scheduleRunRecoverySync();" in source
 
 
 def test_embed_chat_reloads_full_history_when_message_list_is_empty():
     """组件必须处理 reload 分支：空列表场景要重拉整段历史，而不是忽略。"""
-    source = _embed_source()
+    source = _recovery_source()
     assert 'if (action.kind === "reload") {' in source
-    assert "await fetchConversationHistory(false);" in source
+    assert "await options.fetchConversationHistory(false);" in source
 
 
 def test_embed_chat_skips_redundant_history_polling_while_stream_is_healthy():
@@ -167,11 +181,11 @@ def test_embed_chat_skips_redundant_history_polling_while_stream_is_healthy():
     （SSE 帧不带事件序号），此时启动续显只能重复正文或清掉已渲染内容——见
     `test_embed_replay_single_writer_contract.py`。
     """
-    source = _embed_source()
+    source = _recovery_source()
     start = source.index("const scheduleRunRecoverySync = () => {")
     body = source[start : source.index("runRecoveryTimer = setTimeout(async () => {", start)]
-    assert "if (streamInFlight) {" in body
-    assert "if (activeStreamDraft) scheduleStreamReplay();" in body
+    assert "if (options.getStreamInFlight()) {" in body
+    assert "if (options.getActiveStreamDraft()) scheduleStreamReplay();" in body
     assert (
         "runRecoveryTimer = setTimeout(scheduleRunRecoverySync, RUN_RECOVERY_SYNC_INTERVAL_MS);"
         in body
@@ -180,17 +194,25 @@ def test_embed_chat_skips_redundant_history_polling_while_stream_is_healthy():
 
 
 def test_embed_chat_clears_recovery_timer_on_hide_and_unmount():
-    source = _embed_source()
-    assert "clearRunRecoveryTimer();" in source
-    assert "handlers?.clearRunRecoveryTimer" in source
+    embed = _embed_source()
+    recovery = _recovery_source()
+    # 必须绑定到隐藏分支，不能只在文件里出现（调度函数自身也会调用它）。
+    hidden_branch = recovery[recovery.index("} else {\n        options.stopRemoteRunPolling();"):]
+    assert "clearRunRecoveryTimer();" in hidden_branch[:300]
+    assert "handlers?.clearRunRecoveryTimer" in embed
 
 
 def test_embed_chat_aborts_in_flight_stream_on_unmount():
-    source = _embed_source()
-    assert "embedUnmounted = true;" in source
-    assert "if (abortController) abortController.abort();" in source
-    # 卸载后的收尾副作用必须被守卫
-    assert "if (!embedUnmounted) {" in source
+    embed = _embed_source()
+    send = _send_source()
+    assert "embedUnmounted = true;" in embed
+    assert "if (abortController) abortController.abort();" in embed
+    # 卸载后或失去写入方令牌后的收尾副作用必须被守卫
+    normalized = " ".join(send.split())
+    assert (
+        "if (!options.isEmbedUnmounted()) { if (ownsLiveWriter) { flushReasoningBuffer(); flushContentBuffer();"
+        in normalized
+    )
 
 
 def _keep_recovery_sync(is_processing: bool, last_message, has_unsettled_draft: bool):
@@ -256,9 +278,9 @@ def test_recovery_retry_covers_processing_and_placeholder_states():
 
 
 def test_embed_chat_routes_retry_decision_through_pure_helper():
-    source = _embed_source()
+    source = _recovery_source()
     assert "shouldKeepRecoverySync({" in source
-    assert "hasUnsettledDraft: activeStreamDraft !== null," in source
+    assert "hasUnsettledDraft: options.getActiveStreamDraft() !== null," in source
 
 
 def test_session_reset_clears_run_status_instead_of_marking_output_completed():
@@ -278,14 +300,17 @@ def test_stream_replay_is_idempotent_against_a_stale_cursor():
     游标会随快照恢复 / 会话重置归零；一旦它落后于草稿的真实进度，同一批事件会被
     再叠加一遍——表现为同一条回复里整段正文重复（用户实测）。
     """
-    source = _embed_source()
-    assert "lastAppliedSeq?: number" in source
-    assert "const draftAppliedSeq = Math.max(0, Number(activeStreamDraft?.lastAppliedSeq ?? 0) || 0);" in source
-    assert "const afterSeq = Math.max(Number(streamReplayCursor.value.lastSeq || 0) || 0, draftAppliedSeq);" in source
+    embed = _embed_source()
+    interactive = (ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts").read_text(encoding="utf-8")
+    source = _recovery_source()
+    assert "lastAppliedSeq?: number" in f"{embed}\n{interactive}"
+    assert "const draftAppliedSeq = Math.max(0, Number(activeDraft?.lastAppliedSeq ?? 0) || 0);" in source
+    normalized = " ".join(source.split())
+    assert "const afterSeq = Math.max( Number(options.streamReplayCursor.value.lastSeq || 0) || 0, draftAppliedSeq," in normalized
     assert "params: { after_seq: afterSeq }," in source
-    assert "activeStreamDraft.lastAppliedSeq = Math.max(draftAppliedSeq, Number(plan.lastSeq || 0) || 0);" in source
+    assert "latestDraft.lastAppliedSeq = Math.max(draftAppliedSeq, Number(plan.lastSeq || 0) || 0);" in source
     # 首次判定同样要用有效起点，否则会把「草稿进度领先」误判成首次而清空正文。
-    assert "const isFirstPoll = shouldResetDraftBeforeReplay(\n        { lastSeq: afterSeq }," in source
+    assert "const isFirstPoll = shouldResetDraftBeforeReplay(\n          { lastSeq: afterSeq }," in source
 
 
 def test_recovery_poll_does_not_trip_the_give_up_fallback():
@@ -295,7 +320,7 @@ def test_recovery_poll_does_not_trip_the_give_up_fallback():
     分支对它也生效，就会每 3s 调一次 markOutputCompleted()，把仍被后端锁住的输入框
     反复解锁，并留下「输出已完成」标记污染后续加锁。
     """
-    source = _embed_source()
+    source = _recovery_source()
     assert "await syncLatestSessionHistory(1, 1);" in source
     assert "} else if (maxAttempts > 1) {" in source
 
@@ -308,25 +333,30 @@ def test_embed_chat_stream_replay_does_not_finish_the_turn():
     自断：这正是「没有 toast、输入框没锁、界面停在半截」的直接成因。
     """
     source = _embed_source()
+    recovery = _recovery_source()
+    assert "useEmbedInteractiveActions(" in source
+    assert "useEmbedStreamRecovery(" in source
 
-    replay_start = source.index("const pollConversationStreamEvents")
-    replay_end = source.index("const scheduleStreamReplay")
-    replay_block = source[replay_start:replay_end]
-    assert "applyPermissionStreamEvent(replayTarget, event, { replay: true });" in replay_block
+    replay_start = recovery.index("const pollConversationStreamEvents")
+    replay_end = recovery.index("const scheduleStreamReplay")
+    replay_block = recovery[replay_start:replay_end]
+    assert "options.applyPermissionStreamEvent(replayTarget, event, { replay: true });" in replay_block
 
-    apply_start = source.index("const applyPermissionStreamEvent")
-    apply_block = source[apply_start : apply_start + 3000]
-    assert "const replay = options?.replay === true;" in apply_block
+    interactive = (ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts").read_text(encoding="utf-8")
+    apply_start = interactive.index("const applyPermissionStreamEvent")
+    apply_block = interactive[apply_start : apply_start + 3200]
+    assert "const replay = eventOptions?.replay === true;" in apply_block
 
     run_status_branch = apply_block[apply_block.index('type === "run_status"') :]
     guarded_at = run_status_branch.index("if (!replay) {")
-    assert "markOutputCompleted();" in run_status_branch[guarded_at : guarded_at + 200]
-    assert "clearStallTimer();" in run_status_branch[guarded_at : guarded_at + 200]
+    assert "options.markOutputCompleted();" in run_status_branch[guarded_at : guarded_at + 240]
+    assert "options.clearStallTimer();" in run_status_branch[guarded_at : guarded_at + 240]
 
 
 def test_embed_chat_keeps_lock_truth_driving_recovery_while_composer_uses_busy():
     """恢复器必须以锁真相为驱动，输入解锁只认 busy：两者不得再耦合成同一个标志。"""
     source = _embed_source()
+    recovery = _recovery_source()
     # 输入框的 busy 语义此后又并入 pendingPermissionLocking：确认卡挂起时这一轮已经停下，
     # 只看 isProcessing / remoteRunBusy 会把输入框误判为空闲，用户可以绕过确认卡发新消息。
     assert (
@@ -337,12 +367,23 @@ def test_embed_chat_keeps_lock_truth_driving_recovery_while_composer_uses_busy()
         "const quickSendBlocked = () => isProcessing.value || remoteRunBusy.value || recoveryLocking.value || pendingPermissionLocking.value || sendLocked.value;"
         in source
     )
-    assert "watch(remoteRunActive, (active) =>" in source
+    assert "[options.remoteRunActive, options.statusUnknown, recoveryGraceExpired]," in recovery
+    assert "if (active || (unknown && !graceExpired)) return;" in recovery
     # 恢复器有两个驱动力：锁真相与「仍有一份未收敛草稿」。后者让 run-status 查询失败 /
     # 任务恰好在挂载窗口内结束时仍有人收敛。
-    assert "if (!remoteRunActive.value && !recoveryPending.value) return;" in source
-    assert 'if (document.visibilityState !== "visible") return;' in source
-    assert "watch(recoveryPending, (pending) =>" in source
+    assert "if (!options.remoteRunActive.value && !recoveryPending.value) return;" in recovery
+    schedule_start = recovery.index("const scheduleRunRecoverySync = () => {")
+    schedule_body = " ".join(
+        recovery[
+            schedule_start : recovery.index("runRecoveryTimer = setTimeout(async", schedule_start)
+        ].split()
+    )
+    assert (
+        'if (document.visibilityState !== "visible" || !options.getHasPermission() '
+        "|| isAuthExpired()) { return; }"
+        in schedule_body
+    ), "恢复调度必须保留完整的可见性/权限/鉴权早退守卫"
+    assert "watch(recoveryPending, (pending) =>" in recovery
 
 
 
@@ -465,7 +506,7 @@ def test_appends_when_local_tail_is_the_matching_user_turn():
 
 
 def test_embed_chat_can_rebuild_a_draft_from_redis_history_without_a_snapshot():
-    source = _embed_source()
+    source = _recovery_source()
     assert "const ensureRecoveryDraft = async () =>" in source
     assert "/api/v1/chat/conversation/${encodeURIComponent(cid)}" in source
     assert 'if (!last || last.role !== "user"' in source
@@ -474,52 +515,53 @@ def test_embed_chat_can_rebuild_a_draft_from_redis_history_without_a_snapshot():
 
 
 def test_embed_chat_recovery_has_a_second_driver_for_unsettled_drafts():
-    source = _embed_source()
+    source = _recovery_source()
     assert "const recoveryPending = ref(false);" in source
     assert "const recoveryLocking = computed(" in source
     assert "recoveryPending.value =" in source
     assert "watch(recoveryPending, (pending) =>" in source
-    assert "if (!remoteRunActive.value && !recoveryPending.value) return;" in source
+    assert "if (!options.remoteRunActive.value && !recoveryPending.value) return;" in source
     assert "void ensureRecoveryDraft();" in source
 
 
 def test_embed_chat_flushes_the_draft_on_pagehide_and_resumes_on_pageshow():
     """浏览器硬刷新/关闭标签不会走 onUnmounted，visibilitychange 也不保证派发。"""
-    source = _embed_source()
+    embed = _embed_source()
+    source = _recovery_source()
     assert 'window.addEventListener("pagehide", onPageHide);' in source
     assert 'window.addEventListener("pageshow", onPageShow);' in source
     assert "if (!event?.persisted) return;" in source
     assert "onPageHide," in source
-    assert 'window.removeEventListener("pagehide", handlers.onPageHide);' in source
+    assert 'window.removeEventListener("pagehide", handlers.onPageHide);' in embed
 
 
 def test_embed_chat_history_polling_is_lightweight_and_waits_for_first_page():
-    source = _embed_source()
+    source = _recovery_source()
     sync_start = source.index("const syncLatestSessionHistory = async")
-    sync_body = source[sync_start : source.index("\n  };", sync_start)]
+    sync_body = source[sync_start : source.index("const scheduleRunRecoverySync", sync_start)]
     assert "page_size: 1" in sync_body
-    assert "if (isLoadingHistory.value) {" in sync_body
+    assert "if (options.getIsLoadingHistory()) {" in sync_body
     # reload 之前不得清快照：慢网络下首屏历史可能还没还原快照。
     reload_at = sync_body.index('if (action.kind === "reload") {')
-    fetch_at = sync_body.index("await fetchConversationHistory(false);", reload_at)
+    fetch_at = sync_body.index("await options.fetchConversationHistory(false);", reload_at)
     assert reload_at < fetch_at
     assert "clearStreamSnapshot(" not in sync_body[reload_at:fetch_at]
 
 
 def test_embed_chat_replay_stops_only_on_a_confirmed_terminal():
-    source = _embed_source()
-    assert "data.run_active === false && data.run_available !== false && !activeStreamDraft" in source
+    source = " ".join(_recovery_source().split())
+    assert "data.run_active === false && data.run_available !== false && !options.getActiveStreamDraft()" in source
 
 
 def test_embed_chat_unifies_terminal_sync_cleanup():
-    source = _embed_source()
+    source = _recovery_source()
     assert "const finishRecoveredTurn = () =>" in source
     start = source.index("const finishRecoveredTurn = () =>")
-    body = source[start : source.index("\n};", start)]
+    body = source[start : source.index("\n  };", start)]
     assert "settleRecoveredTimeline();" in body
-    assert "activeStreamDraft = null;" in body
+    assert "options.setActiveStreamDraft(null);" in body
     assert "clearStreamReplayTimer();" in body
-    assert "clearStreamSnapshot(conversationId.value);" in body
+    assert "options.clearStreamSnapshot(options.conversationId.value);" in body
     assert "refreshRecoveryCard();" in body
 
 
@@ -547,7 +589,7 @@ def test_unsettled_draft_does_not_turn_a_previous_turn_record_into_an_update():
 
 def test_embed_chat_only_finishes_recovery_for_the_current_turn():
     """历史收敛命中上一轮时只补内容，不得清掉本轮在途草稿。"""
-    source = _embed_source()
+    source = _recovery_source()
     assert "const actionIsForCurrentTurn =" in source
     assert "action.index > lastLocalUserIndex" in source
     assert "if (actionIsForCurrentTurn) {" in source
@@ -620,7 +662,7 @@ def test_repeated_identical_question_still_converges_its_own_new_record():
 
 def test_embed_chat_synced_cleanup_requires_the_answer_after_the_last_user():
     """已同步收尾也必须校验位置与非挂起态：重复提问旧答或挂起态留痕都不能触发本轮收尾。"""
-    source = _embed_source()
+    source = _recovery_source()
     assert "const latestSyncedIndex =" in source
     assert "latestSyncedIndex > lastLocalUserIndex" in source
     assert "!isSuspendedHistoryStatus(latestServerItem?.status)" in source

@@ -49,19 +49,26 @@ def test_closing_the_panel_does_not_fetch():
 
 
 def test_history_refresh_is_deduplicated():
-    body = _body("const fetchHistory = async")
+    assert "useEmbedHistory(" in _source()
+    history_source = (ROOT / "frontend/src/composables/embed/useEmbedHistory.ts").read_text(encoding="utf-8")
+    start = history_source.index("const fetchHistory = async")
+    body = history_source[start : history_source.index("\n  };", start)]
     refresh_branch = body[body.index("} else {") :]
-    assert "if (loadingHistory.value) return;" in refresh_branch, (
-        "刷新路径没有去重：并发响应乱序会覆盖列表"
+    assert "if (loadingHistory.value && querySignature === activeHistoryQuerySignature)" in refresh_branch, (
+        "相同查询条件的刷新路径没有去重：并发响应乱序会覆盖列表"
+    )
+    assert "historyFetchAbortController?.abort();" in body, (
+        "筛选/关键词变化后未能抢占在途的历史请求"
     )
 
 
 def test_finished_turn_refreshes_an_open_panel():
     """面板开着时列表也会过期（轮次数 / 摘要 / 时间），本轮真正结束后取一次最新。"""
-    source = _source()
-    tail = source[source.index("void syncLatestSessionHistory(1, 5);") :]
+    assert "useEmbedStreamRecovery(" in _source()
+    source = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    tail = source[source.index("void syncLatestSessionHistory(1, 5)") :]
     assert re.search(
-        r"if \(showHistorySidebar\.value\) \{\s*void fetchHistory\(\);",
+        r"if \(options\.getShowHistorySidebar\(\)\) \{\s*void options\.fetchHistory\(\);",
         tail,
     ), "轮结束时没有刷新已打开的历史面板"
 
@@ -72,8 +79,8 @@ def test_finished_turn_refresh_waits_for_the_run_to_settle():
     断言覆盖**整个** watcher 回调并锁定「只出现一次」：否则把刷新提前到分支开头（那时
     FinalizeStep 可能还在落库，取回的仍是旧数据）也能骗过只看向后的断言。
     """
-    source = _source()
-    start = source.index("watch(remoteRunActive")
-    block = source[start : source.index("\n});", start)]
-    assert block.count("void fetchHistory();") == 1, "轮结束刷新应当只有一处"
-    assert block.index("void syncLatestSessionHistory(1, 5);") < block.index("void fetchHistory();")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    start = source.index("watch(options.remoteRunActive")
+    block = source[start : source.index("\n    });", start)]
+    assert block.count("void options.fetchHistory();") == 1, "轮结束刷新应当只有一处"
+    assert block.index("void syncLatestSessionHistory(1, 5)") < block.index("void options.fetchHistory();")

@@ -85,15 +85,22 @@ def test_embed_chat_keeps_bash_banner_after_stream_until_user_closes_it():
     # 统一开关 handler setBashBannerVisible 持久化到 localStorage（1=关，0=开）
     assert "setBashBannerVisible" in source
     assert 'localStorage.setItem("bash_env_banner_ignored", visible ? "0" : "1")' in source
-    # 传递给 dispatchAgentscopeStreamEvent 的三处调用点都接了 onBashEnv 回调
+    # 传递给 dispatchAgentscopeStreamEvent 的调用点分布在发送流、断线恢复与交互动作 composable 中，均接了 handleBashEnvEvent
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    actions_source = (ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in source
+    assert "useEmbedInteractiveActions(" in source
     assert "handleBashEnvEvent" in source
-    assert source.count("dispatchAgentscopeStreamEvent") >= 3
+    assert "handleBashEnvEvent" in send_source
+    assert "handleBashEnvEvent" in actions_source
+    assert (send_source.count("dispatchAgentscopeStreamEvent(") + actions_source.count("dispatchAgentscopeStreamEvent(")) >= 3
     # stream 结束后不应自动清空横幅；横幅应保留到用户主动关闭或忽略
-    assert "finally" in source
-    send_pos = source.find("const sendMessageInternal")
-    cleanup_pos = source.find("// Final cleanup", send_pos)
+    assert "bashBannerEnv.value = null" not in send_source
+    assert "bashBannerDismissed.value = false" not in send_source
+    send_pos = send_source.find("const sendMessageInternal")
+    cleanup_pos = send_source.find("// Final cleanup", send_pos)
     assert send_pos != -1 and cleanup_pos != -1
-    stream_cleanup = source[send_pos:cleanup_pos]
+    stream_cleanup = send_source[send_pos:cleanup_pos]
     assert "bashBannerEnv.value = null" not in stream_cleanup
     assert "bashBannerDismissed.value = false" not in stream_cleanup
 

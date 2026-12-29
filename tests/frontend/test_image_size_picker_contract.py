@@ -144,20 +144,34 @@ def test_input_emits_size_to_parent():
 @pytest.mark.parametrize("page", [EMBED_CHAT, AGENT_DEBUG])
 def test_both_chat_pages_forward_size_into_execution_options(page: Path):
     source = _read(page)
+    is_embed = page == EMBED_CHAT
+    send_source = (
+        _read(ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts")
+        if is_embed
+        else source
+    )
 
     assert '@update:image-size="' in source
-    assert "const turnImageSize = imageSizeOverride.value" in source, (
+    if is_embed:
+        assert "useEmbedSendMessage(" in source
+    snapshot_expr = (
+        "const turnImageSize = options.imageSizeOverride.value"
+        if is_embed
+        else "const turnImageSize = imageSizeOverride.value"
+    )
+    clear_expr = 'options.userInput.value = ""' if is_embed else 'userInput.value = ""'
+    assert snapshot_expr in send_source, (
         f"{page.name} 必须在 sendMessage 开头快照 imageSizeOverride，避免清空输入框触发重置后丢失"
     )
-    assert re.search(r"image_size:\s*turnImageSize", source) or re.search(
-        r"debugOptions\.image_size\s*=\s*turnImageSize", source
+    assert re.search(r"image_size:\s*turnImageSize", send_source) or re.search(
+        r"debugOptions\.image_size\s*=\s*turnImageSize", send_source
     ), f"{page.name} 没有把快照后的尺寸放进 execution_options"
     # 快照必须发生在清空 userInput 之前：否则清空 v-model 会触发 ChatInput 重置 chips，
     # 等 await nextTick() 后再读 imageSizeOverride.value 已经变成 null/默认。
-    send_start = source.index("const sendMessageInternal = async")
-    send_body = source[send_start : send_start + 3500]
-    assert send_body.index("const turnImageSize = imageSizeOverride.value") < send_body.index(
-        'userInput.value = ""'
+    send_start = send_source.index("const sendMessageInternal = async")
+    send_body = send_source[send_start : send_start + 3500]
+    assert send_body.index(snapshot_expr) < send_body.index(
+        clear_expr
     ), f"{page.name} 必须在清空 userInput 之前快照 imageSizeOverride"
 
 

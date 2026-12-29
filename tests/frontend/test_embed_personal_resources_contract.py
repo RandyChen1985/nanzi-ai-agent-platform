@@ -63,19 +63,24 @@ def test_welcome_dashboard_renders_action_cards_before_personal_resources():
 
 def test_embed_chat_wires_personal_resources_refresh():
     embed = _source("frontend/src/views/EmbedChat.vue")
-    assert "refreshWorkbenchHome" in embed
+    welcome = _source("frontend/src/composables/embed/useEmbedWelcome.ts")
+    assert "useEmbedWelcome(" in embed
+    assert "refreshWorkbenchHome" in welcome
     assert "workbenchHomeRefreshing" in embed
+    assert "workbenchHomeRefreshing" in welcome
     assert 'refresh-personal-resources="refreshWelcomePersonalResources"' in embed or "@refresh-personal-resources=\"refreshWelcomePersonalResources\"" in embed
     assert ":personal-resources-refreshing=" in embed
 
 
 def test_embed_chat_wires_workbench_home_and_personal_resources_modal():
     embed = _source("frontend/src/views/EmbedChat.vue")
+    welcome = _source("frontend/src/composables/embed/useEmbedWelcome.ts")
     assert "PersonalResourcesModal" in embed
-    assert "useWorkbenchHome" in embed or "/api/portal/workbench/home" in embed
-    assert "personalResourceFallbackItems" in embed
+    assert "useEmbedWelcome(" in embed
+    assert "useWorkbenchHome" in welcome or "/api/portal/workbench/home" in welcome
+    assert "personalResourceFallbackItems" in welcome
     assert "open-personal-resources" in embed or "openPersonalResources" in embed
-    assert "filterEmbedWelcomePersonalResources" in embed
+    assert "filterEmbedWelcomePersonalResources" in welcome
     constants = _source("frontend/src/constants/personalResources.ts")
     assert '"memory"' in constants and '"data"' in constants
     assert '"inbox"' in constants
@@ -86,6 +91,7 @@ def test_embed_chat_wires_workbench_home_and_personal_resources_modal():
     assert 'variant="modal"' in embed
     assert "portalInboxRef" in embed
     assert "handleInboxOpenSavedReport" in embed
+    assert "handleInboxOpenSavedReport" in welcome
     bell = _source("frontend/src/components/PortalNotificationBell.vue")
     assert "OPEN_PORTAL_INBOX_EVENT" in bell
     assert "openFromExternal" in bell
@@ -93,4 +99,4 @@ def test_embed_chat_wires_workbench_home_and_personal_resources_modal():
     assert 'variant?: "bell" | "modal"' in bell
     cards = _source("frontend/src/components/workbench/WorkbenchPersonalResources.vue")
     assert "sm:grid-cols-5" in cards
-    assert "isInboxPersonalResource" in embed
+    assert "isInboxPersonalResource" in welcome

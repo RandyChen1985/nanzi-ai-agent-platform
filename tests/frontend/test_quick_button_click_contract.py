@@ -93,11 +93,17 @@ def test_pending_quick_send_flushes_when_lock_releases():
 
 def test_stream_end_nudges_run_status_convergence():
     """流结束必须助推 run-status 收敛，压缩「已输出完但按钮点不动」的窗口。"""
-    source = _embed_source()
-    assert "nudgeRunStatusConvergence()" in source
-    assert "shouldContinueRunStatusNudge" in source
+    embed = _embed_source()
+    send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed
+    assert "useEmbedStreamRecovery(" in embed
+    assert "nudgeRunStatusConvergence()" in send
+    assert "shouldContinueRunStatusNudge" in recovery
     # 刻意不直接清零 remoteRunActive：后端可能仍在跑，须以后端为准。
-    assert "clearRunActiveForFinishedStream" not in source
+    assert "clearRunActiveForFinishedStream" not in embed
+    assert "clearRunActiveForFinishedStream" not in send
+    assert "clearRunActiveForFinishedStream" not in recovery
 
 
 def test_convergence_strategy_is_bounded():
@@ -111,9 +117,9 @@ def test_convergence_strategy_is_bounded():
 
 def test_history_sync_fallback_releases_run_lock():
     """历史同步重试耗尽后，若无待确认卡片且流已结束，应一并释放运行锁。"""
-    source = _embed_source()
+    source = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
     assert re.search(
-        r"if \(remoteRunActive\.value && !streamInFlight && !hasPendingConfirmation\(\)\) \{\s*markOutputCompleted\(\);",
+        r"if \(\s*options\.remoteRunActive\.value\s*&&\s*!options\.getStreamInFlight\(\)\s*&&\s*!hasPendingConfirmation\(\)\s*\)\s*\{\s*options\.markOutputCompleted\(\);",
         source,
     ), "重试耗尽的兜底分支不应只清 isProcessing 而漏掉 remoteRunActive"
 
@@ -121,10 +127,11 @@ def test_history_sync_fallback_releases_run_lock():
 def test_queued_quick_send_cleared_on_send_and_unmount():
     """真正发送落地或组件卸载后，排队的快捷提问必须清除，避免重复发送 / 僵尸发送。"""
     source = _embed_source()
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
     # 发送主流程内清除（统一经 dropPendingQuickSend 收口，以便一并撤销强制查数意图）。
     assert re.search(
-        r"const sendMessageInternal = async[\s\S]{0,600}?dropPendingQuickSend\(\);",
-        source,
+        r"const sendMessageInternal = async[\s\S]{0,1500}?options\.dropPendingQuickSend\(\);",
+        send_source,
     ), "sendMessageInternal 应清除排队的快捷提问"
     # 卸载清理。
     assert re.search(

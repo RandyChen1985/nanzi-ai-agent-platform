@@ -22,5 +22,6 @@ def test_shared_sse_dispatcher_handles_and_prepends_model_fallback_notice():
 
 
 def test_both_chat_surfaces_use_shared_fallback_dispatcher():
-    for path in ("frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"):
-        assert "dispatchAgentscopeStreamEvent" in _read(path)
+    assert "useEmbedSendMessage(" in _read("frontend/src/views/EmbedChat.vue")
+    assert "dispatchAgentscopeStreamEvent" in _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    assert "dispatchAgentscopeStreamEvent" in _read("frontend/src/views/AgentDebug.vue")

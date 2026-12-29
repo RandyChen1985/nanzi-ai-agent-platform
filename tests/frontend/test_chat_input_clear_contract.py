@@ -165,13 +165,17 @@ def test_undo_snapshot_is_discarded_on_conversation_and_identity_switches():
     assert "discardClearUndo: hideClearUndo," in source
 
     embed = EMBED_CHAT.read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed
     reset_block = embed[embed.index("const resetConversationScopedState = () => {"):]
-    assert "chatInputRef.value?.discardClearUndo?.();" in reset_block[:400]
+    assert "chatInputRef.value?.discardClearUndo?.();" in reset_block[:1200]
     # 发送成功后（含本地改图表与系统命令分支）也不该还能撤销回输入框（很容易二次发送）
-    chart_patch_block = embed[embed.index("tryLocalChartOptionPatch(content)"):]
-    assert "chatInputRef.value?.discardClearUndo?.();" in chart_patch_block[:250]
-    send_block = embed[embed.index("if (await handleSystemCommand(content)) {"):]
-    assert "chatInputRef.value?.discardClearUndo?.();" in send_block[:600]
+    chart_patch_block = embed_send[embed_send.index("options.tryLocalChartOptionPatch(content)"):]
+    assert "options.chatInputRef.value?.discardClearUndo?.();" in chart_patch_block[:250]
+    send_block = embed_send[
+        embed_send.index("const systemCommandHandled = await options.handleSystemCommand(content);"):
+    ]
+    assert "options.chatInputRef.value?.discardClearUndo?.();" in send_block[:600]
 
     # 第二个 ChatInput 宿主（AgentDebug.vue）也必须同步作废快照，防止跨调试会话串数据
     debug = AGENT_DEBUG.read_text(encoding="utf-8")

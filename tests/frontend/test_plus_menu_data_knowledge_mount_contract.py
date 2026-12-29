@@ -168,20 +168,21 @@ def test_toggling_a_mount_keeps_the_flyout_open():
 
 def test_embed_chat_scopes_the_flyout_to_project_session_resources():
     content = _read(EMBED_CHAT)
+    resource_scope = _read(ROOT / "frontend/src/composables/embed/useEmbedResourceScope.ts")
 
     assert ':allowed-dataset-ids="mountableDatasetScopeIds"' in content
     assert ':allowed-knowledge-base-ids="mountableKnowledgeScopeIds"' in content
-    assert "const mountableDatasetScopeIds = computed<string[] | null>(() => {" in content
-    assert "const mountableKnowledgeScopeIds = computed<string[] | null>(() => {" in content
+    assert "const mountableDatasetScopeIds = computed<string[] | null>(() => {" in resource_scope
+    assert "const mountableKnowledgeScopeIds = computed<string[] | null>(() => {" in resource_scope
 
     # 未设范围时必须是 null（空数组会把列表过滤成空）
-    assert "if (!projectSessionHasDatasetScope.value) return null;" in content
-    assert "if (!projectSessionHasKnowledgeScope.value) return null;" in content
+    assert "if (!projectSessionHasDatasetScope.value) return null;" in resource_scope
+    assert "if (!projectSessionHasKnowledgeScope.value) return null;" in resource_scope
 
     # 范围 ID 直接取 resourceScope 的字段并集：不能从 knowledgeDatasets 反推，
     # 否则没打开过知识库面板时那份列表为空，会把浮层过滤成空
-    dataset_block = _slice(content, "const mountableDatasetScopeIds", "});")
-    knowledge_block = _slice(content, "const mountableKnowledgeScopeIds", "});")
+    dataset_block = _slice(resource_scope, "const mountableDatasetScopeIds", "});")
+    knowledge_block = _slice(resource_scope, "const mountableKnowledgeScopeIds", "});")
     assert "resourceScope.value.datasets" in dataset_block
     assert "resourceScope.value.knowledge_bases" in knowledge_block
     assert "knowledgeDatasets.value" not in knowledge_block

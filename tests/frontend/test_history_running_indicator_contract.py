@@ -84,32 +84,38 @@ def test_current_conversation_is_marked_running_without_waiting_for_the_poll():
     assert "if (conversationId.value && remoteRunActive.value) ids.add(conversationId.value);" in body
 
 
+def _header() -> str:
+    return (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
+
+
 def test_mobile_reuses_the_subtitle_entry_instead_of_a_separate_button():
     """移动端不再单独占一个 44px 按钮。
 
     原设计把入口放在「更多」之前，但它和「更多」都是 44px 热区，16px 图标被两圈 padding
     撑出约 36px 视觉空白，看起来「离得远」。现在并入副标题行，与桌面共用同一个入口。
     """
-    source = _embed()
+    source = _header()
     ref = source.index('ref="activeRunsRef"')
     entry_tag = source[source.rindex("<div", 0, ref) : source.index(">", ref)]
     assert "!isMobile" not in entry_tag, "副标题行入口仍在排除移动端"
-    hits = source.count('@click="toggleActiveRuns"')
+    hits = source.count("@click=\"emit('toggle-active-runs')\"")
     assert hits == 1, f"除副标题行外还有第二处触发入口（{hits} 处）"
 
 
 def test_mobile_entry_reuses_the_same_open_state_and_modal_popover():
     """复用同一个 showActiveRuns：否则点图标与点菜单项会各开一层浮层。"""
-    source = _embed()
-    start = source.index('ref="activeRunsRef"')
-    assert "showActiveRuns" in source[start : start + 2000]
-    assert re.search(r'v-if="isMobile"[\s\S]{0,600}?variant="modal"', source), "移动端浮层不是 modal 变体"
-    assert re.search(r'v-if="isMobile"[\s\S]{0,400}?:open="showActiveRuns"', source), "移动端浮层没有接同一个 open 状态"
+    header = _header()
+    embed = _embed()
+    start = header.index('ref="activeRunsRef"')
+    assert "showActiveRuns" in header[start : start + 2000]
+    assert ':show-active-runs="showActiveRuns"' in embed
+    assert re.search(r'v-if="isMobile"[\s\S]{0,600}?variant="modal"', embed), "移动端浮层不是 modal 变体"
+    assert re.search(r'v-if="isMobile"[\s\S]{0,400}?:open="showActiveRuns"', embed), "移动端浮层没有接同一个 open 状态"
 
 
 def test_mobile_entry_keeps_a_count_badge():
     """角标随入口一起并进副标题行，数量提示不能丢。"""
-    source = _embed()
+    source = _header()
     start = source.index('ref="activeRunsRef"')
     block = source[start : source.index("</button>", start)]  # 角标在按钮内
     assert 'v-if="activeRunsCount"' in block

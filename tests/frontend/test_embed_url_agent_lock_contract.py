@@ -16,18 +16,23 @@ def test_embed_access_api_endpoint_exists():
 
 
 def test_embed_chat_url_agent_lock_and_status_label():
-    text = EMBED.read_text(encoding="utf-8")
+    embed_text = EMBED.read_text(encoding="utf-8")
+    header_text = (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
+    overlays_text = (ROOT / "frontend/src/components/embed/EmbedStateOverlays.vue").read_text(encoding="utf-8")
+    text = f"{embed_text}\n{header_text}\n{overlays_text}"
+    assert "<EmbedChatHeader" in embed_text
+    assert "<EmbedStateOverlays" in embed_text
     assert "isUrlAgentPinned" in text
     assert "urlAgentAccessError" in text
     assert "resolveUrlPinnedAgent" in text
     assert "embed-access" in text
     assert "headerExpertLabel" in text
-    assert "准备就绪" in text
+    assert "准备就绪" in header_text
     assert "isUrlAgentPinned && pinnedAgentLabel" not in text or "headerExpertLabel" in text
     assert "{{ pinnedAgentLabel }} 准备就绪" not in text
-    assert 'v-if="!isRoutingSettingsLocked"' in text  # ExpertCapsule hidden for every integration lock
-    assert "lock-expert-agent" in text
-    assert "effectiveSlashCommands" in text
+    assert 'v-if="!isRoutingSettingsLocked"' in header_text  # ExpertCapsule hidden for every integration lock
+    assert "lock-expert-agent" in embed_text
+    assert "effectiveSlashCommands" in embed_text
     assert "无权使用该智能体" in text
     assert "智能体不存在" in text
     assert "返回全能助手" not in text

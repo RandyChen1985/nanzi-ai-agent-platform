@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.no_infrastructure
 
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_HEADER = ROOT / "frontend/src/components/embed/EmbedChatHeader.vue"
 LOADER = "m21 12a9 9 0 1 1-6.219-8.56"
 RADIO = "M4.9 19.1C1 15.2 1 8.8 4.9 4.9"
 OLD_ACTIVITY = "M22 12h-4l-3 9L9 3l-3 9H2"
@@ -37,6 +38,10 @@ EXPECTED_SPINS = 1      # 只有副标题行那个图标旋转
 
 
 def _source() -> str:
+    return EMBED_HEADER.read_text(encoding="utf-8")
+
+
+def _embed_source() -> str:
     return EMBED_CHAT.read_text(encoding="utf-8")
 
 
@@ -93,10 +98,12 @@ def test_mobile_has_no_separate_entry_button():
     用「触发入口只能有一处」来判断：按钮回来就会变成两处。
     （不能靠注释判断——移动端 modal 的注释与按钮注释前缀相同。）
     """
-    source = _source()
-    hits = source.count("@click=\"toggleActiveRuns\"")
-    assert hits == 1, f"`toggleActiveRuns` 触发点有 {hits} 处，期望 1 处（只剩副标题行）"
-    assert "移动端「进行中的会话」：从「更多」进入" in source, "移动端 modal 变体被误删"
+    header = _source()
+    embed = _embed_source()
+    hits = header.count("@click=\"emit('toggle-active-runs')\"")
+    assert hits == 1, f"`toggle-active-runs` 触发点有 {hits} 处，期望 1 处（只剩副标题行）"
+    assert '@toggle-active-runs="toggleActiveRuns"' in embed
+    assert "移动端「进行中的会话」：从「更多」进入" in embed, "移动端 modal 变体被误删"
 
 
 def test_no_text_leaks_out_of_comment_blocks():
@@ -106,23 +113,25 @@ def test_no_text_leaks_out_of_comment_blocks():
     `@vue/compiler-sfc` 与 `vue-tsc` 都不会报这个错（对它们来说那就是合法文本节点），
     只有真机才看得出来，所以必须用契约兜住。
     """
-    lines = _source().split("\n")
     leaks = []
-    for i, line in enumerate(lines):
-        if "-->" not in line:
-            continue
-        tail = line[line.index("-->") + 3 :].strip()
-        if tail and not tail.startswith("<"):
-            leaks.append((i + 1, tail[:40]))
-        elif not tail and i + 1 < len(lines):
-            nxt = lines[i + 1].strip()
-            if nxt and not nxt.startswith("<"):
-                leaks.append((i + 2, nxt[:40]))
+    for label, text in (("EmbedChatHeader.vue", _source()), ("EmbedChat.vue", _embed_source())):
+        lines = text.split("\n")
+        for i, line in enumerate(lines):
+            if "-->" not in line:
+                continue
+            tail = line[line.index("-->") + 3 :].strip()
+            if tail and not tail.startswith("<"):
+                leaks.append((label, i + 1, tail[:40]))
+            elif not tail and i + 1 < len(lines):
+                nxt = lines[i + 1].strip()
+                if nxt and not nxt.startswith("<"):
+                    leaks.append((label, i + 2, nxt[:40]))
     assert not leaks, f"注释块外有裸露文字，会被渲染到页面：{leaks[:3]}"
 
 
 def test_old_activity_icon_is_gone():
-    assert OLD_ACTIVITY not in _source(), "心电图脉冲图标还在"
+    assert OLD_ACTIVITY not in _source(), "心电图脉冲图标还在 Header"
+    assert OLD_ACTIVITY not in _embed_source(), "心电图脉冲图标还在 EmbedChat"
 
 
 def test_badge_is_outside_the_spinning_element():

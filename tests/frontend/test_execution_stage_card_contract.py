@@ -123,12 +123,14 @@ def test_sse_handler_forwards_file_metadata_into_process_timeline():
     handlers = _read("frontend/src/utils/agentscopeSseHandlers.ts")
     snapshot = _read("app/services/ai/runtime/agentscope/process_timeline_snapshot.py")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
     assert "file_metadata: data.file_metadata" in handlers
     assert "syncProcessTimelineLog" in handlers
     assert '"file_metadata"' in snapshot
-    assert "file_metadata" in embed
+    assert "useEmbedSendMessage(" in embed
+    assert "file_metadata" in embed_send
     assert "file_metadata" in debug
     assert "file_metadata" in handlers
 

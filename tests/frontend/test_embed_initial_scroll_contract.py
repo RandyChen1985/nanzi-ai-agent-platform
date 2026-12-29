@@ -13,10 +13,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED = ROOT / "frontend/src/views/EmbedChat.vue"
+AUTO_SCROLL = ROOT / "frontend/src/composables/embed/useEmbedAutoScroll.ts"
 
 
 def _embed() -> str:
     return EMBED.read_text(encoding="utf-8")
+
+
+def _scroll_source() -> str:
+    return AUTO_SCROLL.read_text(encoding="utf-8")
 
 
 def test_offscreen_rows_are_height_estimated():
@@ -27,7 +32,8 @@ def test_offscreen_rows_are_height_estimated():
 
 def test_settle_chain_only_runs_on_force():
     """补帧贴底只在强制路径上，别再被流式增量触发。"""
-    source = _embed()
+    assert "useEmbedAutoScroll(" in _embed()
+    source = _scroll_source()
     body = source[source.index("const runScrollToBottom"):]
     body = body[: body.index("};")]
     assert "if (force) settleScrollToBottom(el);" in body
@@ -43,7 +49,7 @@ def test_first_history_load_forces_scroll_to_bottom():
 
 
 def test_initial_scroll_helper_goes_through_force():
-    source = _embed()
+    source = _scroll_source()
     start = source.index("const settleInitialScroll = () => {")
     body = source[start: start + 200]
     assert "nextTick(() => scrollToBottom(true));" in body
@@ -60,7 +66,7 @@ def test_skeleton_release_rescrolls_both_branches():
 
 def test_helper_is_defined_after_scroll_to_bottom():
     """避免 const 的暂时性死区：助手要在 scrollToBottom 之后定义。"""
-    source = _embed()
+    source = _scroll_source()
     assert source.index("const scrollToBottom = (force = false)") < source.index(
         "const settleInitialScroll = () => {"
     )

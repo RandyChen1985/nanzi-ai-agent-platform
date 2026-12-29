@@ -32,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CHAT = ROOT / "frontend/src/views/Chat.vue"
 DASHBOARD = ROOT / "frontend/src/views/Dashboard.vue"
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_HOST_BRIDGE = ROOT / "frontend/src/composables/embed/useEmbedHostBridge.ts"
 CHAT_INPUT = ROOT / "frontend/src/components/embed/ChatInput.vue"
 
 
@@ -78,16 +79,20 @@ def test_header_double_tap_is_judged_inside_the_widget() -> None:
     assert "new CustomEvent('nanzi-mobile-topbar-toggle')" in tail
 
     # ③ 挂件侧：标题栏挂 click 判定 + 上报；判定要排除按钮
-    assert '@click="handleHeaderTap"' in embed, "挂件标题栏没有接管双击判定"
-    assert 'type: "TOGGLE_TOPBAR"' in embed, "挂件没有上报双击"
-    assert "select, [role='button'], [data-header-popover]\")" in embed, (
+    embed_header = _read(ROOT / "frontend/src/components/embed/EmbedChatHeader.vue")
+    host_bridge = _read(EMBED_HOST_BRIDGE)
+    assert "useEmbedHostBridge(" in embed
+    assert '@header-tap="handleHeaderTap"' in embed, "挂件没有接管标题栏双击事件"
+    assert "@click=\"emit('header-tap', $event)\"" in embed_header, "挂件标题栏没有接管双击判定"
+    assert 'type: "TOGGLE_TOPBAR"' in host_bridge, "挂件没有上报双击"
+    assert "select, [role='button'], [data-header-popover]" in host_bridge, (
         "连点「退出」两下（或双击 header 内浮层的标题）不能被当成双击标题栏"
     )
     assert "data-header-popover" in (ROOT / "frontend/src/components/chat/ActiveRunsPopover.vue").read_text(
         encoding="utf-8"
     ), "进行中会话浮层没有标 data-header-popover，双击浮层文字会误切顶栏"
     # ④ 双击缩放要显式禁掉：index.html 的 user-scalable=no 在 iOS 10+ Safari 会被忽略
-    header = embed[embed.index("Dynamic Header Status"):]
+    header = embed_header[embed_header.index("Dynamic Header Status"):]
     header = header[: header.index("</div>")]
     assert "touch-action: manipulation" in header, "标题栏没有禁掉双击缩放"
     # ⑤ 顶缘下滑那套必须彻底清掉，否则又回去跟系统抢
@@ -174,9 +179,9 @@ def test_thresholds_are_explicit() -> None:
     assert "const NAV_SWIPE_WIDTH = 256" in chat  # 与侧栏 w-64 对齐
     assert "const NAV_OPEN_RATIO = 0.35" in chat
     # 双击阈值已随判定搬进挂件（宿主那层热区移除后，宿主侧不再持有这两个常量）
-    embed = _read(EMBED_CHAT)
-    assert "const HEADER_DOUBLE_TAP_WINDOW = 300" in embed
-    assert "const HEADER_DOUBLE_TAP_SLOP = 10" in embed
+    host_bridge = _read(EMBED_HOST_BRIDGE)
+    assert "const HEADER_DOUBLE_TAP_WINDOW = 300" in host_bridge
+    assert "const HEADER_DOUBLE_TAP_SLOP = 10" in host_bridge
 
 
 def test_left_hotspot_starts_below_the_widget_header() -> None:
@@ -224,11 +229,12 @@ def test_left_hotspot_yields_to_the_composer_plus_button() -> None:
     assert "frameHeight - 48 - 80" in guard, "热区没有最小可用带下限保护"
 
     # ③ 挂件：实测上报（而不是写死），并在尺寸/视口变化时补测
+    host_bridge = _read(EMBED_HOST_BRIDGE)
     assert 'ref="inputAreaRef"' in embed, "输入区容器没有 ref，量不到高度"
-    assert 'type: "COMPOSER_HEIGHT"' in embed, "挂件没有上报输入区高度"
-    assert "new ResizeObserver(reportComposerHeight)" in embed, "输入区变高（chip/多行）后没有重报"
-    assert 'window.addEventListener("resize", reportComposerHeight)' in embed, "转屏/软键盘后没有重测"
-    assert "height === reportedComposerHeight" in embed, "同值重复上报没有去抖"
+    assert 'type: "COMPOSER_HEIGHT"' in host_bridge, "挂件没有上报输入区高度"
+    assert "new ResizeObserver(reportComposerHeight)" in host_bridge, "输入区变高（chip/多行）后没有重报"
+    assert 'window.addEventListener("resize", reportComposerHeight)' in host_bridge, "转屏/软键盘后没有重测"
+    assert "height === reportedComposerHeight" in host_bridge, "同值重复上报没有去抖"
 
 
 def test_plus_menu_also_pushes_the_hotspot_up() -> None:
@@ -241,14 +247,14 @@ def test_plus_menu_also_pushes_the_hotspot_up() -> None:
     `COMPOSER_HEIGHT`。
     """
     chat_input = _read(CHAT_INPUT)
-    embed = _read(EMBED_CHAT)
+    host_bridge = _read(EMBED_HOST_BRIDGE)
     assert 'v-if="showPlusMenu" data-composer-overlay' in chat_input, "+ 菜单没有标记成让位浮层"
     assert 'new CustomEvent("nanzi:composer-overlay-changed")' in chat_input, "没有播报浮层开合"
-    assert 'document.querySelectorAll<HTMLElement>("[data-composer-overlay]")' in embed, (
+    assert 'document.querySelectorAll<HTMLElement>("[data-composer-overlay]")' in host_bridge, (
         "挂件没有把浮层顶边纳入让位高度"
     )
-    assert 'window.addEventListener("nanzi:composer-overlay-changed"' in embed, "挂件没有监听浮层开合"
-    assert 'window.removeEventListener("nanzi:composer-overlay-changed"' in embed, "监听没有注销"
+    assert 'window.addEventListener("nanzi:composer-overlay-changed"' in host_bridge, "挂件没有监听浮层开合"
+    assert 'window.removeEventListener("nanzi:composer-overlay-changed"' in host_bridge, "监听没有注销"
 
 
 def test_dropping_the_gesture_always_notifies_the_host() -> None:
@@ -406,10 +412,10 @@ def test_double_tap_window_and_slop_are_guarded() -> None:
     判定已随标题栏热区一起搬进挂件（宿主那层盖住「退出」的真按钮，必须移除），
     口径不变：300ms 窗口 + 10px 落点容差，配对成功后消费掉。
     """
-    embed = _read(EMBED_CHAT)
-    assert "const HEADER_DOUBLE_TAP_WINDOW = 300;" in embed
-    assert "const HEADER_DOUBLE_TAP_SLOP = 10;" in embed
-    body = embed[embed.index("const handleHeaderTap"):]
+    host_bridge = _read(EMBED_HOST_BRIDGE)
+    assert "const HEADER_DOUBLE_TAP_WINDOW = 300;" in host_bridge
+    assert "const HEADER_DOUBLE_TAP_SLOP = 10;" in host_bridge
+    body = host_bridge[host_bridge.index("const handleHeaderTap"):]
     body = body[: body.index("会话建立 / 切换时把会话 ID 同步给宿主")]
     assert "now - headerLastTapAt <= HEADER_DOUBLE_TAP_WINDOW" in body
     assert "headerLastTapAt = 0;" in body, "配对成功后要消费掉，避免三连击算成两次双击"
@@ -532,8 +538,8 @@ def test_topbar_toggle_respects_the_host_breakpoint() -> None:
     # 守卫必须早于副作用
     assert branch.index("matchMedia") < branch.index("dismissTopHint();")
 
-    embed = _read(EMBED_CHAT)
-    assert "const isHostGestureWidth = computed(() => windowWidth.value < 1024)" in embed, (
+    host_bridge = _read(EMBED_HOST_BRIDGE)
+    assert "const isHostGestureWidth = computed(() => options.windowWidth.value < 1024)" in host_bridge, (
         "挂件预过滤的断点必须与宿主 lg:hidden（<1024px）对齐，改成 <640 会静默丢掉 640–1023px 的入口"
     )
 
@@ -549,8 +555,8 @@ def test_composer_height_is_reset_when_the_widget_reloads() -> None:
     init = init[: init.index("const embedQuery")]
     assert "composerHeight.value = 0" in init, "重建 iframe 前没有复位让位高度"
 
-    embed = _read(EMBED_CHAT)
-    watch_block = embed[embed.index("watch(inputAreaRef"):]
+    host_bridge = _read(EMBED_HOST_BRIDGE)
+    watch_block = host_bridge[host_bridge.index("watch(options.inputAreaRef"):]
     watch_block = watch_block[: watch_block.index("onMounted(")]
     assert "reportedComposerHeight = 0" in watch_block, "输入区卸载时没有上报 0"
     assert 'postMessageToHost({ type: "COMPOSER_HEIGHT", height: 0 })' in watch_block

@@ -212,16 +212,19 @@ def test_agent_avatar_resolution_is_agent_then_global_then_bundled():
 
 def test_embed_chat_bubble_uses_per_agent_avatar_with_global_fallback():
     source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    types_source = (ROOT / "frontend/src/types/embedChat.ts").read_text(encoding="utf-8")
+    recovery_source = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
 
     # ① 气泡走三层继承解析，且以内置默认资源兜底
     assert ':src="msgAvatarSrc(msg) || agentAvatarUrl"' in source
     assert "resolveChatAgentAvatar(" in source
     assert "buildAgentAvatarIndex(allowedAgents.value)" in source
-    assert "agentAvatarUrl?: string" in source  # Message 接口字段
+    assert "agentAvatarUrl?: string" in types_source  # Message 接口字段
 
-    # ② 历史接口下发的气头像必须被消费（已停用智能体的历史消息只能靠它）
+    # ② 历史接口下发的气泡头像必须被消费（已停用智能体的历史消息只能靠它）
+    assert "useEmbedStreamRecovery(" in source
     assert "agentAvatarUrl: item.agent_avatar_url ?? undefined" in source
-    assert "agentAvatarUrl: latestServerItem.agent_avatar_url ?? undefined" in source
+    assert "agentAvatarUrl: latestServerItem.agent_avatar_url ?? undefined" in recovery_source
 
     # ③ 单个智能体头像 404 时先回落全局形象，再退内置默认；不得出现 error 死循环
     assert "failedAvatarSrcs" in source

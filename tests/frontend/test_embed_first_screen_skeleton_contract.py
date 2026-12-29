@@ -30,13 +30,14 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_HISTORY = ROOT / "frontend/src/composables/embed/useEmbedHistory.ts"
 
 pytestmark = pytest.mark.no_infrastructure
 
 
-def _normalized() -> str:
+def _normalized(path: Path = EMBED_CHAT) -> str:
     # 归一化空白：契约约束行为，不应因重新格式化/换行而假失败
-    return re.sub(r"\s+", " ", EMBED_CHAT.read_text(encoding="utf-8"))
+    return re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
 
 
 def _init_chat_body() -> str:
@@ -48,7 +49,7 @@ def _init_chat_body() -> str:
 
 def _switch_conversation_body() -> str:
     """切换历史会话那一段（清空消息到历史重载）。"""
-    source = _normalized()
+    source = _normalized(EMBED_HISTORY)
     start = source.index("// Reset message list and history state")
     return source[start : source.index("const handleDeleteHistory = async")]
 
@@ -79,9 +80,11 @@ def test_skeleton_is_released_only_after_history_and_snapshot():
     """撤骨架必须排在历史与流式快照都落地之后。"""
     body = _init_chat_body()
 
-    fetch_at = body.index("initialHistorySettled = fetchConversationHistory(false, initGeneration)")
-    snapshot_at = body.index(".then(() => restoreEmbedStreamSnapshot(initGeneration))")
-    release = body.index(".finally(() => finishThreadSkeleton(skeletonToken));")
+    fetch_at = body.index("setInitialHistorySettled( fetchConversationHistory(false, initGeneration)")
+    snapshot_at = body.index(
+        '.then((status) => (status !== "superseded" ? restoreEmbedStreamSnapshot(initGeneration) : undefined))'
+    )
+    release = body.index(".finally(() => finishThreadSkeleton(skeletonToken)),")
 
     assert fetch_at < snapshot_at < release, "骨架必须在历史与快照都落地后才撤"
     # 还原快照失败（或被取消）也不能把骨架留在界面上
@@ -89,7 +92,7 @@ def test_skeleton_is_released_only_after_history_and_snapshot():
     # 首屏历史链由「裸 void」改为登记信号（宿主下发的门户提问要等它落地），
     # 但语义仍是链尾收尾：不得变回会拖住握手的写法。
     assert "void fetchConversationHistory(false, initGeneration)" not in body
-    assert "initialHistorySettled = Promise.resolve();" in body
+    assert "setInitialHistorySettled(Promise.resolve());" in body
 
 
 def test_init_chat_does_not_await_history():
@@ -117,14 +120,15 @@ def test_failure_paths_abort_the_skeleton():
 
 def test_switching_conversation_forces_the_same_skeleton():
     """切会话是同一根因：清空消息后到历史落地之间也会闪欢迎页。"""
+    assert "useEmbedHistory(" in _normalized(EMBED_CHAT)
     body = _switch_conversation_body()
 
-    clear_at = body.index("messages.value = [];")
-    begin_at = body.index("const switchSkeletonToken = beginThreadSkeleton({ force: true });")
-    fetch_at = body.index("void fetchConversationHistory(false)")
+    clear_at = body.index("options.messages.value = [];")
+    begin_at = body.index("const switchSkeletonToken = options.beginThreadSkeleton({ force: true });")
+    fetch_at = body.index("void options .fetchConversationHistory(false)")
 
     assert clear_at < begin_at < fetch_at, "骨架要在清空之后、拉历史之前强制立起来"
-    assert "finishThreadSkeleton(switchSkeletonToken)" in body, "切会话的历史落地后必须撤骨架"
+    assert "options.finishThreadSkeleton(switchSkeletonToken)" in body, "切会话的历史落地后必须撤骨架"
     # 历史请求失败同样要撤，否则一直停在骨架
     assert ".catch(" in body[fetch_at : fetch_at + 400]
 

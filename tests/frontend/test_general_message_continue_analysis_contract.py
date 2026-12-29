@@ -42,8 +42,12 @@ def test_generic_continue_analysis_contains_asset_prompts_and_emits_queries():
 
 
 def test_generic_continue_analysis_is_wired_to_non_chatbi_agent_messages():
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
     for source_path in (EMBED, DEBUG):
         source = source_path.read_text(encoding="utf-8")
+        combined = f"{source}\n{embed_send}" if source_path == EMBED else source
+        if source_path == EMBED:
+            assert "useEmbedSendMessage(" in source
         assert 'import MessageContinueAnalysis from "@/components/chat/MessageContinueAnalysis.vue"' in source
         assert "<MessageContinueAnalysis" in source
         assert ":is-mobile=" in source
@@ -51,24 +55,30 @@ def test_generic_continue_analysis_is_wired_to_non_chatbi_agent_messages():
         assert "msg.agentType === 'GENERAL'" in source or 'msg.agentType === "GENERAL"' in source
         assert "isGeneralAgentMessage(msg)" in source
         assert "!msg.chatbiInsight?.actions?.length" in source
-        assert "if (data.agent_type)" in source
+        assert "if (data.agent_type)" in combined
         assert "!msg.isThinking" in source
 
 
 def test_saved_report_execute_attaches_chatbi_continue_analysis():
+    embed_saved = (ROOT / "frontend/src/composables/embed/useEmbedSavedReport.ts").read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
     for source_path in (EMBED, DEBUG):
         source = source_path.read_text(encoding="utf-8")
-        assert "chatbi_insight" in source
-        assert "agentMsg.value.chatbiInsight = execResult.chatbi_insight" in source
+        combined = f"{source}\n{embed_saved}\n{embed_send}" if source_path == EMBED else source
+        if source_path == EMBED:
+            assert "useEmbedSavedReport(" in source
+            assert "useEmbedSendMessage(" in source
+        assert "chatbi_insight" in combined
+        assert "agentMsg.value.chatbiInsight = execResult.chatbi_insight" in combined
         assert "<ChatBIContinueAnalysis" in source
         assert "msg.chatbiInsight?.actions?.length" in source
         # 黄金报表「继续分析」须强制走查数智能体，并保证会话 ID 以写入 last_data_result
         assert "@select=\"handleChatBIContinueSelect\"" in source
         assert "forceDataQueryAgentOnce" in source
         assert "armDataQueryAgentForFollowup" in source
-        assert "forcedDataAgentIdForTurn" in source
-        assert "Redis last_data_result" in source or "last_data_result" in source
-        assert "if (!conversationId.value)" in source
+        assert "forcedDataAgentIdForTurn" in combined
+        assert "Redis last_data_result" in combined or "last_data_result" in combined
+        assert "if (!conversationId.value)" in combined or "if (!options.conversationId.value)" in combined
 
 
 def test_generic_continue_analysis_preserves_selected_message_context():

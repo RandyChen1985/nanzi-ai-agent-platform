@@ -16,8 +16,11 @@ def _source(path: str) -> str:
 
 def test_embed_chat_wires_browser_url_to_web_preview_for_current_and_history_messages():
     source = _source("frontend/src/views/EmbedChat.vue")
-    assert source.count(':enable-browser-open="true"') >= 2
+    trace_modal = _source("frontend/src/components/embed/EmbedTraceModal.vue")
+    # 当前消息流与历史详情弹窗（EmbedTraceModal）均启用浏览器内打开链接并接入同一预览处理函数
+    assert source.count(':enable-browser-open="true"') + trace_modal.count(':enable-browser-open="true"') >= 2
     assert source.count('@open-browser-url="handleOpenWebPreviewUrl"') >= 2
+    assert "@open-browser-url=\"emit('open-browser-url', $event)\"" in trace_modal
     assert "import WebPreviewPanel from \"@/components/embed/WebPreviewPanel.vue\";" in source
     assert "const webPreviewUrl = ref<string | null>(null);" in source
     assert "const handleOpenWebPreviewUrl = (url: string) =>" in source

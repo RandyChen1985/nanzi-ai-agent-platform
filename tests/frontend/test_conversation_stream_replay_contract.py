@@ -105,6 +105,8 @@ return api.planStreamReplay([], { lastSeq: 12, traceId: 't1' })
 
 
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_RECOVERY = ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts"
+EMBED_SEND = ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts"
 RECOVERY_CARD_MODULE = ROOT / "frontend/src/utils/recoveryCard.ts"
 
 
@@ -112,12 +114,22 @@ def _embed_source() -> str:
     return EMBED_CHAT.read_text(encoding="utf-8")
 
 
+def _recovery_source() -> str:
+    return EMBED_RECOVERY.read_text(encoding="utf-8")
+
+
+def _send_source() -> str:
+    return EMBED_SEND.read_text(encoding="utf-8")
+
+
 def _recovery_card_source() -> str:
     return RECOVERY_CARD_MODULE.read_text(encoding="utf-8")
 
 
 def test_embed_chat_polls_stream_events_with_cursor():
-    source = _embed_source()
+    embed = _embed_source()
+    source = _recovery_source()
+    assert "useEmbedStreamRecovery(" in embed
     assert 'from "@/utils/conversationStreamReplay"' in source
     assert "const pollConversationStreamEvents = async (" in source
     assert "STREAM_REPLAY_POLL_INTERVAL_MS" in source
@@ -128,16 +140,16 @@ def test_embed_chat_polls_stream_events_with_cursor():
 
 
 def test_embed_chat_applies_replay_events_through_shared_dispatcher():
-    source = _embed_source()
+    source = _recovery_source()
     # 必须复用既有分发器，避免恢复期与正常流的渲染逻辑分叉
-    assert "applyPermissionStreamEvent(replayTarget, event, { replay: true });" in source
+    assert "options.applyPermissionStreamEvent(replayTarget, event, { replay: true });" in source
     assert "planStreamReplay(" in source
 
 
 def test_embed_chat_persists_replay_cursor_into_snapshot():
-    source = _embed_source()
+    source = _recovery_source()
     # 落盘进度取游标与草稿已应用进度的较大者，避免切回后重放已渲染过的事件。
-    assert "Number(streamReplayCursor.value.lastSeq || 0) || 0," in source
+    assert "Number(options.streamReplayCursor.value.lastSeq || 0) || 0," in source
     assert "Number(active.lastAppliedSeq || 0) || 0," in source
 
 
@@ -149,15 +161,16 @@ def test_embed_chat_rebuilds_draft_from_full_log_on_first_poll():
     无法判定（SSE 帧不带序号），「保留前缀 + 追加窗口」会把重叠段再写一遍；被截掉的
     头部交给落库终态补齐。
     """
-    source = _embed_source()
+    embed = _embed_source()
+    source = _recovery_source()
     # 必须断言「调用」而不是「符号出现」：import 语句同样包含这些名字
     assert "shouldResetDraftBeforeReplay(" in source
     assert "resetDraftForReplay(replayTarget);" in source, "首次拉取必须真的调用重建"
-    assert "let streamReplayPrimed" in source
+    assert "let streamReplayPrimed" in embed
     assert "if (isFirstPoll && replayEvents.length > 0) {" in source
     assert "!plan.gap" not in source, "gap 不得再决定「是否重建」"
     # 终态重置，保证下一轮任务仍会重新判定
-    assert "streamReplayPrimed = false" in source
+    assert "options.setStreamReplayPrimed(false)" in source
 
 
 def test_embed_chat_drops_stream_draft_after_normal_completion():
@@ -167,16 +180,16 @@ def test_embed_chat_drops_stream_draft_after_normal_completion():
     残留草稿误判为断线在途：既误弹「会话仍在处理中」提示，又白拉一次事件日志。
     清理必须落在正常完成路径（try 末尾），异常/中断路径要保留草稿供恢复。
     """
-    source = _embed_source()
-    # 必须从 sendMessageInternal 内部定位：整个文件里另有 4 处同名 `} catch (e: any) {`
+    assert "useEmbedSendMessage(" in _embed_source()
+    source = _send_source()
     function_start = source.index("const sendMessageInternal = ")
-    catch_anchor = source.index("  } catch (e: any) {", function_start)
+    catch_anchor = source.index("    } catch (e: any) {", function_start)
     before_catch = source[:catch_anchor]
     completion_tail = before_catch[before_catch.rindex("flushContentBuffer();") :]
-    assert "activeStreamDraft = null;" in completion_tail, (
+    assert "options.setActiveStreamDraft(null);" in completion_tail, (
         "正常完成路径应清掉在途草稿，避免被运行恢复器误判为断线在途"
     )
-    assert "clearStreamReplayTimer();" in completion_tail
+    assert "options.clearStreamReplayTimer();" in completion_tail
 
 
 def test_embed_chat_resets_replay_trace_on_new_turn():
@@ -186,16 +199,16 @@ def test_embed_chat_resets_replay_trace_on_new_turn():
     planStreamReplay 会把本轮事件整批当成「上一轮残留」而跳过，首批增量永久丢失。
     触发路径很常见：切回页面（快照恢复出 traceId）→ 本轮结束 → 同一实例里继续提问。
     """
-    source = _embed_source()
-    marker = 'streamReplayCursor.value = { lastSeq: 0, traceId: "" };'
+    source = _send_source()
+    marker = 'options.streamReplayCursor.value = { lastSeq: 0, traceId: "" };'
     assert marker in source, (
         "新一轮启动必须把续显游标整体归零：后端每轮会清空日志并让 _seq 从 1 重新计数，"
         "保留 lastSeq 会让本轮事件全部落在 after_seq 内被丢弃，保留 traceId 会放行上一轮残留"
     )
     reset = source.index(marker)
-    draft = source.index("activeStreamDraft = { conversationId: conversationId.value")
+    draft = source.index("options.setActiveStreamDraft({\n      conversationId: options.conversationId.value")
     assert reset < draft, "游标清理应发生在新一轮登记草稿之前"
-    assert "streamReplayPrimed = false;" in source[reset:draft], "新一轮必须复位首次对齐标志"
+    assert "options.setStreamReplayPrimed(false);" in source[reset:draft], "新一轮必须复位首次对齐标志"
 
 
 def test_reset_draft_for_replay_clears_accumulated_fields_only():
@@ -242,19 +255,19 @@ def test_embed_chat_does_not_start_replay_polling_while_stream_is_healthy():
     闸门只看「流是否在途」：Stall（2s 无帧）不代表流已死，此时「已渲染到哪」无从
     得知（SSE 帧不带事件序号），放续显进来只能二选一（重复正文 / 清掉已渲染内容）。
     """
-    source = _embed_source()
+    source = _recovery_source()
     start = source.index("const scheduleRunRecoverySync = () => {")
     body = source[start : source.index("runRecoveryTimer = setTimeout(async () => {", start)]
-    assert "if (streamInFlight) {" in body
-    assert body.index("if (streamInFlight) {") < body.index(
-        "if (activeStreamDraft) scheduleStreamReplay();"
+    assert "if (options.getStreamInFlight()) {" in body
+    assert body.index("if (options.getStreamInFlight()) {") < body.index(
+        "if (options.getActiveStreamDraft()) scheduleStreamReplay();"
     ), "scheduleStreamReplay 必须在「流在途」闸门之后调用"
     assert "!showStalledPrompt.value" not in body, "Stall 提示不得再作为续显开闸条件"
 
     # 续显入口自身再兜一层：调用方绕过闸门时也必须让位（只停轮询，不回退游标）。
     replay_start = source.index("const scheduleStreamReplay = () => {")
-    replay_body = source[replay_start : source.index("const {", replay_start)]
-    assert "if (streamInFlight) {" in replay_body
+    replay_body = source[replay_start : source.index("let recoveryDraftInFlight", replay_start)]
+    assert "if (options.getStreamInFlight()) {" in replay_body
     assert "stopReplayForLiveStream();" in replay_body
 
 
@@ -287,7 +300,7 @@ def test_embed_chat_notifies_when_replay_channel_takes_over():
     升级为可关闭的状态卡片（见 test_recovery_card_contract.py），文案交给
     planRecoveryCard 的纯函数决策。
     """
-    source = _embed_source()
+    source = _recovery_source()
     start = source.index("const scheduleStreamReplay = () => {")
     body = source[start : start + 900]
     assert "refreshRecoveryCard();" in body, "续显启动处应刷新恢复提示卡片"

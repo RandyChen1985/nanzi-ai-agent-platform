@@ -24,14 +24,16 @@ def _read(path: Path) -> str:
 
 def test_embed_history_maps_citations_and_marks_history():
     source = _read(EMBED)
+    types_source = _read(ROOT / "frontend/src/types/embedChat.ts")
 
     assert "citations: item.citations ?? undefined" in source, "主历史必须映射引用详情"
     assert re.search(r"isHistory:\s*true", source), "历史消息必须带 isHistory 标记"
-    assert "isHistory?: boolean" in source, "Message 接口需声明 isHistory"
+    assert "isHistory?: boolean" in types_source, "Message 接口需声明 isHistory"
 
 
 def test_embed_visibility_sync_restores_citations():
-    source = _read(EMBED)
+    assert "useEmbedStreamRecovery(" in _read(EMBED)
+    source = _read(ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts")
 
     assert "currentMsg.citations = latestServerItem.citations ?? currentMsg.citations" in source
     assert "citations: latestServerItem.citations ?? undefined" in source

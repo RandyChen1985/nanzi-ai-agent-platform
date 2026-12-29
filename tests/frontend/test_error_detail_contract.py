@@ -26,14 +26,24 @@ def test_error_detail_card_is_collapsed_safe_text_and_copyable():
 
 
 def test_both_chat_surfaces_use_shared_error_presentation_and_detail_card():
-    for path in ("frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"):
-        source = _source(path)
-        assert "ErrorDetailCard" in source
-        assert "applyStreamErrorMessage" in source
-        assert "StreamErrorDetail" in source
-        assert "errorDetail" in source
-        assert "> ❌ **服务异常**" not in source
-        assert "> 服务异常: " not in source
+    embed = _source("frontend/src/views/EmbedChat.vue")
+    embed_types = _source("frontend/src/types/embedChat.ts")
+    embed_send = _source("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    assert "ErrorDetailCard" in embed
+    assert "useEmbedSendMessage(" in embed
+    assert "applyStreamErrorMessage" in embed_send
+    assert "StreamErrorDetail" in embed_types
+    assert "errorDetail" in embed
+    assert "> ❌ **服务异常**" not in embed and "> ❌ **服务异常**" not in embed_send
+    assert "> 服务异常: " not in embed and "> 服务异常: " not in embed_send
+
+    debug = _source("frontend/src/views/AgentDebug.vue")
+    assert "ErrorDetailCard" in debug
+    assert "applyStreamErrorMessage" in debug
+    assert "StreamErrorDetail" in debug
+    assert "errorDetail" in debug
+    assert "> ❌ **服务异常**" not in debug
+    assert "> 服务异常: " not in debug
 
 
 def test_error_detail_card_is_rendered_after_main_message_content():

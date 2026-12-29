@@ -47,18 +47,24 @@ def test_sidebar_button_only_emits_and_marks_pinned_state():
 
 def test_both_pages_wire_the_shared_composable_and_event():
     embed = _source("frontend/src/views/EmbedChat.vue")
+    embed_history = _source("frontend/src/composables/embed/useEmbedHistory.ts")
     debug = _source("frontend/src/views/AgentDebug.vue")
 
-    for source, name in ((embed, "EmbedChat"), (debug, "AgentDebug")):
-        assert "usePinnedConversations" in source, f"{name} 未接入置顶状态"
-        assert '@toggle-pin="handleTogglePin"' in source, f"{name} 未绑定置顶事件"
-        assert "splitHistoryByPin" in source, f"{name} 未按置顶拆分历史分组"
-        assert "isDefaultHistoryFilters" in source, f"{name} 未判断默认视图"
-        assert "void loadPinnedConversations()" in source, f"{name} 未加载置顶"
+    assert "useEmbedHistory(" in embed
+    for page_source, logic_source, name in (
+        (embed, embed_history, "EmbedChat"),
+        (debug, debug, "AgentDebug"),
+    ):
+        assert "usePinnedConversations" in logic_source, f"{name} 未接入置顶状态"
+        assert '@toggle-pin="handleTogglePin"' in page_source, f"{name} 未绑定置顶事件"
+        assert "splitHistoryByPin" in logic_source, f"{name} 未按置顶拆分历史分组"
+        assert "isDefaultHistoryFilters" in logic_source, f"{name} 未判断默认视图"
+        assert "void loadPinnedConversations()" in page_source, f"{name} 未加载置顶"
 
 
 def test_embed_clears_pins_on_identity_change_and_cleans_up_deleted_sessions():
     source = _source("frontend/src/views/EmbedChat.vue")
+    history_source = _source("frontend/src/composables/embed/useEmbedHistory.ts")
     reset = _block(
         source,
         "const resetSessionForIdentityChange = (",
@@ -66,12 +72,15 @@ def test_embed_clears_pins_on_identity_change_and_cleans_up_deleted_sessions():
     )
 
     assert "pinnedConversations.value = [];" in reset
-    assert "void removePinnedConversations([targetConvId]);" in source
-    assert "void removePinnedConversations(convIds);" in source
+    assert "void removePinnedConversations([targetConvId]);" in history_source
+    assert "void removePinnedConversations(convIds);" in history_source
 
 
 def test_snapshot_pins_are_hidden_while_searching_or_filtering():
-    for path in ("frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"):
+    for path in (
+        "frontend/src/composables/embed/useEmbedHistory.ts",
+        "frontend/src/views/AgentDebug.vue",
+    ):
         source = _source(path)
         assert "includeMissingPins:" in source
         assert "!historyKeyword.value.trim() && isDefaultHistoryFilters(historyFilters.value)" in source

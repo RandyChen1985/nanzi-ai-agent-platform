@@ -43,11 +43,12 @@ def test_body_blocks_replace_markdown_body_when_recognized(embed_chat_source: st
 
 def test_blocks_are_expanded_by_default(embed_chat_source: str):
     """收起态只在用户点过之后才为 true；字段缺失/undefined 一律按展开渲染。"""
+    types_source = (ROOT / "frontend/src/types/embedChat.ts").read_text(encoding="utf-8")
     assert ':collapsed="msg.userQuestionProgressCollapsed === true"' in embed_chat_source
     assert ':collapsed="msg.userQuestionPendingCollapsed === true"' in embed_chat_source
     # 三个状态字段都必须默认未设置（等号换 true 才算收起）
-    assert "userQuestionProgressCollapsed?: boolean;" in embed_chat_source
-    assert "userQuestionPendingCollapsed?: boolean;" in embed_chat_source
+    assert "userQuestionProgressCollapsed?: boolean;" in types_source
+    assert "userQuestionPendingCollapsed?: boolean;" in types_source
 
 
 def test_blocks_use_structured_fields_not_parsed_text(embed_chat_source: str):

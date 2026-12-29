@@ -107,11 +107,13 @@ def test_unconfigured_routing_defaults_to_auto_without_selecting_main():
 
 def test_integration_agent_lock_covers_all_host_entry_points():
     source = EMBED.read_text(encoding="utf-8")
+    auth_source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedAuth(" in source
     assert "integrationAgentLockId" in source
     assert "applyIntegrationAgentLock" in source
     assert "data.agent_id" in source
-    assert "sessionData.agent_id" in source
+    assert "sessionData.agent_id" in auth_source
     assert "isRoutingSettingsLocked" in source
     assert ':routing-locked="isRoutingSettingsLocked"' in source
 
@@ -121,8 +123,8 @@ def test_integration_agent_lock_covers_all_host_entry_points():
     assert "applyIntegrationAgentLock(agentId)" in init_segment
     assert "switchToExpert(agentId)" not in init_segment
 
-    ticket_segment = source.split("const exchangeTicketAndApply", 1)[1].split("const postInitSuccess", 1)[0]
-    assert "applyIntegrationAgentLock(sessionData.agent_id)" in ticket_segment
+    ticket_segment = auth_source.split("const exchangeTicketAndApply", 1)[1].split("const postInitSuccess", 1)[0]
+    assert "options.applyIntegrationAgentLock(sessionData.agent_id)" in ticket_segment
 
 
 def test_locked_agent_does_not_persist_as_user_default():

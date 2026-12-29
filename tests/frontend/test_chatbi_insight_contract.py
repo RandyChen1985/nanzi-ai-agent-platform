@@ -44,14 +44,19 @@ def test_shared_chatbi_insight_contract_is_wired_to_both_chat_surfaces():
     panel_root = panel.split("<template>", 1)[1].split(">", 1)[0]
     assert "border-t border-gray-100" in panel_root
     assert "rounded-xl border border-gray-200" not in panel_root
+    embed_types = _source("frontend/src/types/embedChat.ts")
+    embed_send = _source("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    assert "useEmbedSendMessage(" in embed
+    assert "chatbiInsight?: ChatBIInsightMeta" in embed_types
+    assert "applyChatBIInsightEvent" in embed_send
     for source in (embed, debug):
         assert "ChatBIInsightPanel" in source
         assert "ChatBIContinueAnalysis" in source
-        assert "chatbiInsight?: ChatBIInsightMeta" in source
-        assert "applyChatBIInsightEvent" in source
         assert ':citations="msg.citations"' in source
         assert "@open-citation=" in source
         assert 'uppercase tracking-wider flex-1">引用来源' not in source
+    assert "chatbiInsight?: ChatBIInsightMeta" in debug
+    assert "applyChatBIInsightEvent" in debug
 
 
 def test_continue_analysis_uses_one_trigger_and_responsive_chooser():

@@ -17,6 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+OVERLAYS_SOURCE = (ROOT / "frontend/src/components/embed/EmbedStateOverlays.vue").read_text(encoding="utf-8")
 SIDEBAR = (ROOT / "frontend/src/components/ChatHistorySidebar.vue").read_text(encoding="utf-8")
 
 pytestmark = pytest.mark.no_infrastructure
@@ -24,7 +25,7 @@ pytestmark = pytest.mark.no_infrastructure
 
 def _mask_open_tag() -> str:
     """遮罩的根标签块（`<div` 到 `>`，属性分了好几行）。"""
-    lines = SOURCE.splitlines()
+    lines = OVERLAYS_SOURCE.splitlines()
     idx = next(i for i, line in enumerate(lines) if 'data-testid="embed-awaiting-init"' in line)
     start = max(j for j in range(max(idx - 6, 0), idx + 1) if lines[j].strip().startswith("<div"))
     return "\n".join(lines[start : idx + 2])
@@ -32,15 +33,15 @@ def _mask_open_tag() -> str:
 
 def test_mask_sits_at_root_level():
     """缩进 4 空格 = 根容器的直接子级；写在消息区里时是 6 空格。"""
-    tag = _mask_open_tag()
-    first_line = tag.splitlines()[0]
-    assert first_line.startswith("    <div"), f"遮罩不在根层级：{first_line!r}"
-    assert not first_line.startswith("      ")
+    lines = SOURCE.splitlines()
+    overlay_line = next(line for line in lines if "<EmbedStateOverlays" in line)
+    assert overlay_line.startswith("    <EmbedStateOverlays"), f"遮罩组件不在根层级：{overlay_line!r}"
+    assert not overlay_line.startswith("      ")
 
 
 def test_mask_renders_after_chat_area():
     """挪到根级后必然出现在「Main Chat Area」之后（同在根容器下）。"""
-    assert SOURCE.index('data-testid="embed-awaiting-init"') > SOURCE.index("<!-- Main Chat Area -->")
+    assert SOURCE.index("<EmbedStateOverlays") > SOURCE.index("<!-- Main Chat Area -->")
 
 
 def test_mask_above_sidebar_layers():
@@ -63,6 +64,6 @@ def test_conditional_chain_stays_intact():
     `urlAgentAccessError` 被当成可能为 null，一次冒出 9 个 TS18047）。整条链一起搬，
     既保住优先级语义，又让三个遮罩都盖住侧栏——没权限时同样不该能翻历史会话。
     """
-    assert 'v-else-if="!hasPermission"' in SOURCE
-    assert 'v-else-if="urlAgentAccessError"' in SOURCE
-    assert SOURCE.index('data-testid="embed-awaiting-init"') < SOURCE.index("<!-- No Permission Overlay -->")
+    assert 'v-else-if="!hasPermission"' in OVERLAYS_SOURCE
+    assert 'v-else-if="urlAgentAccessError"' in OVERLAYS_SOURCE
+    assert OVERLAYS_SOURCE.index('data-testid="embed-awaiting-init"') < OVERLAYS_SOURCE.index("<!-- No Permission Overlay -->")

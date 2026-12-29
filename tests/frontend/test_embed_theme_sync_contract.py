@@ -22,6 +22,7 @@ pytestmark = pytest.mark.no_infrastructure
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND_SRC = ROOT / "frontend/src"
 EMBED_CHAT = FRONTEND_SRC / "views/EmbedChat.vue"
+EMBED_HOST_BRIDGE = FRONTEND_SRC / "composables/embed/useEmbedHostBridge.ts"
 STYLE_CSS = FRONTEND_SRC / "style.css"
 
 
@@ -35,15 +36,16 @@ def _strip_css_comments(text: str) -> str:
 
 
 def _apply_theme_body() -> str:
-    source = _read(EMBED_CHAT)
+    assert "useEmbedHostBridge(" in _read(EMBED_CHAT)
+    source = _read(EMBED_HOST_BRIDGE)
     start = source.index("const applyTheme = (")
-    return source[start : source.index("\n};", start)]
+    return source[start : source.index("\n  };", start)]
 
 
 def test_apply_theme_syncs_config_state():
     """主题的「状态」和「class」必须在同一个入口一起改。"""
     body = _apply_theme_body()
-    assert "config.theme = theme" in body
+    assert "options.config.theme = theme" in body
 
 
 def test_apply_theme_still_drives_the_dark_class():
@@ -99,9 +101,9 @@ def test_html_dark_class_follows_config_theme():
     `applyTheme` 是命令式入口，只要有一条路径改了状态却漏掉 class（或 class 被
     别处覆盖），页面就会停在「深色状态 + 浅底」。用 watch 把映射钉成单向。
     """
-    source = _read(EMBED_CHAT)
+    source = _read(EMBED_HOST_BRIDGE)
     assert 'classList.toggle("dark", theme === "dark")' in source
-    assert "() => config.theme" in source
+    assert "() => options.config.theme" in source
 
 
 def _scoped_style_sources():

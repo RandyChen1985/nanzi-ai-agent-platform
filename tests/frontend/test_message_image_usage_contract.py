@@ -29,6 +29,7 @@ RUNNER = "app/services/ai/runners/assistant_agent_runner.py"
 SSE = "frontend/src/utils/agentscopeSseHandlers.ts"
 TOKEN_FORMAT = "frontend/src/utils/tokenFormat.ts"
 EMBED_CHAT = "frontend/src/views/EmbedChat.vue"
+EMBED_MESSAGE_HELPERS = "frontend/src/utils/embed/messageHelpers.ts"
 STATS_MODAL = "frontend/src/components/chat/ChatModelCallStatsModal.vue"
 
 
@@ -58,13 +59,16 @@ def test_frontend_accumulates_per_message():
 def test_usage_is_not_folded_into_total_tokens():
     """总 token 的口径不能变：它驱动月度配额，混进图片就两套算法了。"""
     embed = _read(EMBED_CHAT)
+    helpers = _read(EMBED_MESSAGE_HELPERS)
+    assert "getMessageTokenAmount" in embed
+    assert "getMessageTokenTooltip" in embed
     # 按钮上的数字仍只认 LLM token 三项
     assert (
         "const total = msg?.total_tokens ?? ((msg?.prompt_tokens || 0) + (msg?.completion_tokens || 0));"
-        in embed
+        in helpers
     )
     # 图片只走 tooltip 的第 4 个参数
-    assert "formatImageUsageLine(msg?.image_usage)" in embed
+    assert "formatImageUsageLine(msg?.image_usage)" in helpers
 
 
 def test_tooltip_gains_one_line_only_when_there_are_images():

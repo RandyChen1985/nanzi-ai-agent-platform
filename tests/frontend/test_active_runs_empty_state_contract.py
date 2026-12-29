@@ -45,7 +45,13 @@ def test_empty_state_offers_a_way_to_the_history():
 
 def test_both_desktop_and_mobile_instances_listen():
     """桌面浮层与移动端 modal 是两个实例，漏绑一个就会出现「点了没反应」。"""
-    assert _embed().count(HANDLER_CALL) == 2, "两个浮层实例没有都绑定 open-history"
+    header = (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
+    embed = _embed()
+    # 桌面端浮层拆入 EmbedChatHeader，事件经 active-runs-open-history 透传到 EmbedChat
+    assert '@open-history="emit(\'active-runs-open-history\')"' in header, "桌面浮层没有转发 open-history"
+    assert '@active-runs-open-history="handleActiveRunsOpenHistory"' in embed, "EmbedChat 未监听桌面浮层转发的 active-runs-open-history"
+    # 移动端浮层仍在 EmbedChat 模板中直接绑定
+    assert embed.count(HANDLER_CALL) == 1, "移动端浮层实例没有绑定 open-history"
 
 
 def test_handler_closes_the_popover_before_opening_the_sidebar():

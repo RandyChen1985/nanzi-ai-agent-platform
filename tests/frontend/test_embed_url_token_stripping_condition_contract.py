@@ -100,10 +100,11 @@ def test_ticket_success_also_strips_url_credential():
 
 def test_init_config_ticket_branch_also_strips():
     """INIT_CONFIG 的 ticket 分支与 URL ticket 分支行为必须一致，不能一个清一个不清。"""
-    source = _source()
+    assert "useEmbedAuth(" in _source()
+    source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
     idx = source.index("if (data.ticket) {")
     branch = source[idx : idx + 900]
 
-    assert "maybeStripUrlAfterSessionReady()" in branch, (
+    assert "options.maybeStripUrlAfterSessionReady()" in branch, (
         "INIT_CONFIG 的 ticket 分支未清除 URL 凭据，与 onMounted 分支不一致"
     )

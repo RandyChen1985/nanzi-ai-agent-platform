@@ -86,31 +86,44 @@ def test_state_round_trips_through_local_storage():
 # ---------------------------------------------------------------- 渲染
 
 
+USER_MSG = Path("frontend/src/components/embed/EmbedUserMessage.vue")
+
+
+def _user_msg() -> str:
+    return USER_MSG.read_text(encoding="utf-8")
+
+
 def test_both_avatars_are_conditionally_rendered():
     chat = _chat()
+    user_msg = _user_msg()
 
-    # 用户头像 + AI 头像，各一处
-    assert chat.count('v-if="!config.hideChatAvatar"') == 2
+    # 用户头像（EmbedUserMessage）+ AI 头像（EmbedChat），各一处
+    assert ':hide-chat-avatar="Boolean(config.hideChatAvatar)"' in chat
+    assert user_msg.count('v-if="!hideChatAvatar"') == 1
+    assert chat.count('v-if="!config.hideChatAvatar"') == 1
 
 
 def test_spacers_collapse_with_the_avatars():
     """三处为对齐头像而存在的间距，必须跟着头像一起收掉。"""
 
     chat = _chat()
+    user_msg = _user_msg()
 
     # 1) 两个消息行的 space-x-2
-    assert chat.count("{ 'space-x-2': !config.hideChatAvatar }") == 2
+    assert user_msg.count("{ 'space-x-2': !hideChatAvatar }") == 1
+    assert chat.count("{ 'space-x-2': !config.hideChatAvatar }") == 1
     # 2) 用户消息操作行的 pr-10（40px = 头像宽度）
-    assert "config.hideChatAvatar ? 'pr-0' : 'pr-10'" in chat
+    assert "hideChatAvatar ? 'pr-0' : 'pr-10'" in user_msg
     # 3) AI 名字胶囊的 ml-1（4px，与头像左边缘对齐）
     assert "config.hideChatAvatar ? 'ml-0' : 'ml-1'" in chat
 
 
 def test_bubbles_widen_when_avatars_are_hidden():
     chat = _chat()
+    user_msg = _user_msg()
 
     # 用户气泡：85% -> 94%
-    assert "config.hideChatAvatar ? 'max-w-[94%]' : 'max-w-[85%]'" in chat
+    assert "hideChatAvatar ? 'max-w-[94%]' : 'max-w-[85%]'" in user_msg
     # AI 气泡列：90% -> 满宽
     assert "config.hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'" in chat
 
@@ -122,9 +135,9 @@ def test_edit_mode_width_tracks_the_bubble():
     藏头像后气泡变 94%，编辑态必须跟着到 94%，否则一进编辑就缩一格。
     """
 
-    chat = _chat()
+    user_msg = _user_msg()
 
-    assert "config.hideChatAvatar ? 'max-w-[94%]' : 'max-w-[90%]'" in chat
+    assert "hideChatAvatar ? 'max-w-[94%]' : 'max-w-[90%]'" in user_msg
 
 
 def test_hidden_mode_does_not_reuse_the_border_switch():

@@ -43,8 +43,10 @@ def test_sidebar_hides_agent_filter_and_agent_chip_when_pinned():
 
 def test_embedchat_passes_pinned_agent_name_and_locks_filter():
     source = _source(EMBED_CHAT)
+    history_source = _source(ROOT / "frontend/src/composables/embed/useEmbedHistory.ts")
 
+    assert "useEmbedHistory(" in source
     assert ':pinned-agent-name="historyPinnedAgentName"' in source
     assert "const historyPinnedAgentName = computed(" in source
     assert "if (!pinnedAgentScope()) return \"\";" in source
-    assert "const showAgentFilter = computed(() => !pinnedAgentScope());" in source
+    assert "const showAgentFilter = computed(() => !options.pinnedAgentScope());" in history_source

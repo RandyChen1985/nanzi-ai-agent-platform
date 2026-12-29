@@ -8,10 +8,13 @@ AGENT_DEBUG = ROOT / "frontend/src/views/AgentDebug.vue"
 
 
 def test_embed_chat_user_copy_strips_system_metadata():
-    source = EMBED_CHAT.read_text(encoding="utf-8")
+    embed_source = EMBED_CHAT.read_text(encoding="utf-8")
+    assert '<EmbedUserMessage' in embed_source
+    assert '@copy="copyMessage"' in embed_source
+    user_msg_source = (ROOT / "frontend/src/components/embed/EmbedUserMessage.vue").read_text(encoding="utf-8")
     assert (
-        '@click="copyMessage(splitUserMessageContent(msg.content).userPart || visibleStreamBody(msg))"'
-        in source
+        "@click=\"emit('copy', splitUserMessageContent(msg.content).userPart || visibleStreamBody(msg))\""
+        in user_msg_source
     )
 
 

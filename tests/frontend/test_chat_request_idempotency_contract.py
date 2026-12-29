@@ -49,15 +49,22 @@ return { first, second, distinct: first !== second, bounded: first.length <= 128
 
 
 def test_pages_send_the_same_snapshot_id_to_the_completion_endpoint():
-    for relative_path in (
-        "frontend/src/views/EmbedChat.vue",
-        "frontend/src/views/AgentDebug.vue",
-    ):
-        source = (ROOT / relative_path).read_text(encoding="utf-8")
-        snapshot_start = source.index("interface ChatSendSnapshot")
-        sender_start = source.index("const sendMessageInternal", snapshot_start)
-        sender = source[sender_start:]
-        assert "clientRequestId: string" in source[snapshot_start:sender_start]
-        assert "client_request_id = snapshot.clientRequestId" in sender
-        assert "createClientRequestId()" in source[snapshot_start:sender_start]
+    # EmbedChat 已将 ChatSendSnapshot 抽至 types/embedChat.ts、发送流抽至 useEmbedSendMessage.ts
+    embed_view = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed_view
+    embed_types = (ROOT / "frontend/src/types/embedChat.ts").read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "export interface ChatSendSnapshot" in embed_types
+    assert "clientRequestId: string" in embed_types[embed_types.index("export interface ChatSendSnapshot"):]
+    embed_sender_start = embed_send.index("const sendMessageInternal")
+    assert "createClientRequestId()" in embed_send[:embed_sender_start]
+    assert "client_request_id = snapshot.clientRequestId" in embed_send[embed_sender_start:]
+
+    debug_source = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
+    snapshot_start = debug_source.index("interface ChatSendSnapshot")
+    sender_start = debug_source.index("const sendMessageInternal", snapshot_start)
+    sender = debug_source[sender_start:]
+    assert "clientRequestId: string" in debug_source[snapshot_start:sender_start]
+    assert "client_request_id = snapshot.clientRequestId" in sender
+    assert "createClientRequestId()" in debug_source[snapshot_start:sender_start]
 

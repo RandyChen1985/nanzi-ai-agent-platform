@@ -28,6 +28,7 @@ ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.no_infrastructure
 
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_HISTORY = ROOT / "frontend/src/composables/embed/useEmbedHistory.ts"
 SIDEBAR = ROOT / "frontend/src/components/ChatHistorySidebar.vue"
 GROUPS = ROOT / "frontend/src/composables/chat/useChatHistoryGroups.ts"
 
@@ -61,11 +62,12 @@ def test_pending_item_helpers_live_in_the_shared_history_groups_module():
 
 
 def test_embed_chat_builds_the_pending_item_from_live_chat_state():
-    source = _source(EMBED_CHAT)
-    block = _block(source, "const pendingHistoryItem = computed(", "\n});")
+    assert "useEmbedHistory(" in _source(EMBED_CHAT)
+    source = _source(EMBED_HISTORY)
+    block = _block(source, "const pendingHistoryItem = computed(", "\n  });")
 
     assert "resolvePendingHistoryItem({" in block
-    assert "conversationId: conversationId.value" in block
+    assert "conversationId: options.conversationId.value" in block
     assert "history: historyList.value" in block
     # 历史必须已经成功拉过一次：否则首屏先闪一条假的，再被接口数据替换
     assert "historyLoaded: historyLoadedOnce.value" in block
@@ -74,33 +76,33 @@ def test_embed_chat_builds_the_pending_item_from_live_chat_state():
 
 
 def test_history_loaded_flag_is_set_only_after_a_successful_fetch():
-    source = _source(EMBED_CHAT)
+    source = _source(EMBED_HISTORY)
     assert "const historyLoadedOnce = ref(false);" in source
-    body = _block(source, "const fetchHistory = async", "\n};")
+    body = _block(source, "const fetchHistory = async", "\n  };")
     assignment = body.index("historyLoadedOnce.value = true;")
     # 必须落在 try 内的响应处理之后，失败路径不能把它置真
     assert assignment > body.index("const res = await axios.get(\"/api/v1/chat/history\"")
 
 
 def test_grouped_history_is_built_from_the_merged_list():
-    source = _source(EMBED_CHAT)
-    merged = _block(source, "const historyListWithPending = computed(", "\n});")
+    source = _source(EMBED_HISTORY)
+    merged = _block(source, "const historyListWithPending = computed(", "\n  );")
     assert "mergePendingHistoryItem(aggregatedHistoryList.value, pendingHistoryItem.value)" in merged
 
-    grouped = _block(source, "const groupedHistoryList = computed(", "\n});")
+    grouped = _block(source, "const groupedHistoryList = computed(", "\n  });")
     assert "historyListWithPending.value" in grouped, "分组仍直接吃未合并的列表，临时条目不会出现"
 
 
 def test_clicking_the_pending_item_skips_ownership_check_and_just_scrolls():
-    source = _source(EMBED_CHAT)
-    body = _block(source, "const handleHistoryClick = async", "\n};")
+    source = _source(EMBED_HISTORY)
+    body = _block(source, "const handleHistoryClick = async", "\n  };")
     short_circuit = body.index("item?.is_pending")
-    assert short_circuit < body.index("checkConversationAdoption(target"), (
+    assert short_circuit < body.index("options.checkConversationAdoption(target"), (
         "临时条目的短路必须在归属校验之前，否则会弹出「会话归属暂时无法确认」"
     )
-    head = body[: body.index("checkConversationAdoption(target")]
-    assert "scrollToBottom();" in head
-    assert "showHistorySidebar.value = false;" in head, "移动端点完要收侧栏"
+    head = body[: body.index("options.checkConversationAdoption(target")]
+    assert "options.scrollToBottom();" in head
+    assert "options.showHistorySidebar.value = false;" in head, "移动端点完要收侧栏"
 
 
 def test_sidebar_hides_unusable_actions_on_the_pending_item():
@@ -149,8 +151,8 @@ def test_bulk_group_delete_ignores_the_pending_item():
     它在 DB 里没有行，batch-delete 删完它仍然在列表里（只要它还是当前会话），
     用户会以为删除失败；确认弹窗里的「这 N 个会话」也会多算一条。
     """
-    source = _source(EMBED_CHAT)
-    block = _block(source, "const handleDeleteGroup = (group: any)", "\n};")
+    source = _source(EMBED_HISTORY)
+    block = _block(source, "const handleDeleteGroup = (group: any)", "\n  };")
     assert "is_pending" in block, "整组删除没有排除临时条目"
     assert "showDeleteGroupModal.value = true;" in block
 

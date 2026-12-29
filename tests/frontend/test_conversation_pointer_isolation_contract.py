@@ -57,7 +57,7 @@ def test_adopting_shared_pointer_also_claims_it_for_the_tab():
     否则这个标签自己的指针永远为空，下次刷新又会读到被别人覆盖的共享指针。
     """
     source = _embed()
-    assert "conversationId.value = savedId;" in source
+    assert "adoptConversationId(savedId);" in source
     assert "persistConversationId(savedId);" in source
 
 
@@ -66,6 +66,9 @@ def test_trace_detail_surfaces_conversation_id():
 
     回溯详情的响应里本来就带 history.conversation_id，只是模板没露出来。
     """
-    source = _embed()
-    assert "copyToClipboard(traceLogData.history.conversation_id" in source
-    assert "String(traceLogData.history.conversation_id).slice(0, 8)" in source
+    embed = _embed()
+    assert "<EmbedTraceModal" in embed
+    assert '@copy="copyToClipboard"' in embed
+    modal = (ROOT / "frontend/src/components/embed/EmbedTraceModal.vue").read_text(encoding="utf-8")
+    assert "emit('copy', traceLogData.history.conversation_id" in modal
+    assert "String(traceLogData.history.conversation_id).slice(0, 8)" in modal

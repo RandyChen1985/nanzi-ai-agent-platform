@@ -60,7 +60,8 @@ def _assert_agent_debug_portal_contract(source: str) -> None:
 
 
 def test_embed_chat_locks_input_while_dataset_menu_loads():
-    _assert_embed_portal_contract(_source("frontend/src/views/EmbedChat.vue"))
+    embed_with_types = f"{_source('frontend/src/views/EmbedChat.vue')}\n{_source('frontend/src/types/embedChat.ts')}"
+    _assert_embed_portal_contract(embed_with_types)
 
 
 def test_agent_debug_locks_input_while_dataset_menu_loads():
@@ -183,14 +184,16 @@ def test_saved_report_card_shows_recent_run_and_user_run_count():
 
 
 def test_saved_report_parameterized_execution_contract():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    embed_source = _source("frontend/src/views/EmbedChat.vue")
+    saved_report = _source("frontend/src/composables/embed/useEmbedSavedReport.ts")
+    source = f"{embed_source}\n{saved_report}"
     editor = _source("frontend/src/components/data-portal/DataPortalReportCreateModal.vue")
     run_modal = _source("frontend/src/components/chat/SavedReportRunModal.vue")
     workflow = _source("frontend/src/composables/chat/useSavedReportWorkflow.ts")
     assert "showReportRunModal" in source
     assert "reportRunForm" in source
     assert "executeSavedReportWithOptions" in source
-    assert "analysis_mode: 'auto'" in source
+    assert "analysis_mode: 'auto'" in source or 'analysis_mode: "auto"' in source
     assert "defer_analysis: true" in source
     assert "/analyze" in source
     assert "composeSavedReportExecuteMarkdown" in source
@@ -223,7 +226,7 @@ def test_saved_report_parameterized_execution_contract():
     assert "实际执行 SQL" in run_modal
     # 消息底部「添加固化报表」入口已抽到 MessageActionMenus 子组件（见 c1d5f563），
     # EmbedChat 侧保留 save-report 事件接线作为行为锚点。
-    assert '@save-report="handleSaveReportFromMessage(msg)"' in source
+    assert '@save-report="handleSaveReportFromMessage(msg)"' in embed_source
     assert "savedReportNeedsRunOptions" in source
     assert "scheduleSavedReportPreview" in source
     assert "请等待运行预览完成后再执行" in source
@@ -232,11 +235,18 @@ def test_saved_report_parameterized_execution_contract():
 
 def test_row_permission_notice_renders_above_chatbi_results():
     embed_source = _source("frontend/src/views/EmbedChat.vue")
+    embed_combined = (
+        f"{embed_source}\n"
+        f"{_source('frontend/src/types/embedChat.ts')}\n"
+        f"{_source('frontend/src/composables/embed/useEmbedSavedReport.ts')}\n"
+        f"{_source('frontend/src/composables/embed/useEmbedSendMessage.ts')}"
+    )
+    assert "useEmbedSendMessage(" in embed_source
     debug_source = _source("frontend/src/views/AgentDebug.vue")
     react_stream_source = _source("app/services/ai/runners/chatbi/react_stream.py")
     data_api_source = _source("app/services/ai/tools/data_api.py")
 
-    for source in (embed_source, debug_source):
+    for source in (embed_combined, debug_source):
         assert "interface PermissionNotice" in source
         assert "permissionNotice?: PermissionNotice;" in source
         assert "msg.permissionNotice?.row_filter_applied" in source
@@ -254,7 +264,10 @@ def test_row_permission_notice_renders_above_chatbi_results():
 
 
 def test_saved_report_tags_are_not_raw_question_prefixes():
-    embed_source = _source("frontend/src/views/EmbedChat.vue")
+    embed_source = (
+        f"{_source('frontend/src/views/EmbedChat.vue')}\n"
+        f"{_source('frontend/src/composables/embed/useEmbedSavedReport.ts')}"
+    )
     debug_source = _source("frontend/src/views/AgentDebug.vue")
 
     for source in (embed_source, debug_source):
@@ -292,6 +305,7 @@ def test_saved_report_edit_contract():
     menu_source = _source("frontend/src/components/chatbi/DatasetCapabilityMenu.vue")
     drawer_source = _source("frontend/src/components/chatbi/DatasetPortalDrawer.vue")
     embed_source = _source("frontend/src/views/EmbedChat.vue")
+    embed_saved_report = _source("frontend/src/composables/embed/useEmbedSavedReport.ts")
     debug_source = _source("frontend/src/views/AgentDebug.vue")
     editor_source = _source("frontend/src/components/data-portal/DataPortalReportCreateModal.vue")
 
@@ -299,7 +313,8 @@ def test_saved_report_edit_contract():
     assert "handleEditReport" in menu_source
     assert "emit(\"edit-saved-report\", report)" in menu_source
     assert "@edit-saved-report=\"(p) => emit('edit-saved-report', p)\"" in drawer_source
-    assert "const openEditReportModal = (report: any)" in embed_source
+    assert "const openEditReportModal = (report: any)" in embed_saved_report
+    assert "openEditReportModal" in embed_source
     assert "<DataPortalReportCreateModal" in embed_source
     assert ':report="saveReportForm"' in embed_source
     assert "const openEditReportModal = (report: any)" in debug_source
@@ -350,8 +365,10 @@ def test_thought_step_timer_contract():
     assert "isLiveThoughtStepTimer" in handlers
     assert "findPendingAgentReplyLog" in handlers
     embed = _source("frontend/src/views/EmbedChat.vue")
+    embed_send = _source("frontend/src/composables/embed/useEmbedSendMessage.ts")
     timeline = _source("frontend/src/components/chat/ChatExecutionTimeline.vue")
-    assert re.search(r"finalizeAllPendingStreamLogs\(\s*agentMsg\.value", embed)
+    assert "useEmbedSendMessage(" in embed
+    assert re.search(r"finalizeAllPendingStreamLogs\(\s*agentMsg\.value", embed_send)
     assert "function formatDuration(duration?: number | null)" in timeline
     # 单卡实时秒表必须真的接线：此前 isLiveThoughtStepTimer 只被定义、无人引用，
     # 导致长耗时工具调用在执行期间那一行完全不显示耗时。

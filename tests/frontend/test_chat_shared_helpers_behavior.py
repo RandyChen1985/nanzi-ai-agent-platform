@@ -260,6 +260,7 @@ return msg.processTimeline;
 def test_process_narration_handler_is_shared_across_chat_surfaces():
     handlers = (ROOT / "frontend/src/utils/agentscopeSseHandlers.ts").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
     debug = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
 
     assert "export function applyProcessNarrationEvent" in handlers
@@ -269,7 +270,8 @@ def test_process_narration_handler_is_shared_across_chat_surfaces():
     assert "msg.isProcessNarrationExpanded = false" in handlers
     assert "msg.isReasoningExpanded = false" in handlers
     assert "msg.isThoughtExpanded = false" in handlers
-    assert "appendAssistantBodyDelta" in embed
+    assert "useEmbedSendMessage(" in embed
+    assert "appendAssistantBodyDelta" in embed_send
     assert "appendAssistantBodyDelta" in debug
     assert 'case "process_narration":' in handlers
     assert 'case "process_narration_commit":' in handlers
@@ -281,7 +283,7 @@ def test_process_narration_handler_is_shared_across_chat_surfaces():
     assert "<ChatExecutionTimeline" in embed
     assert "<ChatExecutionTimeline" in debug
     assert "processTimeline" in handlers
-    assert "syncProcessTimelineLog" in embed
+    assert "syncProcessTimelineLog" in embed_send
     assert "syncProcessTimelineLog" in debug
     timeline = (ROOT / "frontend/src/components/chat/ChatExecutionTimeline.vue").read_text(encoding="utf-8")
     assert ':title="headerTitle"' in timeline
@@ -290,7 +292,10 @@ def test_process_narration_handler_is_shared_across_chat_surfaces():
     assert "timelineHasPending" in timeline
     assert "item.kind === 'text'" in timeline
     assert "item.status === 'pending'" in timeline
-    assert "process_narration_promote" in embed
+    assert "process_narration_promote" in (
+        ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts"
+    ).read_text(encoding="utf-8")
+    assert "useEmbedInteractiveActions(" in embed
     assert "process_narration_promote" in debug
     assert ':skill-badges="getSkillFlowBadgesForMessage(msg, messages)"' in embed
     assert ':skill-badges="getSkillFlowBadgesForMessage(msg, messages)"' in debug
@@ -344,10 +349,11 @@ def test_todo_card_supports_collapse_close_and_auto_collapse_when_completed():
 
 def test_embed_chat_treats_every_parsed_sse_event_as_stream_activity():
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
-
-    assert 'if (dataStr === "[DONE]") {\n          isChatStreamDone = true;\n          break;\n        }' in embed
-    assert "// Any SSE data frame means the stream is alive" in embed
-    assert "if (dataStr === \"[DONE]\") continue;\n      resetStallTimer();\n      try" in embed
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed
+    assert 'if (dataStr === "[DONE]") {\n            isChatStreamDone = true;\n            break;\n          }' in embed_send
+    assert "// Any SSE data frame means the stream is alive" in embed_send
+    assert 'if (dataStr === "[DONE]") continue;\n        options.resetStallTimer();\n        try' in embed_send
 
 
 def test_execution_timeline_uses_readable_width_cap_instead_of_full_column():
@@ -477,20 +483,21 @@ return { content: msg.content, isThinking: msg.isThinking, timeline: msg.process
 
 def test_embed_chat_invalidates_raf_buffer_before_dispatching_retraction():
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
-    handler = embed.index("const handleBufferedBodyEvent")
-    retraction = embed.index('if (data.type === "retraction")', handler)
-    dispatcher = embed.index(
-        "dispatchAgentscopeStreamEvent(agentMsg.value, data",
-        handler,
-    )
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed
+    handler = embed_send.index("const handleBufferedBodyEvent")
+    retraction = embed_send.index('if (data.type === "retraction")', handler)
+    dispatcher = embed_send.index("dispatchAgentscopeStreamEvent(", handler)
 
-    assert "pendingContentBuffer = \"\"" in embed[retraction:dispatcher]
-    assert "cancelAnimationFrame(contentRafId)" in embed[retraction:dispatcher]
-    assert embed.index("if (handleBufferedBodyEvent(data))", handler) < dispatcher
+    assert "pendingContentBuffer = \"\"" in embed_send[retraction:dispatcher]
+    assert "cancelAnimationFrame(contentRafId)" in embed_send[retraction:dispatcher]
+    assert embed_send.index("if (handleBufferedBodyEvent(data))", handler) < dispatcher
 
 
 def test_embed_chat_total_duration_stays_live_until_main_stream_finishes():
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed
 
     assert "const finishThoughtTimer = (msg: Message) =>" in embed
     helper_start = embed.index("const finishThoughtTimer = (msg: Message) =>")
@@ -501,20 +508,21 @@ def test_embed_chat_total_duration_stays_live_until_main_stream_finishes():
     assert "clearInterval(thoughtTimer)" in helper
     assert "thoughtTimer = null" in helper
 
-    handler_start = embed.index("const handleBufferedBodyEvent")
-    handler_end = embed.index("if (data.type) flushContentBuffer();", handler_start)
-    assert "clearInterval(thoughtTimer)" not in embed[handler_start:handler_end]
+    handler_start = embed_send.index("const handleBufferedBodyEvent")
+    handler_end = embed_send.index("if (data.type) flushContentBuffer();", handler_start)
+    assert "clearThoughtTimer" not in embed_send[handler_start:handler_end]
+    assert "clearInterval(thoughtTimer)" not in embed_send[handler_start:handler_end]
 
-    main_stream_finally = embed.index("  } finally {", handler_end)
-    main_stream = embed[handler_end:main_stream_finally]
-    assert "data.type === \"permission_required\" && thoughtTimer" in main_stream
-    assert main_stream.count("clearInterval(thoughtTimer)") == 1
-    final_cleanup = embed.index("finalizeAllPendingStreamLogs(", main_stream_finally)
+    main_stream_finally = embed_send.index("    } finally {", handler_end)
+    main_stream = embed_send[handler_end:main_stream_finally]
+    assert 'if (data.type === "permission_required") {\n                options.clearThoughtTimer();' in main_stream
+    assert main_stream.count("options.clearThoughtTimer()") == 1
+    final_cleanup = embed_send.index("finalizeAllPendingStreamLogs(", main_stream_finally)
     assert re.search(
         r"finalizeAllPendingStreamLogs\(\s*agentMsg\.value",
-        embed[final_cleanup:final_cleanup + 200],
+        embed_send[final_cleanup:final_cleanup + 200],
     )
-    assert "finishThoughtTimer(agentMsg.value);" in embed[main_stream_finally:final_cleanup]
+    assert "options.finishThoughtTimer(agentMsg.value);" in embed_send[main_stream_finally:final_cleanup]
 
 
 def test_process_narration_from_parallel_agents_stays_on_separate_timeline_items():
@@ -1607,10 +1615,12 @@ def test_chat_execution_timeline_watch_and_meta_guard_premature_fold():
     assert ':expand-thoughts="config.expandThoughts"' in embed_code
     assert "&& !config.expandThoughts" not in embed_code
 
-    # EmbedChat: meta 事件不因非 data_query 强制将 isThoughtExpanded 抹杀为 false
-    assert "if (data.thought_expanded_default === true) {" in embed_code
-    assert "agentMsg.value.isThoughtExpanded = true;" in embed_code
-    assert "!timelineHasPending(agentMsg.value.processTimeline)" in embed_code
+    # EmbedChat: meta 事件不因非 data_query 强制将 isThoughtExpanded 抹杀为 false（发送流已抽至 useEmbedSendMessage）
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed_code
+    assert "if (data.thought_expanded_default === true) {" in embed_send
+    assert "agentMsg.value.isThoughtExpanded = true;" in embed_send
+    assert "!timelineHasPending(agentMsg.value.processTimeline)" in embed_send
 
     # AgentDebug: 包含 pending 守卫
     assert "!timelineHasPending(agentMsg.value.processTimeline)" in debug_code

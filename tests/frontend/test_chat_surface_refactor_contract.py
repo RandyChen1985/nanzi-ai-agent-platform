@@ -14,6 +14,8 @@ def _read(path: str) -> str:
 def test_both_chat_surfaces_use_shared_saved_report_workflow():
     shared = _read("frontend/src/composables/chat/useSavedReportWorkflow.ts")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_saved_report = _read("frontend/src/composables/embed/useEmbedSavedReport.ts")
+    embed_combined = f"{embed}\n{embed_saved_report}"
     debug = _read("frontend/src/views/AgentDebug.vue")
 
     for name in (
@@ -32,15 +34,16 @@ def test_both_chat_surfaces_use_shared_saved_report_workflow():
         if name in ("renderSavedReportDataToMarkdown", "parseSavedReportTags"):
             # 表格渲染/标签解析仅在组合式内部或行为测试中复用，页面入口改为
             # composeSavedReportExecuteMarkdown；这里继续禁止在视图内重复定义。
-            assert f"const {name} =" not in embed
+            assert f"const {name} =" not in embed_combined
             assert f"const {name} =" not in debug
             continue
-        assert name in embed
+        assert name in embed_combined
         assert name in debug
-        assert f"const {name} =" not in embed
+        assert f"const {name} =" not in embed_combined
         assert f"const {name} =" not in debug
 
-    assert '@/composables/chat/useSavedReportWorkflow' in embed
+    assert '@/composables/embed/useEmbedSavedReport' in embed or "@/composables/embed/useEmbedSavedReport" in embed
+    assert '@/composables/chat/useSavedReportWorkflow' in embed_saved_report or "@/composables/chat/useSavedReportWorkflow" in embed_saved_report
     assert '@/composables/chat/useSavedReportWorkflow' in debug
 
 
@@ -172,6 +175,7 @@ def test_both_chat_surfaces_use_shared_attachment_context_builder():
 def test_both_chat_surfaces_use_shared_history_date_grouping():
     shared = _read("frontend/src/composables/chat/useChatHistoryGroups.ts")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_history = _read("frontend/src/composables/embed/useEmbedHistory.ts")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
     assert "export const groupChatHistoryByDate" in shared
@@ -181,7 +185,8 @@ def test_both_chat_surfaces_use_shared_history_date_grouping():
     # groupChatHistoryByDate 在共享模块内部完成，不允许各自手写一份分组逻辑。
     assert "export const splitHistoryByPin" in shared
     assert "groupChatHistoryByDate(rest" in shared
-    for source in (embed, debug):
+    assert "useEmbedHistory(" in embed
+    for source in (embed_history, debug):
         assert "splitHistoryByPin" in source
         assert "groupChatHistoryByDate" not in source
         assert "const groupedHistoryList = computed(() =>" in source
@@ -201,12 +206,15 @@ def test_both_chat_surfaces_use_shared_thinking_header_component():
     assert "skillSummary" in component
     assert "<ChatThinkingHeader" in timeline
     assert 'v-model:expanded="expanded"' in timeline
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    assert "useEmbedSendMessage(" in embed
     for source in (embed, debug):
         assert "<ChatThinkingHeader" not in source
         assert "<ChatExecutionTimeline" in source
         assert 'v-model="msg.isThoughtExpanded"' in source
-        assert "appendAssistantBodyDelta" in source
         assert ':skill-badges="getSkillFlowBadgesForMessage(msg, messages)"' in source
+    assert "appendAssistantBodyDelta" in embed_send
+    assert "appendAssistantBodyDelta" in debug
     assert ":title=\"headerTitle\"" in timeline
     assert '"执行完成"' in timeline
     assert "resolveTimelineCurrentStep" in timeline
@@ -234,11 +242,13 @@ def test_both_chat_surfaces_use_shared_thinking_header_component():
 def test_both_chat_surfaces_share_stream_trace_and_citation_normalization():
     shared = _read("frontend/src/utils/agentscopeSseHandlers.ts")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
+    assert "useEmbedSendMessage(" in embed
     for name in ("applyStreamTraceId", "mergeStreamCitations"):
         assert f"export function {name}" in shared
-        assert name in embed
+        assert name in embed_send
         assert name in debug
     assert "chunk_id" in shared
     assert "doc_name" in shared
@@ -250,15 +260,19 @@ def test_both_chat_surfaces_share_stream_trace_and_citation_normalization():
 
 def test_embed_chat_uses_shared_sse_parser_for_process_events():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
 
-    assert "const sseLineParser = createSseLineParser();" in embed
-    assert "sseLineParser.feed(decoder.decode(value, { stream: true }))" in embed
+    assert "useEmbedSendMessage(" in embed
+    assert "const sseLineParser = createSseLineParser();" in embed_send
+    assert "sseLineParser.feed(decoder.decode(value, { stream: true }))" in embed_send
     assert 'let buffer = ""; // 缓冲区，用于处理跨 chunk 的不完整行' not in embed
+    assert 'let buffer = ""; // 缓冲区，用于处理跨 chunk 的不完整行' not in embed_send
 
 
 def test_embed_chat_keeps_ltm_state_outside_workspace_canvas_extraction():
     embed = _read("frontend/src/views/EmbedChat.vue")
-    send_message_index = embed.index("const sendMessage = async (overrides: ChatSendOverrides = {})")
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    send_message_index = embed.index("useEmbedSendMessage({")
 
     for declaration in (
         "const activeLtmPreference = ref<any>(null)",
@@ -270,7 +284,7 @@ def test_embed_chat_keeps_ltm_state_outside_workspace_canvas_extraction():
         assert embed.index(declaration) < send_message_index
 
     assert "watch(conversationId, () =>" in embed
-    assert "const ltmIgnoredVal = ignoreLtmThisTurn.value" in embed
+    assert "const ltmIgnoredVal = options.ignoreLtmThisTurn.value" in embed_send
     assert ':active-ltm-preference="activeLtmPreference"' in embed
     assert '@ignore-ltm="handleIgnoreLtm"' in embed
 

@@ -67,17 +67,21 @@ def test_sidebar_distinguishes_empty_filter_result():
 
 def test_embed_chat_maps_filters_into_request_params():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    history_composable = _read("frontend/src/composables/embed/useEmbedHistory.ts")
+    assert "useEmbedHistory(" in embed
+    for contract in ("historyFilters", "resetHistoryFilters", "showAgentFilter", "@update:filters", "@reset-filters"):
+        assert contract in embed
     for contract in (
         "useHistoryFilters",
         "historyFilters",
         "buildHistoryFilterParams",
         "resetHistoryFilters",
         "showAgentFilter",
-        "@update:filters",
-        "@reset-filters",
     ):
-        assert contract in embed
-    assert "historyPage.value = 1" in embed
+        assert contract in history_composable
+    # 刷新从第 1 页查起且仅在响应成功后更新分页游标，避免刷新失败污染既有列表的翻页页码
+    assert "const targetPage = isLoadMore ? historyPage.value : 1;" in history_composable
+    assert "page: targetPage," in history_composable
 
 
 def test_agent_debug_is_wired_like_embed_chat():
