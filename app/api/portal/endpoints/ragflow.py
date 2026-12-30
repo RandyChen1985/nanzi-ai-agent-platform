@@ -2581,6 +2581,28 @@ async def upload_dataset_document(
         raise
 
 
+def _replacement_alias_name(name: str, existing: List[Dict[str, Any]]) -> str:
+    """给「替换中让出原名」的旧文档一个保留扩展名的临时名。
+
+    RAGFlow 1.x 改名校验：同一知识库内不能出现重名、扩展名不可变、名字
+    不超过 255 个码点（见其 ``validateDocumentName``）。临时名因此必须在
+    扩展名前加唯一后缀，并把长度收在 255 以内。
+    """
+    # 与 RAGFlow（Go ``filepath.Ext``）同口径：最后一个点之后都算扩展名。
+    # 不用 os.path.splitext：它对 ".hidden" / "a." 的判定与 Go 不同，
+    # 而改名时扩展名一变就会被 RAGFlow 拒绝。
+    dot = name.rfind(".")
+    stem, ext = (name[:dot], name[dot:]) if dot >= 0 else (name, "")
+    taken = {str(doc.get("name") or "").casefold() for doc in existing or []}
+    for _ in range(20):
+        suffix = f"(replacing-{uuid.uuid4().hex[:8]})"
+        allowed_stem = max(255 - len(ext) - len(suffix), 0)
+        alias = f"{stem[:allowed_stem]}{suffix}{ext}"
+        if alias.casefold() not in taken:
+            return alias
+    raise RuntimeError("无法为旧文档生成替换用的临时名")
+
+
 @router.post("/datasets/{dataset_id}/documents/replace")
 async def replace_dataset_document(
     dataset_id: str,
@@ -2590,10 +2612,16 @@ async def replace_dataset_document(
     user: dict = Depends(get_current_user),
     db: AsyncSession = Depends(get_db_session),
 ):
-    """同名上传的「替换」：先上传新文件，改名回旧名，再删旧文档，最后触发解析。
+    """同名上传的「替换」：先让旧文档让出原名，新文件占住正名，再删旧文档。
 
-    反向做（先删后传）一旦上传失败，用户就直接失去文档；而删旧失败必须回滚
-    掉新文件，否则库里同时躺着两个同名文档。
+    RAGFlow 1.x 把「改名成库内已存在的名字」直接拒成 duplicated document
+    name，而改名时旧文档还占着原名 —— 所以必须先把旧文档改成一个保留扩展名
+    的临时名，再上传新文件并让它拿回旧名，最后才删旧文档。不能反过来先删
+    后传：上传一旦失败，用户就直接失去文档。
+
+    任何一步失败都尽量回到「旧文档仍在、名字还是原名」：删掉新文件释放
+    正名，再把旧文档改回原名。只有删旧之后（新文档已占正名）的解析失败
+    不回滚 —— 旧文档已经删了，再删新的等于两个都没。
     """
     started = time.time()
     await require_element_permission(user, db, "element:knowledge:upload_document")
@@ -2609,6 +2637,9 @@ async def replace_dataset_document(
     }
     client = RagFlowClient(config_prefix="knowledge_ragflow")
     new_document_id: Optional[str] = None
+    old_original_name: Optional[str] = None
+    old_alias_name: Optional[str] = None
+    old_alias_attempted = False
     old_deleted = False
     try:
         _validate_knowledge_upload(file_name, int(getattr(file, "size", 0) or 0))
@@ -2622,6 +2653,12 @@ async def replace_dataset_document(
         if old_doc is None:
             raise HTTPException(status_code=404, detail="要替换的文档不存在或已被删除")
 
+        old_original_name = str(old_doc.get("name") or file_name)
+        # 旧文档先让出原名，否则新文件改名回旧名时必然撞唯一性校验
+        old_alias_name = _replacement_alias_name(old_original_name, existing)
+        old_alias_attempted = True
+        await client.update_document(dataset_id, old_document_id, name=old_alias_name)
+
         uploaded = await client.upload_document(
             dataset_id, file_name, blob, file.content_type or "application/octet-stream"
         )
@@ -2629,10 +2666,13 @@ async def replace_dataset_document(
         if not new_document_id:
             raise HTTPException(status_code=502, detail="RAGFlow 上传成功但未返回文档 ID")
 
-        # 同名上传时 RAGFlow 可能把新文件存成 "xxx (1).pdf"，改回原名再删旧
-        await client.update_document(
-            dataset_id, new_document_id, name=old_doc.get("name") or file_name
-        )
+        # 原名已空出，RAGFlow 一般会直接用上传文件名；若它仍加了 "(1)" 后缀，
+        # 这时改名也不会再撞重名校验。
+        uploaded_name = str(uploaded.get("name") or "")
+        if not uploaded_name or uploaded_name != old_original_name:
+            await client.update_document(
+                dataset_id, new_document_id, name=old_original_name
+            )
 
         await client.delete_documents(dataset_id, [old_document_id])
         old_deleted = True
@@ -2659,14 +2699,29 @@ async def replace_dataset_document(
         )
         return {"code": 0, "message": "已替换", "data": {"id": new_document_id}}
     except Exception as e:
-        # 只在旧文档还没删时回滚：否则会把用户仅存的文档也删掉
-        if new_document_id and not old_deleted:
-            try:
-                await client.delete_documents(dataset_id, [new_document_id])
-            except Exception as rollback_err:
-                logger.error(
-                    "[Knowledge] 替换回滚失败，残留文档 %s: %s", new_document_id, rollback_err
-                )
+        # 只在旧文档还没删时回滚：否则会把用户仅存的文档也删掉。
+        # 先删新文件释放正名，再把旧文档改回原名；两步都尽力而为。
+        if not old_deleted:
+            if new_document_id:
+                try:
+                    await client.delete_documents(dataset_id, [new_document_id])
+                except Exception as rollback_err:
+                    logger.error(
+                        "[Knowledge] 替换回滚失败，残留文档 %s: %s",
+                        new_document_id,
+                        rollback_err,
+                    )
+            if old_alias_attempted and old_original_name:
+                try:
+                    await client.update_document(
+                        dataset_id, old_document_id, name=old_original_name
+                    )
+                except Exception as rollback_err:
+                    logger.error(
+                        "[Knowledge] 替换回滚失败，旧文档仍为临时名 %s: %s",
+                        old_alias_name,
+                        rollback_err,
+                    )
         await record_knowledge_audit(
             request,
             user,
@@ -4151,4 +4206,3 @@ async def delete_dataset_permission(
     }, started_at=started)
 
     return {"code": 0, "message": "授权已成功取消"}
-
