@@ -34,7 +34,7 @@ const detail = computed(() => {
   if (count <= 0) {
     return '这个团还没有子专家，主专家会自己处理全部问题'
   }
-  return `主专家会按分工调度 ${count} 位子专家；想指定某位，在输入框里 @ 他`
+  return `主专家会按分工调度 ${count} 位子专家；想指定某位，可点击输入框下方的专家入口切换`
 })
 </script>
 

@@ -535,7 +535,6 @@
         @toggle-shortcuts="toggleShortcuts"
         @open-command-manager="showAddModal = true"
         @delete-command="confirmDeleteCommand"
-        @switch-mode="handleSwitchMode"
         @switch-to-auto="switchToAuto"
         @switch-to-expert="switchToExpert"
         @refresh-agents="fetchAllowedAgents(true)"
@@ -2083,7 +2082,6 @@ const {
   fetchAllowedAgents,
   invalidateAgentDirectoryRequests,
   bindRoutingAgentWatchers,
-  handleSwitchMode,
   hasDataQueryAgent,
   forceDataQueryAgentOnce,
   resolvePreferredDataQueryAgentId,

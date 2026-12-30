@@ -193,7 +193,7 @@ const props = withDefaults(defineProps<{
   expertAgentId?: string;
   /** 专家列表加载中 */
   isLoadingAgents?: boolean;
-  /** URL agent_id 深链锁定：隐藏专家切换/@，禁止切自动路由 */
+  /** URL agent_id 深链锁定：隐藏专家切换，禁止切自动路由；@ 仍可用于文件或目录选择 */
   lockExpertAgent?: boolean;
   /** 沙箱工作区运行状态 */
   sandboxWorkspaceStatus?: "idle" | "starting" | "stopping" | "running" | "error";
@@ -480,7 +480,6 @@ const emit = defineEmits<{
   (e: 'upload-image'): void;
   (e: 'edit-command', cmd: any): void;
   (e: 'delete-command', cmd: any, event: Event): void;
-  (e: 'switch-mode', agent: any): void;
   (e: 'switch-to-auto'): void;
   (e: 'switch-to-expert', agentId: string): void;
   (e: 'manage-model-issue', issue: AgentModelIssue): void;
@@ -774,8 +773,7 @@ const inputRef = ref<HTMLTextAreaElement | null>(null);
 const isComposing = ref(false);
 const showMentionList = ref(false);
 const mentionKeyword = ref("");
-const mentionInitialTab = ref<"expert" | "file">("expert");
-const mentionPosition = reactive({ top: 0, left: 0 });
+const mentionPosition = reactive({ left: 0, bottom: 0 });
 const showCommandMenu = ref(false);
 const showNewConversationMenu = ref(false);
 const newConversationMenuRef = ref<HTMLElement | HTMLElement[] | null>(null);
@@ -1053,12 +1051,10 @@ const handleInput = (e: Event) => {
     const isStartOfWord = atIndex === 0 || val[atIndex - 1] === ' ' || val[atIndex - 1] === '\n';
     if (isStartOfWord) {
         mentionKeyword.value = atMatch[1] || '';
-        // 没有可切换的专家（或链接锁定专家）时直接落在文件 tab，避免弹出只有空壳的专家列表
-        mentionInitialTab.value = props.allowedAgents.length > 0 ? 'expert' : 'file';
         showMentionList.value = true;
         const rect = target.getBoundingClientRect();
-        mentionPosition.top = rect.top - 220; 
         mentionPosition.left = rect.left + 20;
+        mentionPosition.bottom = Math.max(12, window.innerHeight - rect.top + 12);
         return;
     }
   }
@@ -1067,7 +1063,7 @@ const handleInput = (e: Event) => {
 
 const handleKeydown = (e: KeyboardEvent) => {
   if (isInteractionLocked.value) return;
-  if (e.isComposing || isComposing.value) return;
+  if (e.isComposing || isComposing.value || e.keyCode === 229) return;
   // 一键清空：Ctrl / Cmd + Shift + X（排除 Alt/Option 组合，避免撞系统或输入法四键）。
   // 不用 Ctrl+Shift+K（Firefox 打开 Web 控制台），也不用 Cmd+Shift+Backspace
   //（Mac Chrome 的「清除浏览数据」），这两个组合会直接毁掉用户的现场。
@@ -1082,7 +1078,22 @@ const handleKeydown = (e: KeyboardEvent) => {
     toggleInputPolish();
     return;
   }
-  if (showMentionList.value && mentionListRef.value && mentionListRef.value.handleKeydown(e)) return;
+  if (showMentionList.value) {
+    if (mentionListRef.value?.handleKeydown?.(e)) {
+      e.preventDefault();
+      return;
+    }
+    // 浮层刚打开、子组件尚未挂载的窗口期，也不能让 Enter/Tab 漏成发送消息或跳走焦点。
+    if (e.key === "Enter" || e.key === "Tab") {
+      e.preventDefault();
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      handleMentionClose();
+      return;
+    }
+  }
   if (showCommandMenu.value) {
     if (e.key === "ArrowUp") { e.preventDefault(); activeCommandIndex.value = (activeCommandIndex.value - 1 + filteredCommands.value.length) % filteredCommands.value.length; return; }
     if (e.key === "ArrowDown") { e.preventDefault(); activeCommandIndex.value = (activeCommandIndex.value + 1) % filteredCommands.value.length; return; }
@@ -1122,7 +1133,7 @@ const selectCommand = (cmd: any) => {
   }
 };
 
-/** 清除输入中的 @关键字片段，并可选触发专家切换 */
+/** 清除输入中的 @关键字片段（文件或目录选定后调用） */
 const clearMentionTrigger = () => {
   const target = inputRef.value;
   if (!target) return false;
@@ -1140,17 +1151,7 @@ const clearMentionTrigger = () => {
   return true;
 };
 
-const handleMentionSelect = (agent: any) => {
-  if (clearMentionTrigger()) emit('switch-mode', agent);
-  showMentionList.value = false;
-};
-
-const handleMentionSelectAuto = () => {
-  if (clearMentionTrigger()) emit('switch-to-auto');
-  showMentionList.value = false;
-};
-
-/** 把一个「服务器本地文件」挂到输入框附件区；抽屉与 @ 文件 tab 共用这一处去重。 */
+/** 把一个「服务器本地文件/目录」挂到输入框附件区；抽屉与 @ 选择器共用这一处去重。 */
 const pushLocalFile = (payload: {
   type: 'local_file' | 'local_dir';
   path: string;
@@ -1180,7 +1181,7 @@ const mountedFilePaths = computed(() =>
 );
 
 const handleMentionFileSelect = (payload: {
-  type: 'local_file';
+  type: 'local_file' | 'local_dir';
   path: string;
   name: string;
   size: number;
@@ -1194,11 +1195,6 @@ const handleMentionFileSelect = (payload: {
 const handleMentionClose = () => {
   showMentionList.value = false;
   nextTick(() => inputRef.value?.focus());
-};
-
-/** 左右键切 tab 后把焦点带回去：文件 tab 由 picker 自己聚焦搜索框，回到专家 tab 时焦点要给输入框 */
-const handleMentionTabChange = (tab: 'expert' | 'file') => {
-  if (tab === 'expert') nextTick(() => inputRef.value?.focus());
 };
 
 const handleOpenWorkspaceFromMention = () => {
@@ -3016,11 +3012,7 @@ const approvalCapsuleLabel = computed(() => activeApprovalLabel.value);
 const inputPlaceholder = computed(() => {
   if (isInteractionLocked.value) return "";
   if (isMobileViewport.value) return "今天帮你做些什么？";
-  if (props.lockExpertAgent) {
-    // 锁定专家时 @ 仍可用，只是不能切专家——文案不能再写「选择专家」
-    return "今天帮你做些什么？ @ 选择文件， / 调用技能与指令";
-  }
-  return "今天帮你做些什么？ @ 选择专家或文件， / 调用技能与指令";
+  return "今天帮你做些什么？ @ 选择文件或目录， / 调用技能与指令";
 });
 
 const togglePlusMenu = () => {
@@ -6909,18 +6901,10 @@ defineExpose({
         ref="mentionListRef"
         :visible="showMentionList"
         :keyword="mentionKeyword"
-        :agents="allowedAgents"
         :position="mentionPosition"
-        :routing-mode="routingMode"
-        :expert-agent-id="expertAgentId"
-        :initial-tab="mentionInitialTab"
         :mounted-file-paths="mountedFilePaths"
-        :expert-locked="lockExpertAgent"
-        @select="handleMentionSelect"
-        @select-auto="handleMentionSelectAuto"
         @select-file="handleMentionFileSelect"
         @open-workspace="handleOpenWorkspaceFromMention"
-        @tab-change="handleMentionTabChange"
         @close="handleMentionClose"
       />
 

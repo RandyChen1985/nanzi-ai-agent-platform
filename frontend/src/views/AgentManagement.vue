@@ -9162,7 +9162,7 @@ const formatSkillCountLabel = (agent: AIAgent) => {
                       <div>
                          <div class="font-semibold text-gray-900">个人与自定义智能体访问</div>
                          <div class="text-xs text-gray-600 mt-0.5">
-                            非系统智能体属于独立专属沙箱助手，不会自动进入主专家的委派目录；用户可在对话框输入 <code class="font-mono bg-primary/10 text-primary-dark px-1 rounded">@智能体名称</code> 进行显式手动调用。
+                            非系统智能体属于独立专属沙箱助手，不会自动进入主专家的委派目录；用户可通过输入框下方的专家入口显式切换调用。
                          </div>
                       </div>
                    </div>

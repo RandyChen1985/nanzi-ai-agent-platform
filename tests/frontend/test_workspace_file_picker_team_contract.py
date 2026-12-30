@@ -88,10 +88,12 @@ def test_picking_a_space_enters_it_and_breadcrumb_uses_space_name():
 
 def test_pick_row_routes_space_entries_to_the_space_list():
     src = _src()
-    pick_body = src.split("const pickRow = (row: PickerRow) => {", 1)[1].split("\n};", 1)[0]
-    assert "if (row.teamEntry) {" in pick_body
-    assert "void enterSpaceList()" in pick_body
-    assert "if (spaceListMode.value && !isSearching.value) {" in pick_body
+    enter_body = src.split("const enterDirRow = (row: PickerRow) => {", 1)[1].split(
+        "\n};", 1
+    )[0]
+    assert "if (row.teamEntry) {" in enter_body
+    assert "void enterSpaceList()" in enter_body
+    assert "if (spaceListMode.value && !isSearching.value) {" in enter_body
 
 
 def test_search_results_label_team_files_with_their_space_name():
@@ -139,5 +141,6 @@ def test_selected_team_file_still_emits_absolute_path_for_mounting():
     src = _src()
     pick_body = src.split("const pickRow = (row: PickerRow) => {", 1)[1].split("\n};", 1)[0]
     assert 'type: "local_file"' in pick_body
+    assert 'type: "local_dir"' in pick_body, "目录也走同一条挂载通道（local_dir）"
     assert "path: row.path" in pick_body
     assert "name: row.name" in pick_body

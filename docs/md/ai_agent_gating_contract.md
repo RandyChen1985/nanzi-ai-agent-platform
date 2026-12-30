@@ -32,7 +32,7 @@ Main 与 ChatBI 的最终事实判断统一委托给 `GroundingService.audit()`�
 
 ## 外层路由执行流程
 
-每个用户轮次只生成一个外层 `TurnDecision`。未指定专家时直接进入默认 `Main` 的智能委派入口，指定专家或 `@` 提及时由 `TurnDecision.for_direct_agent_selection()` 记录直达来源；之后由 `AgentDispatcher` 根据 `turn_kind`、Agent capability 和安全资格选择 Executor。Prompt、工具预检、Grounding、子代理和 Runner 都消费同一个决策快照，不再从独立字典或会话分类结果重新推导外层路由。
+每个用户轮次只生成一个外层 `TurnDecision`。未指定专家时直接进入默认 `Main` 的智能委派入口，指定专家时由 `TurnDecision.for_direct_agent_selection()` 记录直达来源；之后由 `AgentDispatcher` 根据 `turn_kind`、Agent capability 和安全资格选择 Executor。Prompt、工具预检、Grounding、子代理和 Runner 都消费同一个决策快照，不再从独立字典或会话分类结果重新推导外层路由。
 
 ```text
 用户消息 → 默认 Main 智能委派 / 专家直选 → TurnDecision
@@ -173,7 +173,7 @@ Main 与 ChatBI 的最终事实判断统一委托给 `GroundingService.audit()`�
 3. General Assistant 不得连接 ChatBI 数据库，也不得编造内部业务数据。
 4. **数据反幻觉 Guard**（`AssistantAgentRunner.execute`）仅在以下条件**同时**满足时启用：
    - 当前智能体为 **主通用助手**（`is_main_general_agent()`）；
-   - **非**专家直选 / `@` 提及 / 显式 `agent_id`（`TurnDecision.provenance=direct_agent_selection`）；
+   - **非**专家直选 / 显式 `agent_id`（`TurnDecision.provenance=direct_agent_selection`）；
    - 用户问题**非**联网/外部搜索（`looks_like_web_search_query`）；
    - 轮次分类或意图为 `DATA_QUERY`，或问题含**强内部业务查数信号**（`looks_like_strong_business_data_request`）。
 5. 高风险提示条件（须本轮**未**发起/待确认工具调用，且输出命中以下之一）：

@@ -53,10 +53,12 @@ def test_embed_mounts_banner_next_to_knowledge_scope_banner():
     assert "datasetScopeDismissedAgentId" in embed
 
 
-def test_mention_list_shows_dataset_badge():
+def test_mention_list_no_longer_carries_expert_dataset_badge():
+    """@ 菜单只剩文件/目录选择，数据集徽标随专家列表一起移除；
+    智能体绑定数据集的提示由输入框上方横幅继续承载。"""
     page = _read(MENTION_LIST)
-    assert "metadata_dataset_count" in page
-    assert "数据集" in page
+    assert "metadata_dataset_count" not in page
+    assert "选择专家" not in page
 
 
 def test_allowed_endpoint_fills_bound_dataset_count():

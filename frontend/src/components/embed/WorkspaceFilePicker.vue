@@ -41,7 +41,7 @@ interface PickerRow {
 
 const props = withDefaults(
   defineProps<{
-    /** 切到文件 tab 时 @ 后面的词，作为搜索框初值并触发一次搜索 */
+    /** 打开 @ 选择器时输入框里 @ 后面的词，作为搜索框初值并触发一次搜索 */
     initialKeyword?: string;
     /** 已挂到输入框的本地路径，用于置灰 */
     mountedPaths?: string[];
@@ -52,12 +52,16 @@ const props = withDefaults(
 const emit = defineEmits<{
   (
     e: "select",
-    payload: { type: "local_file"; path: string; name: string; size: number; ext: string },
+    payload: {
+      type: "local_file" | "local_dir";
+      path: string;
+      name: string;
+      size: number;
+      ext: string;
+    },
   ): void;
   (e: "open-workspace"): void;
   (e: "close"): void;
-  /** 搜索框把左右键上抛：由浮层决定切 tab，picker 只负责判断能不能让出按键 */
-  (e: "switch-tab", direction: "left" | "right"): void;
 }>();
 
 const RECENT_LIMIT = 5;
@@ -74,6 +78,10 @@ const activeIndex = ref(0);
 const breadcrumbs = ref<{ name: string; path: string }[]>([]);
 const searchInput = ref<HTMLInputElement | null>(null);
 const listEl = ref<HTMLElement | null>(null);
+
+const resetListScroll = () => {
+  if (listEl.value) listEl.value.scrollTop = 0;
+};
 
 /* ── 团队空间 ──
  *
@@ -128,6 +136,8 @@ const enterSpace = (space: TeamSpace) => {
   breadcrumbs.value = [{ name: space.name, path: `${teamRoot.value}/${space.slug}` }];
   clearKeywordSilently();
   void loadDir(`${teamRoot.value}/${space.slug}`);
+  focusSearch();
+  resetListScroll();
 };
 
 const dirCache = new Map<string, FileItem[]>();
@@ -150,8 +160,6 @@ const clearKeywordSilently = () => {
 };
 
 const isSearching = computed(() => keyword.value.trim().length > 0);
-/** 搜索框空着时左右键没有「移动光标」的意义，可以让给浮层切 tab */
-const canLeaveByArrow = computed(() => keyword.value.trim().length === 0);
 const isMobileViewport = () => window.innerWidth < 640;
 
 /**
@@ -242,9 +250,9 @@ const footerLabel = computed(() => {
     return truncated.value ? "结果过多，仅显示前 30 项" : `搜索到 ${rows.value.length} 项`;
   }
   if (breadcrumbs.value.length === 0 && recent.value.length > 0) {
-    return `最近 ${Math.min(recent.value.length, RECENT_LIMIT)} 个 · 目录 ${items.value.length} 项`;
+    return `最近 ${Math.min(recent.value.length, RECENT_LIMIT)} 个 · 当前目录 ${items.value.length} 项`;
   }
-  return `目录 ${items.value.length} 项`;
+  return `当前目录 ${items.value.length} 项`;
 });
 
 const isMounted = (path: string) => props.mountedPaths.includes(path);
@@ -387,6 +395,8 @@ const enterSpaceList = async () => {
   breadcrumbs.value = [];
   activeSpace.value = null;
   activeIndex.value = 0;
+  focusSearch();
+  resetListScroll();
 };
 
 const enterDir = (row: PickerRow, options?: { resetBreadcrumbs?: boolean }) => {
@@ -397,6 +407,8 @@ const enterDir = (row: PickerRow, options?: { resetBreadcrumbs?: boolean }) => {
     : [...breadcrumbs.value, { name: row.name, path: row.path }];
   clearKeywordSilently();
   void loadDir(row.path);
+  focusSearch();
+  resetListScroll();
 };
 
 /**
@@ -408,6 +420,8 @@ const enterDir = (row: PickerRow, options?: { resetBreadcrumbs?: boolean }) => {
 const lastCrumb = () => breadcrumbs.value[breadcrumbs.value.length - 1];
 
 const goToCrumb = (index: number) => {
+  focusSearch();
+  resetListScroll();
   spaceListSeq += 1;
   // index < 0 表示回到根视图（虚拟根：公共目录 + 本人工作区）
   breadcrumbs.value = index < 0 ? [] : breadcrumbs.value.slice(0, index + 1);
@@ -520,6 +534,16 @@ watch(keyword, (value) => {
   searchTimer = setTimeout(() => void runSearch(query), SEARCH_DEBOUNCE_MS);
 });
 
+// 移动端不把焦点从 textarea 挪到搜索框：用户继续输入的 @ 关键字只会更新父级 prop。
+// 若不同步，列表会一直停在打开时的旧关键字，用户越输越对不上。
+watch(
+  () => props.initialKeyword,
+  (value) => {
+    if (value === keyword.value) return;
+    keyword.value = value ?? "";
+  },
+);
+
 const handleReset = () => {
   failed.value = false;
   if (isSearching.value) {
@@ -545,18 +569,18 @@ const pickRow = (row: PickerRow) => {
     void enterSpaceList();
     return;
   }
+  if (isMounted(row.path)) return;
   if (row.isDir) {
-    // 仅非搜索态的「空间列表层」行才代表团队空间入口；搜索态下命中的是普通目录，直接进入
-    if (spaceListMode.value && !isSearching.value) {
-      const space = teamSpaces.value.find((item) => `${teamRoot.value}/${item.slug}` === row.path);
-      if (space) enterSpace(space);
-      return;
-    }
-    // 搜索结果可能来自任意子树，不能盲目追加到当前子目录面包屑后面
-    enterDir(row, { resetBreadcrumbs: isSearching.value });
+    // 目录也走既有的 local_dir 附件通道（抽屉里早已支持），只是此前 @ 选择器不暴露。
+    emit("select", {
+      type: "local_dir",
+      path: row.path,
+      name: row.name,
+      size: 0,
+      ext: "",
+    });
     return;
   }
-  if (isMounted(row.path)) return;
   emit("select", {
     type: "local_file",
     path: row.path,
@@ -564,6 +588,23 @@ const pickRow = (row: PickerRow) => {
     size: row.size,
     ext: extOf(row.name),
   });
+};
+
+/** 只有「进入目录」这件事走这里：Tab 或点击目录行右侧的进入按钮。 */
+const enterDirRow = (row: PickerRow) => {
+  if (row.teamEntry) {
+    void enterSpaceList();
+    return;
+  }
+  if (!row.isDir) return;
+  // 仅非搜索态的「空间列表层」行才代表团队空间入口；搜索态下命中的是普通目录，直接进入
+  if (spaceListMode.value && !isSearching.value) {
+    const space = teamSpaces.value.find((item) => `${teamRoot.value}/${item.slug}` === row.path);
+    if (space) enterSpace(space);
+    return;
+  }
+  // 搜索结果可能来自任意子树，不能盲目追加到当前子目录面包屑后面
+  enterDir(row, { resetBreadcrumbs: isSearching.value });
 };
 
 const scrollActiveIntoView = () => {
@@ -579,8 +620,21 @@ const scrollActiveIntoView = () => {
 };
 
 const handleKeydown = (e: KeyboardEvent): boolean => {
+  // 输入法组合态里的 Enter 是确认候选，不能拿去选定文件/目录。
+  if (e.isComposing || e.keyCode === 229) return false;
   if (e.key === "Escape") {
     emit("close");
+    return true;
+  }
+  // 空结果 / 加载中也必须吞掉 Enter 与 Tab：否则会漏成发送消息或把焦点跳走。
+  if (e.key === "Enter") {
+    const row = rows.value[activeIndex.value];
+    if (row) pickRow(row);
+    return true;
+  }
+  if (e.key === "Tab") {
+    const row = rows.value[activeIndex.value];
+    if (row?.isDir) enterDirRow(row);
     return true;
   }
   if (!rows.value.length) return false;
@@ -594,11 +648,6 @@ const handleKeydown = (e: KeyboardEvent): boolean => {
     scrollActiveIntoView();
     return true;
   }
-  if (e.key === "Enter" || e.key === "Tab") {
-    const row = rows.value[activeIndex.value];
-    if (row) pickRow(row);
-    return true;
-  }
   return false;
 };
 
@@ -608,16 +657,7 @@ const focusSearch = () => {
 };
 
 const onSearchKeydown = (e: KeyboardEvent) => {
-  if (handleKeydown(e)) {
-    e.preventDefault();
-    return;
-  }
-  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-  // 搜索框有字时左右键留给光标，需要强制切走就带 ⌘/Ctrl/Alt
-  const force = e.metaKey || e.ctrlKey || e.altKey;
-  if (!force && !canLeaveByArrow.value) return;
-  e.preventDefault();
-  emit("switch-tab", e.key === "ArrowLeft" ? "left" : "right");
+  if (handleKeydown(e)) e.preventDefault();
 };
 
 onMounted(() => {
@@ -631,17 +671,17 @@ onBeforeUnmount(() => {
   if (searchTimer) clearTimeout(searchTimer);
 });
 
-defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
+defineExpose({ handleKeydown, focusSearch });
 </script>
 
 <template>
   <div class="flex flex-col min-h-0 flex-1">
-    <div class="px-2 pt-2 pb-1 shrink-0">
+    <div class="px-3 pt-2.5 pb-1.5 shrink-0">
       <input
         ref="searchInput"
         v-model="keyword"
         type="search"
-        placeholder="搜索文件名…"
+        placeholder="搜索文件或目录…"
         class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-primary/40 focus:border-primary/40"
         @keydown="onSearchKeydown"
       />
@@ -684,7 +724,12 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
       </template>
     </div>
 
-    <div ref="listEl" class="flex-1 overflow-y-auto custom-scrollbar min-h-0 p-1.5 space-y-0.5">
+    <div
+      ref="listEl"
+      class="flex-1 overflow-y-auto custom-scrollbar min-h-0 p-1.5 space-y-0.5"
+      role="listbox"
+      aria-label="文件与目录"
+    >
       <div v-if="loading && !rows.length" class="px-2 py-6 text-center text-[11px] text-gray-400">加载中…</div>
 
       <button
@@ -695,9 +740,9 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
       >加载失败，点击重试</button>
 
       <div v-else-if="!rows.length" class="px-2 py-6 text-center text-[11px] text-gray-400">
-        <template v-if="isSearching">没有匹配「{{ keyword.trim() }}」的文件</template>
+        <template v-if="isSearching">没有匹配「{{ keyword.trim() }}」的文件或目录</template>
         <template v-else-if="spaceListMode">你还没有可访问的团队空间</template>
-        <template v-else>工作区还没有文件</template>
+        <template v-else>工作区还没有文件或目录</template>
       </div>
 
       <template v-else>
@@ -706,11 +751,13 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
           class="px-2 pt-0.5 pb-1 text-[9px] font-semibold text-gray-400"
         >最近使用</div>
 
-        <button
+        <div
           v-for="(row, index) in rows"
           :key="`${row.section}_${row.path}`"
-          type="button"
           :data-picker-index="index"
+          role="option"
+          :aria-selected="index === activeIndex"
+          tabindex="-1"
           class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-all"
           :class="[
             index === activeIndex
@@ -775,20 +822,53 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
             v-else-if="!row.isDir && row.section !== 'recent' && row.size"
             class="shrink-0 text-[9px] text-gray-400"
           >{{ formatSize(row.size) }}</span>
-          <span v-if="row.isDir" class="shrink-0 text-[10px] text-gray-300 dark:text-gray-600">›</span>
-        </button>
+          <button
+            v-if="row.isDir"
+            type="button"
+            class="ml-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-300 transition-colors hover:bg-primary/10 hover:text-primary dark:text-gray-600 dark:hover:bg-primary/20"
+            :aria-label="row.teamEntry ? '查看团队空间' : `进入 ${row.name}`"
+            :title="row.teamEntry ? '查看团队空间' : '进入目录'"
+            tabindex="-1"
+            @click.stop="enterDirRow(row)"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M7.293 4.293a1 1 0 011.414 0l5 5a1 1 0 010 1.414l-5 5a1 1 0 01-1.414-1.414L11.586 10 7.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+            </svg>
+          </button>
+        </div>
       </template>
     </div>
 
     <div
-      class="px-2.5 py-1.5 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-2 shrink-0 bg-gray-50 dark:bg-gray-900/80"
+      class="px-3 py-2 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3 shrink-0 bg-gray-50 dark:bg-gray-900/80"
     >
       <span class="text-[10px] text-gray-500 dark:text-gray-400 truncate">{{ footerLabel }}</span>
-      <button
-        type="button"
-        class="text-[10px] text-primary hover:underline shrink-0"
-        @click="emit('open-workspace')"
-      >打开文件面板 →</button>
+      <div class="flex items-center gap-3 shrink-0">
+        <div class="hidden sm:flex items-center gap-2.5 text-[10px] text-gray-400 dark:text-gray-500" aria-hidden="true">
+          <span class="inline-flex items-center gap-1">
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">↑</kbd>
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">↓</kbd>
+            选择
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">Tab</kbd>
+            进入目录
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">Enter</kbd>
+            选定
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">Esc</kbd>
+            关闭
+          </span>
+        </div>
+        <button
+          type="button"
+          class="text-[10px] text-primary hover:underline shrink-0"
+          @click="emit('open-workspace')"
+        >打开文件面板 →</button>
+      </div>
     </div>
   </div>
 </template>

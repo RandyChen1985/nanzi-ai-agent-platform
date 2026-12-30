@@ -60,11 +60,11 @@
               <div class="p-3 bg-gray-50 dark:bg-gray-900/50 rounded-xl border border-gray-100 dark:border-gray-800 flex items-start space-x-3">
                 <div class="px-2 py-1 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded text-xs font-mono text-primary font-bold">@</div>
                 <div>
-                  <div class="text-[11px] font-bold text-gray-800 dark:text-gray-200 uppercase mb-0.5">提及专家</div>
-                  <p class="text-[10px] text-gray-500 mb-2">Web 端可<b>从专家列表点击</b>指定；移动端输入艾特符号 <span class="font-mono text-primary">@</span> 即可指定专业智能体。</p>
+                  <div class="text-[11px] font-bold text-gray-800 dark:text-gray-200 uppercase mb-0.5">引用文件与目录</div>
+                  <p class="text-[10px] text-gray-500 mb-2">输入 <span class="font-mono text-primary">@</span> 选择工作区文件或目录；<b>Tab 进入目录、Enter 选定</b>，选中后挂载到本轮对话作为上下文。</p>
                   <div class="flex flex-wrap gap-1.5">
-                    <span class="px-1.5 py-0.5 bg-primary/5 dark:bg-primary-dark/30 text-primary dark:text-primary text-[9px] rounded border border-primary/10 dark:border-primary-dark font-medium">@运维专家</span>
-                    <span class="px-1.5 py-0.5 bg-primary/5 dark:bg-primary-dark/30 text-primary dark:text-primary text-[9px] rounded border border-primary/10 dark:border-primary-dark font-medium">@数据分析</span>
+                    <span class="px-1.5 py-0.5 bg-primary/5 dark:bg-primary-dark/30 text-primary dark:text-primary text-[9px] rounded border border-primary/10 dark:border-primary-dark font-medium">@产品路线图.pdf</span>
+                    <span class="px-1.5 py-0.5 bg-primary/5 dark:bg-primary-dark/30 text-primary dark:text-primary text-[9px] rounded border border-primary/10 dark:border-primary-dark font-medium">@客户项目/</span>
                   </div>
                 </div>
               </div>

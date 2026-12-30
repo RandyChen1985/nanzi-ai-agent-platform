@@ -6042,7 +6042,6 @@ onUnmounted(() => {
           @open-command-manager="openCommandManager"
           @edit-command="editCommand"
           @delete-command="confirmDeleteCommand"
-          @switch-mode="handleSwitchMode"
           @switch-to-auto="debugMode = 'auto'; agentParams.agent_id = null"
           @switch-to-expert="(id: string) => { debugMode = 'specific'; agentParams.agent_id = id }"
           @reorder-commands="handleReorderCommands"
