@@ -818,9 +818,11 @@ def test_theme_is_remembered_per_mode() -> None:
 def test_widget_reports_active_conversation_to_host() -> None:
     """挂件 → 宿主：会话建立/切换后把 conversation_id 同步出去。"""
     embed = _read("frontend/src/views/EmbedChat.vue")
+    host_bridge = _read("frontend/src/composables/embed/useEmbedHostBridge.ts")
     chat = _read("frontend/src/views/Chat.vue")
 
-    assert 'postMessageToHost({ type: "CONVERSATION_ACTIVE", conversation_id: target })' in embed
+    assert "useEmbedHostBridge(" in embed
+    assert 'postMessageToHost({ type: "CONVERSATION_ACTIVE", conversation_id: target })' in host_bridge
     assert "CONVERSATION_ACTIVE" in chat
     assert "const syncActiveConversationToUrl = (conversationId: unknown) =>" in chat
     assert "skipNextQueryInit = true" in chat
@@ -855,9 +857,13 @@ def test_new_conversation_refreshes_task_list_on_stream_end() -> None:
     embed = _read("frontend/src/views/EmbedChat.vue")
     sidebar = _read("frontend/src/components/layout/UserModeSidebar.vue")
 
-    # 挂件：本轮结束再报一次（URL 不变时也要让宿主知道）
-    assert "本轮结束：把当前会话再报一次给宿主" in embed
-    assert 'postMessageToHost({ type: "CONVERSATION_ACTIVE", conversation_id: conversationId.value });' in embed
+    # 挂件：本轮结束再报一次（URL 不变时也要让宿主知道；主发送流已抽至 useEmbedSendMessage）
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    assert "useEmbedSendMessage(" in embed
+    assert "本轮结束：把当前会话再报一次给宿主" in embed_send
+    assert 'options.postMessageToHost({' in embed_send
+    assert 'type: "CONVERSATION_ACTIVE"' in embed_send
+    assert 'conversation_id: options.conversationId.value' in embed_send
 
     # 宿主：把会话活跃事件转成窗口事件（同源页面内可订阅）
     assert "nanzi:conversation-active" in chat

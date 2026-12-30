@@ -22,6 +22,7 @@ pytestmark = pytest.mark.no_infrastructure
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_HISTORY = ROOT / "frontend/src/composables/embed/useEmbedHistory.ts"
 CHAT_ENDPOINTS = ROOT / "app/api/v1/endpoints/chat.py"
 
 
@@ -30,9 +31,10 @@ def _source() -> str:
 
 
 def _export_body() -> str:
-    source = _source()
+    assert "useEmbedHistory(" in _source()
+    source = EMBED_HISTORY.read_text(encoding="utf-8")
     start = source.index("const handleExportChatFromSidebar = async")
-    end = source.index("const handleGlobalKeydown", start)
+    end = source.index("\n  return {", start)
     return source[start:end]
 
 
@@ -48,7 +50,7 @@ def test_export_uses_the_existing_history_endpoint_with_conversation_filter():
 
 
 def test_export_never_calls_the_phantom_conversation_history_route():
-    source = _source()
+    source = f"{_source()}\n{EMBED_HISTORY.read_text(encoding='utf-8')}"
 
     assert "/api/v1/chat/conversation/${targetConvId}/history" not in source
     assert "/chat/conversation/${targetConvId}/history" not in source
@@ -61,8 +63,8 @@ def test_export_never_calls_the_phantom_conversation_history_route():
 def test_export_reports_empty_and_idless_cases_instead_of_silent_success():
     body = _export_body()
 
-    assert 'showToast("该记录没有会话 ID，暂不支持导出", "warning")' in body
-    assert 'showToast("该会话暂无可导出的消息", "warning")' in body
+    assert 'options.showToast("该记录没有会话 ID，暂不支持导出", "warning")' in body
+    assert 'options.showToast("该会话暂无可导出的消息", "warning")' in body
     # 空结果必须提前 return，不能继续走到「导出成功」。
     empty_guard = body[body.index("if (turns.length === 0)") :]
     assert empty_guard.index("return;") < empty_guard.index("导出成功")
@@ -72,5 +74,5 @@ def test_export_falls_back_to_on_screen_messages_when_server_has_nothing_yet():
     body = _export_body()
 
     # 流式输出尚未落库时，用当前界面的消息兜底，而不是产出空文件。
-    assert "turns.length === 0 && targetConvId === conversationId.value" in body
-    assert "messages.value.forEach" in body
+    assert "turns.length === 0 && targetConvId === options.conversationId.value" in body
+    assert "options.messages.value.forEach" in body

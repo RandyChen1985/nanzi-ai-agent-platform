@@ -1,8 +1,11 @@
 """同名上传的「替换」流程。
 
-顺序必须是：上传新文件 → 改名回旧名 → 删旧文档 → 触发解析。
-反过来做（先删旧再上传）一旦上传失败，用户就没文档了；
-而"删旧失败"必须回滚掉新文件，否则库里同时躺着两个。
+顺序必须是：旧文档让出原名 → 上传新文件 → 新文档改名回旧名 → 删旧文档 → 解析。
+
+RAGFlow 1.x 不允许把文档改名成同库内已有的名字（duplicated document name），
+而替换时旧文档还占着原名，所以新文件上传后不能直接改回旧名，必须先把旧文档
+改成保留扩展名的临时名。反过来先删旧再传一旦上传失败，用户就直接失去文档；
+删旧失败必须回滚掉新文件并把旧文档名改回原名，否则库里同时躺着两个。
 
 解析失败是唯一不回滚的情况：旧文档已经删了，再删新的等于两个都没，
 只能让用户手动重试解析。
@@ -50,12 +53,17 @@ class _FakeClient:
         _FakeClient.calls.append(("upload", file_name))
         if _FakeClient.fail_on == "upload":
             raise RuntimeError("upload failed")
-        return {"id": "new-doc"}
+        # None = 旧名已空出，RAGFlow 保留上传文件名；显式值模拟 RAGFlow 仍加后缀
+        return {"id": "new-doc", "name": _FakeClient.upload_name or file_name}
 
     async def update_document(self, dataset_id, document_id, **kwargs):
         _FakeClient.calls.append(("update", document_id, kwargs))
         if _FakeClient.fail_on == "update":
             raise RuntimeError("update failed")
+        if _FakeClient.fail_on == "update_new" and document_id == "new-doc":
+            raise RuntimeError("update new failed")
+        if _FakeClient.fail_on == "update_old" and document_id == "old-doc":
+            raise RuntimeError("update old failed")
         return {"id": document_id}
 
     async def delete_documents(self, dataset_id, document_ids):
@@ -77,6 +85,7 @@ def _patch(monkeypatch, audit: dict | None = None):
     _FakeClient.calls = []
     _FakeClient.existing = [{"id": "old-doc", "name": "制度手册.pdf"}]
     _FakeClient.fail_on = None
+    _FakeClient.upload_name = None
 
     monkeypatch.setattr(ragflow, "require_element_permission", _allow)
     monkeypatch.setattr(ragflow, "require_dataset_content_write_access", _allow)
@@ -94,12 +103,8 @@ def _patch(monkeypatch, audit: dict | None = None):
     monkeypatch.setattr(ragflow, "record_knowledge_audit", fake_audit)
 
 
-@pytest.mark.asyncio
-async def test_replace_uploads_then_deletes_old(monkeypatch):
-    audit: dict = {}
-    _patch(monkeypatch, audit)
-
-    res = await ragflow.replace_dataset_document(
+async def _replace():
+    return await ragflow.replace_dataset_document(
         dataset_id="ds-1",
         request=_fake_request(),
         file=_FakeUpload("制度手册.pdf"),
@@ -108,16 +113,45 @@ async def test_replace_uploads_then_deletes_old(monkeypatch):
         db=SimpleNamespace(),
     )
 
+
+@pytest.mark.asyncio
+async def test_replace_releases_old_name_before_upload(monkeypatch):
+    audit: dict = {}
+    _patch(monkeypatch, audit)
+
+    res = await _replace()
+
     assert res["code"] == 0
     assert res["data"]["id"] == "new-doc"
     kinds = [call[0] for call in _FakeClient.calls]
-    # 旧文档必须在新文档就绪之后才删
-    assert kinds == ["list", "upload", "update", "delete", "parse"]
-    # 新文件可能被 RAGFlow 加上 "(1)" 后缀，改名回旧名
-    assert _FakeClient.calls[2][2]["name"] == "制度手册.pdf"
+    # 旧文档先改成临时名让出原名，新文件就位后才删旧
+    assert kinds == ["list", "update", "upload", "delete", "parse"]
+
+    old_alias = _FakeClient.calls[1][2]["name"]
+    assert old_alias != "制度手册.pdf"
+    assert old_alias.endswith(".pdf")
+    assert "replacing" in old_alias
+    assert _FakeClient.calls[2][1] == "制度手册.pdf"
+    assert _FakeClient.calls[3] == ("delete", ("old-doc",))
+    assert _FakeClient.calls[4] == ("parse", ("new-doc",))
     assert audit["action"] == "documents:replace"
     assert audit["payload"]["old_document_id"] == "old-doc"
     assert audit["payload"]["new_document_id"] == "new-doc"
+
+
+@pytest.mark.asyncio
+async def test_replace_renames_new_document_when_ragflow_keeps_suffix(monkeypatch):
+    """旧名已空出，但 RAGFlow 仍把新文件存成 "(1)"：这时改名不应再撞重名。"""
+    _patch(monkeypatch)
+    _FakeClient.upload_name = "制度手册(1).pdf"
+
+    res = await _replace()
+
+    assert res["code"] == 0
+    assert _FakeClient.calls[3] == ("update", "new-doc", {"name": "制度手册.pdf"})
+    assert [call[0] for call in _FakeClient.calls] == [
+        "list", "update", "upload", "update", "delete", "parse",
+    ]
 
 
 @pytest.mark.asyncio
@@ -140,23 +174,61 @@ async def test_replace_rejects_unknown_old_document(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_replace_rolls_back_new_document_when_delete_fails(monkeypatch):
+async def test_replace_rolls_back_when_delete_fails(monkeypatch):
     _patch(monkeypatch)
     _FakeClient.fail_on = "delete"
 
     with pytest.raises(RuntimeError):
-        await ragflow.replace_dataset_document(
-            dataset_id="ds-1",
-            request=_fake_request(),
-            file=_FakeUpload("制度手册.pdf"),
-            old_document_id="old-doc",
-            user={"user_id": 1, "role": "user"},
-            db=SimpleNamespace(),
-        )
+        await _replace()
 
-    deletes = [call for call in _FakeClient.calls if call[0] == "delete"]
-    # 第一次是删旧失败，第二次是回滚删新
-    assert deletes == [("delete", ("old-doc",)), ("delete", ("new-doc",))]
+    # 删旧失败：先删新释放正名，再把旧文档改回原名并保留它
+    assert _FakeClient.calls[-3:] == [
+        ("delete", ("old-doc",)),
+        ("delete", ("new-doc",)),
+        ("update", "old-doc", {"name": "制度手册.pdf"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_replace_restores_old_name_when_upload_fails(monkeypatch):
+    _patch(monkeypatch)
+    _FakeClient.fail_on = "upload"
+
+    with pytest.raises(RuntimeError):
+        await _replace()
+
+    # 新文件没上传成功：没有新文档要删，但旧文档必须改回原名
+    assert _FakeClient.calls[-1] == ("update", "old-doc", {"name": "制度手册.pdf"})
+    assert [call[0] for call in _FakeClient.calls] == ["list", "update", "upload", "update"]
+
+
+@pytest.mark.asyncio
+async def test_replace_rolls_back_new_document_when_rename_fails(monkeypatch):
+    _patch(monkeypatch)
+    _FakeClient.fail_on = "update_new"
+    _FakeClient.upload_name = "制度手册(1).pdf"
+
+    with pytest.raises(RuntimeError):
+        await _replace()
+
+    assert _FakeClient.calls[-2:] == [
+        ("delete", ("new-doc",)),
+        ("update", "old-doc", {"name": "制度手册.pdf"}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_replace_aborts_before_upload_when_old_rename_fails(monkeypatch):
+    _patch(monkeypatch)
+    _FakeClient.fail_on = "update_old"
+
+    with pytest.raises(RuntimeError):
+        await _replace()
+
+    # 旧文档改名失败就不继续上传；回滚再尝试恢复原名（幂等，失败只记日志）
+    kinds = [call[0] for call in _FakeClient.calls]
+    assert kinds == ["list", "update", "update"]
+    assert _FakeClient.calls[-1] == ("update", "old-doc", {"name": "制度手册.pdf"})
 
 
 @pytest.mark.asyncio
@@ -165,15 +237,37 @@ async def test_replace_does_not_roll_back_when_parse_fails(monkeypatch):
     _patch(monkeypatch)
     _FakeClient.fail_on = "parse"
 
-    res = await ragflow.replace_dataset_document(
-        dataset_id="ds-1",
-        request=_fake_request(),
-        file=_FakeUpload("制度手册.pdf"),
-        old_document_id="old-doc",
-        user={"user_id": 1, "role": "user"},
-        db=SimpleNamespace(),
-    )
+    res = await _replace()
 
     assert res["code"] == 0
     deletes = [call for call in _FakeClient.calls if call[0] == "delete"]
     assert deletes == [("delete", ("old-doc",))]
+    # 不回滚：旧文档名没有被改回原名（它已经被删了）
+    renames = [
+        call for call in _FakeClient.calls
+        if call[0] == "update" and call[2].get("name") == "制度手册.pdf"
+    ]
+    assert renames == []
+
+
+def test_replacement_alias_keeps_extension_and_name_limit():
+    long_name = "制" * 250 + ".pdf"
+
+    alias = ragflow._replacement_alias_name(long_name, [])
+
+    assert alias.endswith(".pdf")
+    assert len(alias) <= 255
+    assert alias != long_name
+
+
+def test_replacement_alias_skips_names_already_taken(monkeypatch):
+    tokens = iter(["aaaaaaaa", "bbbbbbbb"])
+    monkeypatch.setattr(
+        ragflow.uuid, "uuid4", lambda: SimpleNamespace(hex=next(tokens))
+    )
+
+    alias = ragflow._replacement_alias_name(
+        "制度手册.pdf", [{"name": "制度手册(replacing-aaaaaaaa).pdf"}]
+    )
+
+    assert alias == "制度手册(replacing-bbbbbbbb).pdf"

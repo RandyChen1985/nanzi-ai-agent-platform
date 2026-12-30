@@ -4,12 +4,15 @@ import pytest
 pytestmark = pytest.mark.no_infrastructure
 
 EMBED_CHAT_PATH = Path("frontend/src/views/EmbedChat.vue")
+EMBED_SEND_PATH = Path("frontend/src/composables/embed/useEmbedSendMessage.ts")
 
 
 def test_embed_chat_has_stream_render_throttling_contract():
-    """验证 EmbedChat.vue 具备流式 requestAnimationFrame 文本缓冲与安全 flush 逻辑。"""
+    """验证 EmbedChat 具备流式 requestAnimationFrame 文本缓冲与安全 flush 逻辑。"""
     assert EMBED_CHAT_PATH.exists(), f"{EMBED_CHAT_PATH} must exist"
-    content = EMBED_CHAT_PATH.read_text(encoding="utf-8")
+    assert EMBED_SEND_PATH.exists(), f"{EMBED_SEND_PATH} must exist"
+    assert "useEmbedSendMessage(" in EMBED_CHAT_PATH.read_text(encoding="utf-8")
+    content = EMBED_SEND_PATH.read_text(encoding="utf-8")
 
     # 1. 具备缓冲区变量与 RAF 调度
     assert "pendingContentBuffer" in content

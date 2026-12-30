@@ -96,20 +96,22 @@ def test_run_output_exposes_copy_and_ai_analysis_floaters():
 
 def test_output_analysis_is_sent_after_prefilling_existing_chat_input():
     embed = _source("frontend/src/views/EmbedChat.vue")
+    embed_citations = _source("frontend/src/composables/embed/useEmbedCitationsAndPreview.ts")
     debug = _source("frontend/src/views/AgentDebug.vue")
 
-    for source in (embed, debug):
-        assert "@analyze-output=\"handleAnalyzeCodeOutput\"" in source
-        assert "handleAnalyzeCodeOutput" in source
+    assert "useEmbedCitationsAndPreview(" in embed
+    for view_source, handler_source in ((embed, embed_citations), (debug, debug)):
+        assert "@analyze-output=\"handleAnalyzeCodeOutput\"" in view_source
+        assert "handleAnalyzeCodeOutput" in view_source
         handler = re.search(
-            r"const handleAnalyzeCodeOutput = async \(question: string\) => \{([\s\S]*?)\n\};",
-            source,
+            r"const handleAnalyzeCodeOutput = async \(question: string\) => \{([\s\S]*?)\n  ?\};",
+            handler_source,
         )
         assert handler, "missing code-output analysis handler"
         # 发送方式改为把问题作为 content 直接交给 sendMessage（不再预填输入框后触发）。
         body = handler.group(1)
         assert "canvasVisible.value = false;" in body
-        assert "await sendMessage({ content: question });" in body
+        assert "sendMessage({ content: question });" in body
 
 
 def test_workspace_canvas_preserves_script_metadata_when_normalizing_payload():

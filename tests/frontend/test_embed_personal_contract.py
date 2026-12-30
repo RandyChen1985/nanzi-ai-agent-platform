@@ -46,8 +46,14 @@ def test_view_exists():
 def test_chat_links_here_via_embed_route():
     """对话页的「我的账号」必须指向本页，且走 embed 路由而非门户路由。"""
     chat = CHAT.read_text(encoding="utf-8")
-    m = re.search(r"const runHeaderMoreAccount = \(\) => \{(.*?)\n\};", chat, re.S)
-    assert m, "对话页缺少 runHeaderMoreAccount"
+    header = (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
+    m_header = re.search(r"const runHeaderMoreAccount = \(\) => \{(.*?)\n\};", header, re.S)
+    assert m_header and 'emit("open-account")' in m_header.group(1), (
+        "头部组件缺少 runHeaderMoreAccount 触发 open-account"
+    )
+    assert '@open-account="openEmbedPersonal"' in chat
+    m = re.search(r"const openEmbedPersonal = \(\) => \{(.*?)\n\};", chat, re.S)
+    assert m, "对话页缺少 openEmbedPersonal"
     assert 'router.push({ name: "EmbedPersonal" })' in m.group(1), (
         "对话页未跳转到 /embed/personal"
     )

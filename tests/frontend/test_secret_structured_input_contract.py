@@ -393,7 +393,7 @@ class TestCustomJsonKeyValueEditor:
         source = _read(EDITOR)
         body = source.split("function hydrateRaw(")[1].split("\n}")[0]
         assert "remembered" in body
-        assert "secret: remembered.get(key)" in body
+        assert "remembered.has(key) ? Boolean(remembered.get(key))" in body
 
     def test_row_error_uses_the_same_border_color(self):
         # 与字段错误同一个色号；两套色号叠加时谁生效取决于 CSS 生成顺序

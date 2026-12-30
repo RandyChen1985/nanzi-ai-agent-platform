@@ -62,13 +62,15 @@ def test_task_center_defaults_new_tasks_to_unattended():
 
 def test_chat_surfaces_do_not_persist_or_auto_restore_unattended_mode():
     embed = EMBED_CHAT.read_text(encoding="utf-8")
+    embed_routing = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
     debug = AGENT_DEBUG.read_text(encoding="utf-8")
     cleanup = SESSION_CLEANUP.read_text(encoding="utf-8")
 
+    assert "useEmbedRoutingAndAgents(" in embed
     assert '"ask" | "allow" | "deny" | "unattended"' in embed
     assert '"ask" | "allow" | "deny" | "unattended"' in debug
     # 写入 localStorage 时不能持久化 unattended，避免刷新/换号绕过二次确认
-    assert 'config.approvalMode === "unattended" ? "ask"' in embed
+    assert 'config.approvalMode === "unattended" ? "ask"' in embed_routing
     # onMounted 读到历史缓存中的 unattended 必须回退 ask，不自动恢复
     assert 'if (savedApprovalMode === "ask" || savedApprovalMode === "allow" || savedApprovalMode === "deny")' in embed
     assert 'else if (savedApprovalMode === "unattended")' in embed

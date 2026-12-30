@@ -46,8 +46,13 @@ def test_knowledge_category_shows_live_timer():
 def test_embed_dispatches_agentscope_events_for_process_items():
     """过程事件实时化后，「模型调用: <模型名>」pending 项由该分发器渲染。"""
     embed = _read(EMBED)
+    embed_send = _read(ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts")
+    embed_actions = _read(ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts")
     handlers = _read(SSE_HANDLERS)
 
-    assert embed.count("dispatchAgentscopeStreamEvent(") >= 3, "EmbedChat 的三处流式入口都要分发"
+    assert "useEmbedSendMessage(" in embed
+    assert "useEmbedInteractiveActions(" in embed
+    total = embed_send.count("dispatchAgentscopeStreamEvent(") + embed_actions.count("dispatchAgentscopeStreamEvent(")
+    assert total >= 3, "EmbedChat 的三处流式入口都要分发"
     assert 'case "model_call":' in handlers
     assert "handleModelCallEvent" in handlers

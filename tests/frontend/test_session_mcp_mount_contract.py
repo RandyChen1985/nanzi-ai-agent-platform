@@ -6,6 +6,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CHAT_INPUT = (ROOT / "frontend/src/components/embed/ChatInput.vue").read_text(encoding="utf-8")
 MCP_MENU = (ROOT / "frontend/src/components/embed/McpCascadeMenu.vue").read_text(encoding="utf-8")
 EMBED = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+EMBED_RESOURCE_SCOPE = (ROOT / "frontend/src/composables/embed/useEmbedResourceScope.ts").read_text(encoding="utf-8")
 RESOURCE_SVC = (ROOT / "app/services/conversation_resource_service.py").read_text(encoding="utf-8")
 
 
@@ -40,11 +41,11 @@ def test_embed_chat_persists_mcp_tools_in_resource_scope():
     assert "mcp_tools" in EMBED
     assert "mountMcpToolToSession" in EMBED
     assert "attached-mcp-tool-names" in EMBED
-    assert "'mcp_tools'" in EMBED or '"mcp_tools"' in EMBED
-    assert "toAdd" in EMBED
-    assert "已挂载" in EMBED and "个 MCP 工具" in EMBED
-    assert "toLowerCase() === 'personal'" in EMBED
-    assert "仅可选择个人已发布 MCP" in EMBED
+    assert "'mcp_tools'" in EMBED_RESOURCE_SCOPE or '"mcp_tools"' in EMBED_RESOURCE_SCOPE
+    assert "toAdd" in EMBED_RESOURCE_SCOPE
+    assert "已挂载" in EMBED_RESOURCE_SCOPE and "个 MCP 工具" in EMBED_RESOURCE_SCOPE
+    assert "toLowerCase() === 'personal'" in EMBED_RESOURCE_SCOPE or 'toLowerCase() === "personal"' in EMBED_RESOURCE_SCOPE
+    assert "仅可选择个人已发布 MCP" in EMBED_RESOURCE_SCOPE
 
 
 def test_conversation_resource_service_supports_mcp_tools():

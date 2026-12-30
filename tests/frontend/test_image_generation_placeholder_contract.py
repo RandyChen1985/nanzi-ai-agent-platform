@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 UTIL = ROOT / "frontend/src/utils/imageGenerationPlaceholder.ts"
 COMPONENT = ROOT / "frontend/src/components/chat/ImageGenerationPlaceholder.vue"
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_AGENT_MSG = ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue"
 PROBE = ROOT / "tests/frontend/image_generation_placeholder_probe.cjs"
 
 
@@ -161,7 +162,8 @@ def test_placeholder_recognises_tool_from_title():
 
 def test_placeholder_is_wired_into_the_message_stream():
     """接在时间线下方、正文上方：与最终图片位置一致，图落地不会来回跳。"""
-    source = _read(EMBED_CHAT)
+    assert "<EmbedAgentMessage" in _read(EMBED_CHAT)
+    source = _read(EMBED_AGENT_MSG)
     assert 'import ImageGenerationPlaceholder from "@/components/chat/ImageGenerationPlaceholder.vue";' in source
     assert 'import { resolveImagePlaceholder } from "@/utils/imageGenerationPlaceholder";' in source
 
@@ -179,7 +181,8 @@ def test_placeholder_is_wired_into_the_message_stream():
 
 def test_placeholder_hidden_while_waiting_for_permission():
     """等用户批准工具权限时，工具根本没开始跑：这时候不能写「正在绘制」。"""
-    source = _read(EMBED_CHAT)
+    assert "<EmbedAgentMessage" in _read(EMBED_CHAT)
+    source = _read(EMBED_AGENT_MSG)
     helper_at = source.index("const imagePlaceholderFor")
     helper = source[helper_at : helper_at + 500]
     assert "pendingPermission" in helper, "权限卡在的时候必须先让位"

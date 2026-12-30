@@ -158,6 +158,7 @@ https://github.com/user-attachments/assets/f9635413-3102-4388-869d-53e1b3fefd0b
 | [CHAT_FLOW.md](architech/design/chat/CHAT_FLOW.md)                                                                                          | 聊天端到端流程                                                 |
 | [PROMPT_LAYERS.md](architech/design/chat/PROMPT_LAYERS.md)                                                                                  | 提示词分层与注入                                               |
 | [AGENT_ROUTING_DESIGN.md](architech/design/AGENT_ROUTING_DESIGN.md)                                                                         | 智能委派与专家直选设计                                         |
+| [EMBEDCHAT_ARCHITECTURE.md](architech/design/EMBEDCHAT_ARCHITECTURE.md)                                                                     | EmbedChat 前端架构、组件与 composable 索引                     |
 | [mcp-business-integration-authentication-design.md](architech/design/mcp-business-integration-authentication-design.md)                     | MCP 业务集成认证总体架构、安全策略与调用流程                   |
 | [mcp-platform-inbound-service-design.md](architech/design/mcp-platform-inbound-service-design.md)                                           | NanZi 平台级 MCP 对外服务、OAuth2 授权、管理页与元数据方法方案 |
 | [api_integration_guide.md](docs/md/api_integration_guide.md)                                                                                | 服务端 V1 API 集成（Chat Completions、智能体直连）             |

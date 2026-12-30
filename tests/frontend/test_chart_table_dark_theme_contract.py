@@ -31,7 +31,9 @@ def _read(path: Path) -> str:
 
 def test_embedded_markdown_zebra_stripe_has_dark_variant():
     """深色斑马纹必须显式声明，否则偶数行会退回亮色底。"""
-    source = _read(EMBED_CHAT)
+    embed = _read(EMBED_CHAT)
+    assert 'src="@/styles/embedChatMarkdown.css"' in embed
+    source = _read(FRONTEND_SRC / "styles/embedChatMarkdown.css")
     assert ".dark :deep(.markdown-body tbody tr:nth-child(even))" in source
     assert ".dark :deep(.markdown-body tbody tr:hover)" in source
     # 亮色规则必须保留（浅色模式不受影响）

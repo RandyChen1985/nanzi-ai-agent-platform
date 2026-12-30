@@ -43,7 +43,7 @@ def test_browser_panel_explains_screenshot_surface_and_hides_internal_targets():
     assert "远程页面截图" in source
     assert "不是网页本体" in source
     assert "点击、滚轮、键盘会转发到远程浏览器" in source
-    assert "每 5 秒自动刷新" in source
+    assert "每 3 秒自动刷新" in source
     # 人工接管 / 验证码 / 手动暂停等"刷新暂停"状态下必须保留手动拉取一次画面的入口
     assert "⟳ 刷新画面" in source
     assert "controlOwner === 'human' || captchaDetected || autoRefreshPaused" in source
@@ -132,36 +132,46 @@ def test_browser_panel_exposes_human_handoff_refresh_and_captcha_state():
 
 def test_embed_chat_contains_browser_panel_toggle_and_session_binding():
     source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    browser_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
     assert "BrowserPanel" in source
-    assert "/api/v1/chat/browser/sessions/open" in source
-    assert "browser_session_id" in source
+    assert "useEmbedBrowserPanel(" in source
+    assert "useEmbedSendMessage(" in source
+    assert "/api/v1/chat/browser/sessions/open" in browser_source
+    assert "browser_session_id" in send_source
     assert "browserViewerToken" in source
-    assert "browser_session" in source
+    assert "browser_session" in send_source
     assert "v-model:pinned=\"browserPinned\"" in source
     assert "v-model:panel-width=\"browserPanelWidthReactive\"" in source
-    assert 'const browserApprovalMode = ref<BrowserApprovalMode>("autopilot")' in source
+    assert 'const browserApprovalMode = ref<BrowserApprovalMode>("autopilot")' in browser_source
     assert '@close-session="closeBrowserSession"' in source
-    assert "const closeBrowserSession = async" in source
-    assert "axios.delete" in source
+    assert "const closeBrowserSession = async" in browser_source
+    assert "axios.delete" in browser_source
 
 
 def test_browser_panel_opens_immediately_with_loading_stages_and_reuses_viewer_session():
     panel = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    browser_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
 
     assert "loading" in panel
     assert "正在准备服务端浏览器" in panel
     assert "正在连接实时画面" in panel
     assert "snapshotRequestInFlight" in panel
-    assert "if (snapshotRequestInFlight.value) return" in panel
+    # 在途请求仍阻止并发取帧；事件驱动调用（queueIfBusy）只标记一帧待补，不并发发送
+    assert "if (snapshotRequestInFlight.value) {" in panel
+    assert "if (queueIfBusy) {" in panel
+    assert "snapshotRequestPending = true;" in panel
+    assert "useEmbedBrowserPanel(" in embed
     assert "browserPanelOpening" in embed
-    assert "browserPanelVisible.value = true" in embed
-    assert "browserSessionId.value && browserViewerToken.value" in embed
+    assert "browserPanelVisible.value = true" in browser_source
+    assert "browserSessionId.value && browserViewerToken.value" in browser_source
 
 
 def test_browser_panel_keeps_open_and_exposes_environment_retry_after_open_failure():
     panel = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    browser_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
 
     assert "environmentError?: string | null" in panel
     assert "environmentError" in panel
@@ -183,9 +193,10 @@ def test_browser_panel_keeps_open_and_exposes_environment_retry_after_open_failu
     assert ":environment-error=\"browserEnvironmentError\"" in embed
     assert '@retry="openBrowserPanel"' in embed
     # 环境未就绪由后端的 X-Browser-Error 标记判定，不再仅凭 503 就展示安装引导
-    assert "environment_not_ready" in embed
-    assert "x-browser-error" in embed
-    assert "browserPanelVisible.value = true;" in embed.split("} catch", 1)[1].split("} finally", 1)[0]
+    assert "environment_not_ready" in browser_source
+    assert "x-browser-error" in browser_source
+    open_block = browser_source.split("const openBrowserPanel = async () => {", 1)[1]
+    assert "browserPanelVisible.value = true;" in open_block.split("} catch", 1)[1].split("} finally", 1)[0]
 
 
 def test_browser_panel_does_not_request_duplicate_initial_snapshot_and_reports_disconnect():
@@ -194,42 +205,58 @@ def test_browser_panel_does_not_request_duplicate_initial_snapshot_and_reports_d
 
     assert "client.send(JSON.stringify({ type: 'snapshot' }));" not in on_open
     assert "if (socket.value !== client) return;" in on_open
-    assert "BROWSER_PANEL_REFRESH_INTERVAL_MS = 5000" in source
-    # 轮询间隔改为自适应：空闲 5s，AI 有动作时临时提频。间隔统一由 currentPollIntervalMs() 决定，
+    assert "BROWSER_PANEL_REFRESH_INTERVAL_MS = 3000" in source
+    # 轮询间隔改为自适应：空闲 3s，AI 有动作时临时提频。间隔统一由 currentPollIntervalMs() 决定，
     # 因此不再直接以固定常量建定时器。
-    assert "setInterval(requestSnapshot, currentPollIntervalMs())" in source
+    assert "setInterval(() => requestSnapshot(), currentPollIntervalMs())" in source
     assert "浏览器连接已断开" in source
 
 
 def test_browser_panel_ignores_stale_socket_events_and_token_attachment_respects_open_generation():
     panel = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    browser_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
     assert "if (socket.value !== client) return" in panel
-    assert "openingGeneration?: number" in embed
-    assert "openingGeneration !== undefined && openingGeneration !== browserOpenGeneration" in embed
-    assert "const openingGeneration = browserOpenGeneration;" in embed
+    assert "useEmbedBrowserPanel(" in embed
+    assert "openingGeneration?: number" in browser_source
+    assert "openingGeneration !== undefined && openingGeneration !== browserOpenGeneration" in browser_source
+    assert "getBrowserOpenGeneration," in embed
+    assert "const openingGeneration = options.getBrowserOpenGeneration();" in send_source
     # session_id 现在在传入 attachBrowserSession 前先 trim 归一化。
-    assert "String(data.session_id || \"\").trim()" in embed
-    assert "data.approval_mode," in embed
-    assert "openingGeneration," in embed
+    assert "String(data.session_id || \"\").trim()" in send_source
+    assert "data.approval_mode," in send_source
+    assert "openingGeneration," in send_source
 
 
 def test_browser_panel_refreshes_after_ai_browser_action_without_short_polling():
     panel = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
     assert "refreshSignal?: number" in panel
     assert "watch(() => props.refreshSignal" in panel
     assert ":refresh-signal=\"browserRefreshSignal\"" in embed
-    assert "data.type === \"browser_refresh\"" in embed
+    assert "useEmbedSendMessage(" in embed
+    assert "data.type === \"browser_refresh\"" in send_source
 
 
 def test_browser_refresh_event_auto_opens_panel_if_closed():
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
-    assert "data.type === \"browser_refresh\"" in embed
-    assert "!browserPanelVisible.value || browserSessionId.value !== targetSessionId" in embed
-    assert "attachBrowserSession(" in embed
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed
+    assert "data.type === \"browser_refresh\"" in send_source
+    assert "!options.browserPanelVisible.value" in send_source
+    assert "options.browserSessionId.value !== targetSessionId" in send_source
+    refresh_idx = send_source.index('data.type === "browser_refresh"')
+    refresh_region = " ".join(send_source[refresh_idx : refresh_idx + 900].split())
+    assert (
+        "if ( !options.browserPanelVisible.value "
+        "|| options.browserSessionId.value !== targetSessionId ) {"
+        in refresh_region
+    ), "自动唤醒面板的条件必须保留「面板未开或会话不一致」的或关系"
+    assert "options.attachBrowserSession(" in send_source
 
 
 def test_browser_panel_normalizes_protocol_less_navigation_addresses():
@@ -405,12 +432,19 @@ def test_browser_panel_install_logs_auto_scroll():
 
 
 def test_browser_panel_auth_credentials_contract():
-    chat_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    chat_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedBrowserPanel(" in embed_source
     assert "const hasValidAuthCredentials = (): boolean =>" in chat_source
-    assert "Boolean(config.token || hasPermission.value || accountInfo.value || currentUser.value)" in chat_source
+    assert "return Boolean(" in chat_source
+    assert "options.config.token" in chat_source
+    assert "options.getHasPermission()" in chat_source
+    assert "options.getAccountInfo()" in chat_source
+    assert "options.getCurrentUser()" in chat_source
     assert "!hasValidAuthCredentials()" in chat_source
-    assert "browserEnvironmentError.value = detail ||" in chat_source
+    assert "browserEnvironmentError.value =" in chat_source
+    assert "detail ||" in chat_source
 
 
 
@@ -495,8 +529,10 @@ def test_browser_panel_hides_solving_hud_when_human_takes_over():
 
 def test_browser_panel_env_notice_requires_backend_flag():
     """只有后端明确标记"环境未就绪"时才展示安装引导；普通 503 必须按真实错误提示。"""
-    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedBrowserPanel(" in embed_source
     assert "environment_not_ready" in source
     assert "x-browser-error" in source
     # 不能再仅凭 503 就把任何错误当成"运行环境未就绪"
@@ -581,7 +617,9 @@ def test_browser_open_conflict_message_is_not_duplicated():
 
 def test_embed_chat_auto_retries_browser_open_on_conflict():
     """409 是「几秒后自愈」的忙碌冲突：前端应自动重开面板，而不是让用户手动再点一次。"""
-    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
+    assert "useEmbedBrowserPanel(" in embed_source
     assert "browserOpenConflictRetries" in source
     assert "status === 409" in source
 
@@ -627,7 +665,7 @@ def test_browser_panel_honours_external_refresh_signal_during_human_control():
     assert "controlOwner.value === 'human'" not in block, (
         "外部刷新信号不应因人工接管而被丢弃"
     )
-    assert "requestSnapshot()" in block
+    assert "requestSnapshotThrottled()" in block
 
 
 def test_browser_panel_pauses_polling_while_tab_hidden():
@@ -657,13 +695,13 @@ def test_browser_panel_pauses_polling_while_tab_hidden():
 def test_browser_panel_uses_active_burst_interval_after_ai_actions():
     """AI 一动就把画面节奏提上来，但必须是有界窗口，且不得反复重建定时器。
 
-    固定 5 秒最尴尬的地方是"最该看的那一刻反而最慢"：AI 刚点击/跳转，用户正盯着
+    固定轮询最尴尬的地方是"最该看的那一刻反而最慢"：AI 刚点击/跳转，用户正盯着
     面板，却要等满一整个周期。这里在 ai_action 后开一个 10 秒活跃窗口、间隔降到
-    1.2 秒，窗口结束自动降回 5 秒。
+    0.8 秒，窗口结束自动降回 3 秒。
     """
     source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
 
-    assert "const BROWSER_PANEL_ACTIVE_INTERVAL_MS = 1200;" in source
+    assert "const BROWSER_PANEL_ACTIVE_INTERVAL_MS = 800;" in source
     assert "const BROWSER_PANEL_ACTIVE_BURST_MS = 10000;" in source
     assert "const currentPollIntervalMs = () =>" in source
     assert "const enterActiveBurst = () =>" in source
@@ -686,6 +724,58 @@ def test_browser_panel_uses_active_burst_interval_after_ai_actions():
     )
 
 
+def test_browser_panel_triggers_immediate_throttled_snapshot_on_ai_action():
+    """AI 动作事件应立即触发画面刷新（带最小间隔节流），不必干等下一个轮询周期。"""
+    source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
+
+    # 空闲节奏 3s、活跃节奏 800ms、人工交互补帧 350ms；全部比原来更跟手
+    assert "const BROWSER_PANEL_REFRESH_INTERVAL_MS = 3000;" in source
+    assert "const BROWSER_PANEL_ACTIVE_INTERVAL_MS = 800;" in source
+    assert "const INTERACTION_SNAPSHOT_DELAY_MS = 350;" in source
+    assert "const SNAPSHOT_EVENT_MIN_GAP_MS = 300;" in source
+    assert "const requestSnapshotThrottled = () =>" in source
+    assert "const isAutoSnapshotPaused = () =>" in source
+    assert "let snapshotRequestPending = false;" in source
+    assert "const flushPendingSnapshotRequest = () =>" in source
+
+    # ai_action 到达时立即触发（动作开始与结束都要追帧）
+    ai_action_block = source.split("} else if (payload.type === 'ai_action') {", 1)[1][:1200]
+    assert ai_action_block.count("requestSnapshotThrottled();") >= 2
+    assert "if (!isAutoSnapshotPaused()) {" in ai_action_block
+
+    # 在途请求期间到来的刷新需求不能丢：标记 pending，当前帧回来后立刻补一帧
+    request_block = source.split("const requestSnapshot = (", 1)[1].split("\n};", 1)[0]
+    assert "queueIfBusy = false" in request_block
+    assert "if (queueIfBusy) {" in request_block
+    assert "snapshotRequestPending = true;" in request_block
+    # 真正发起/排队取帧后要清掉挂起的节流定时器，避免同一窗口再发一帧
+    assert "stopSnapshotThrottle();" in request_block
+    assert "lastSnapshotRequestAt = Date.now();" in request_block
+    snapshot_block = source.split("} else if (payload.type === 'snapshot' && payload.snapshot) {", 1)[1]
+    snapshot_block = snapshot_block.split("} else if (payload.type === 'error') {", 1)[0]
+    assert "flushPendingSnapshotRequest();" in snapshot_block
+    flush_block = source.split("const flushPendingSnapshotRequest = () => {", 1)[1].split("\n};", 1)[0]
+    assert "isAutoSnapshotPaused()" in flush_block
+
+    # 手动刷新按钮必须显式排队；轮询与验证码探针走默认不排队
+    assert '@click="requestSnapshot(true)"' in source
+    assert "setInterval(() => requestSnapshot(), currentPollIntervalMs())" in source
+    probe_block = source.split("const startCaptchaResultProbe = () => {", 1)[1].split("\n};", 1)[0]
+    assert "requestSnapshot();" in probe_block
+    assert "requestSnapshot(true)" not in probe_block
+
+    # error / 断连 / 关闭三条路径都要清理待补帧标记与节流定时器
+    error_block = source.split("} else if (payload.type === 'error') {", 1)[1].split("client.onerror", 1)[0]
+    assert "snapshotRequestPending = false;" in error_block
+    assert "stopSnapshotThrottle();" in error_block
+    onclose_block = source.split("client.onclose = () => {", 1)[1].split("\n  };", 1)[0]
+    assert "snapshotRequestPending = false;" in onclose_block
+    assert "stopSnapshotThrottle();" in onclose_block
+    close_socket_block = source.split("const closeSocket = () => {", 1)[1].split("\n};", 1)[0]
+    assert "snapshotRequestPending = false;" in close_socket_block
+    assert "stopSnapshotThrottle();" in close_socket_block
+
+
 def test_browser_panel_stops_probe_and_resumes_polling_after_captcha_resolves():
     """人工通过验证码收到正常帧后，必须停止验证码追帧探针、恢复自动刷新并给出明确提示。"""
     source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
@@ -701,10 +791,62 @@ def test_browser_panel_stops_probe_and_resumes_polling_after_captcha_resolves():
 
 def test_embed_chat_attach_browser_session_is_idempotent_for_same_open_session():
     """提前推送与工具结束兜底会发两次同会话 browser_session，前端必须复用现有连接不重申 token。"""
-    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
+    assert "useEmbedBrowserPanel(" in embed_source
 
-    attach_block = source.split("const attachBrowserSession = async (", 1)[1].split("const BROWSER_OPEN_CONFLICT_MAX_RETRIES", 1)[0]
+    attach_block = source.split("const attachBrowserSession = async (", 1)[1].split("const openBrowserPanel = async", 1)[0]
     assert "browserSessionId.value === sessionId" in attach_block
     assert "browserViewerToken.value" in attach_block
     assert "browserPanelVisible.value" in attach_block
     assert "attachingBrowserSession" in attach_block, "飞行中的同会话附着请求也应去重复用"
+
+
+def test_browser_panel_immediate_snapshot_respects_pause_hidden_and_interaction_guards():
+    """即时追帧与节流定时器不得绕过暂停自动刷新 / 标签页隐藏 / 人工操作中 / 人工验证码四类停刷条件。"""
+    source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
+
+    helper = source.split("const isAutoSnapshotPaused = () =>", 1)[1].split(";", 1)[0]
+    assert "autoRefreshPaused.value" in helper
+    assert "interactionInProgress.value" in helper
+    assert "pageHidden" in helper
+    assert "captchaDetected.value && controlOwner.value === 'human'" in helper
+    throttled = source.split("const requestSnapshotThrottled = () => {", 1)[1].split("\n};", 1)[0]
+    assert "isAutoSnapshotPaused()" in throttled
+    # 到点后重新走同一入口，重新评估停刷态与最小间隔，避免双发
+    assert "requestSnapshotThrottled();" in throttled
+    hidden_block = source.split("const handleVisibilityChange = () => {", 1)[1].split("\n};", 1)[0]
+    assert "stopSnapshotThrottle();" in hidden_block
+    assert "snapshotRequestPending = false;" in hidden_block
+    pause_auto = source.split("const pauseAutoRefresh = () => {", 1)[1].split("\n};", 1)[0]
+    assert "stopSnapshotThrottle();" in pause_auto
+    assert "snapshotRequestPending = false;" in pause_auto
+    pause_interaction = source.split("const pauseForInteraction = () => {", 1)[1].split("\n};", 1)[0]
+    assert "stopSnapshotThrottle();" in pause_interaction
+    assert "snapshotRequestPending = false;" in pause_interaction
+    captcha_branch = source.split("} else if (payload.type === 'captcha') {", 1)[1][:900]
+    assert "stopSnapshotThrottle();" in captcha_branch
+    assert "snapshotRequestPending = false;" in captcha_branch
+    captcha_snapshot_block = source.split("if (payload.snapshot.page_state === 'captcha') {", 1)[1][:500]
+    assert "stopSnapshotThrottle();" in captcha_snapshot_block
+    assert "snapshotRequestPending = false;" in captcha_snapshot_block
+
+
+def test_browser_panel_snapshot_in_flight_has_timeout_fallback():
+    """某次取帧请求无响应时前端必须超时自恢复，否则 in-flight 会永久挡住后续轮询。"""
+    source = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
+
+    assert "const SNAPSHOT_REQUEST_TIMEOUT_MS = 12000;" in source
+    assert "const clearSnapshotRequestTimeout = () => {" in source
+    request_block = source.split("const requestSnapshot = (", 1)[1].split("\n};", 1)[0]
+    assert "snapshotRequestTimeoutTimer = setTimeout(" in request_block
+    assert "if (!snapshotRequestInFlight.value) return;" in request_block
+    snapshot_block = source.split("} else if (payload.type === 'snapshot' && payload.snapshot) {", 1)[1]
+    snapshot_block = snapshot_block.split("} else if (payload.type === 'error') {", 1)[0]
+    assert "clearSnapshotRequestTimeout();" in snapshot_block
+    error_block = source.split("} else if (payload.type === 'error') {", 1)[1].split("client.onerror", 1)[0]
+    assert "clearSnapshotRequestTimeout();" in error_block
+    onclose_block = source.split("client.onclose = () => {", 1)[1].split("\n  };", 1)[0]
+    assert "clearSnapshotRequestTimeout();" in onclose_block
+    close_socket_block = source.split("const closeSocket = () => {", 1)[1].split("\n};", 1)[0]
+    assert "clearSnapshotRequestTimeout();" in close_socket_block

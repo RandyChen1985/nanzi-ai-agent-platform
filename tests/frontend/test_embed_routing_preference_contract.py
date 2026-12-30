@@ -13,8 +13,10 @@ SETTINGS = ROOT / "frontend/src/components/embed/ChatSettings.vue"
 
 
 def test_embed_loads_and_saves_user_routing_preference_through_redis_api():
-    source = EMBED.read_text(encoding="utf-8")
+    embed_source = EMBED.read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedRoutingAndAgents(" in embed_source
     assert "fetchUserPortalPreferences" in source
     assert "/api/portal/portal-prefs" in source
     assert "/api/portal/portal-prefs/routing" in source
@@ -92,7 +94,8 @@ def test_routing_mode_help_text_explains_latency_and_delegation():
 
 
 def test_unconfigured_routing_defaults_to_auto_without_selecting_main():
-    source = EMBED.read_text(encoding="utf-8")
+    assert "useEmbedRoutingAndAgents(" in EMBED.read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
 
     preference_segment = source.split("const saved = savedRoutingPreference.value", 1)[1].split(
         "// 自动应用当前激活智能体推荐的排版风格", 1
@@ -107,11 +110,13 @@ def test_unconfigured_routing_defaults_to_auto_without_selecting_main():
 
 def test_integration_agent_lock_covers_all_host_entry_points():
     source = EMBED.read_text(encoding="utf-8")
+    auth_source = (ROOT / "frontend/src/composables/embed/useEmbedAuth.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedAuth(" in source
     assert "integrationAgentLockId" in source
     assert "applyIntegrationAgentLock" in source
     assert "data.agent_id" in source
-    assert "sessionData.agent_id" in source
+    assert "sessionData.agent_id" in auth_source
     assert "isRoutingSettingsLocked" in source
     assert ':routing-locked="isRoutingSettingsLocked"' in source
 
@@ -121,12 +126,13 @@ def test_integration_agent_lock_covers_all_host_entry_points():
     assert "applyIntegrationAgentLock(agentId)" in init_segment
     assert "switchToExpert(agentId)" not in init_segment
 
-    ticket_segment = source.split("const exchangeTicketAndApply", 1)[1].split("const postInitSuccess", 1)[0]
-    assert "applyIntegrationAgentLock(sessionData.agent_id)" in ticket_segment
+    ticket_segment = auth_source.split("const exchangeTicketAndApply", 1)[1].split("const postInitSuccess", 1)[0]
+    assert "options.applyIntegrationAgentLock(sessionData.agent_id)" in ticket_segment
 
 
 def test_locked_agent_does_not_persist_as_user_default():
-    source = EMBED.read_text(encoding="utf-8")
+    assert "useEmbedRoutingAndAgents(" in EMBED.read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
 
     assert "if (isRoutingSettingsLocked.value) return" in source
     assert 'axios.put("/api/portal/portal-prefs/routing"' in source

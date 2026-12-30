@@ -46,12 +46,14 @@ def test_member_count_null_and_zero_are_not_the_same_copy():
 
 def test_embed_mounts_banner_and_remembers_dismiss_per_agent():
     embed = _read(EMBED)
+    routing = _read(ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    assert "useEmbedRoutingAndAgents(" in embed
     assert 'import TeamLeadBanner from "@/components/chat/TeamLeadBanner.vue"' in embed
     assert "showTeamLeadBanner" in embed
     # 数据来源：允许列表里的智能体对象，团身份挂在智能体上
-    assert "is_expert_team_lead === true" in embed
-    assert "team_name" in embed
-    assert "team_member_count" in embed
+    assert "is_expert_team_lead === true" in routing
+    assert "team_name" in routing
+    assert "team_member_count" in routing
     # 按智能体记关闭状态
     assert "teamLeadBannerDismissedAgentId" in embed
     assert "@dismiss=\"teamLeadBannerDismissedAgentId = teamLeadAgentId\"" in embed

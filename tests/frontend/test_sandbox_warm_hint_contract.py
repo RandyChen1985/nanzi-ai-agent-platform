@@ -116,7 +116,9 @@ def test_auto_warm_timeout_still_notifies():
 
 def test_bash_lazy_start_ready_uses_bubble_on_desktop():
     """关闭自动预热后执行 Bash：拉起完成在桌面端也走气泡，移动端仍 toast。"""
-    page = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    page = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed
 
     # 原 toast 已替换为气泡调用
     assert 'showToast("沙箱环境已就绪，正在执行命令…", "success")' not in page
@@ -124,8 +126,8 @@ def test_bash_lazy_start_ready_uses_bubble_on_desktop():
     assert 'title: "沙箱已就绪"' in page
     assert 'subtitle: "正在执行命令，点这里查看运行状态"' in page
     # 拉起中/失败仍是 toast（过程与错误需要即时反馈）
-    assert 'showToast("正在拉起沙箱运行环境…", "info")' in page
-    assert 'showToast(data.error_reason || "沙箱环境启动失败", "error")' in page
+    assert 'options.showToast("正在拉起沙箱运行环境…", "info")' in page
+    assert 'options.showToast(data.error_reason || "沙箱环境启动失败", "error")' in page
 
 
 def test_ensure_requests_carry_session_agent_hint():

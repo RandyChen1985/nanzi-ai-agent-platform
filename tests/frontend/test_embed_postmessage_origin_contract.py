@@ -47,8 +47,10 @@ def test_host_trust_matrix_via_node():
 
 
 def test_embed_chat_rejects_messages_before_reading_payload():
-    src = _src(EMBED_CHAT)
-    assert "from '@/utils/embedHostTrust'" in src
+    embed_src = _src(EMBED_CHAT)
+    assert "useEmbedHostBridge(" in embed_src
+    src = _src(ROOT / "frontend/src/composables/embed/useEmbedHostBridge.ts")
+    assert 'from "@/utils/embedHostTrust"' in src
     assert "evaluateHostMessageTrust({" in src
     assert "resolveHostTargetOrigin({" in src
 
@@ -59,8 +61,9 @@ def test_embed_chat_rejects_messages_before_reading_payload():
     assert guard_pos < payload_pos, "来源校验必须在读取 event.data 之前"
 
     # 发送侧不得再用通配 origin：INIT_SUCCESS 里带着用户名/用户 ID
-    assert '"*"' not in src, "EmbedChat 不应再出现通配 postMessage 目标"
-    assert "},\n    resolveHostTargetOrigin({" in src
+    assert '"*"' not in embed_src, "EmbedChat 不应再出现通配 postMessage 目标"
+    assert '"*"' not in src, "useEmbedHostBridge 不应再出现通配 postMessage 目标"
+    assert "},\n      resolveHostTargetOrigin({" in src
 
 
 def test_embed_personal_rejects_messages_and_targets_known_origin():

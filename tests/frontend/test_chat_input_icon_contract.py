@@ -44,8 +44,12 @@ def test_smart_delegation_uses_group_icon() -> None:
 def test_system_shortcuts_render_icons_separately_from_labels() -> None:
     chat_input = CHAT_INPUT.read_text(encoding="utf-8")
     embed_chat = EMBED_CHAT.read_text(encoding="utf-8")
+    embed_slash = (
+        Path(__file__).parents[2] / "frontend/src/composables/embed/useEmbedSlashCommands.ts"
+    ).read_text(encoding="utf-8")
     agent_debug = AGENT_DEBUG.read_text(encoding="utf-8")
-    system_commands = embed_chat.split("const SYSTEM_SLASH_COMMANDS = [", 1)[1].split("];", 1)[0]
+    assert "useEmbedSlashCommands(" in embed_chat
+    system_commands = embed_slash.split("export const SYSTEM_SLASH_COMMANDS = [", 1)[1].split("];", 1)[0]
     agent_debug_commands = agent_debug.split("const SYSTEM_SLASH_COMMANDS = [", 1)[1].split("];", 1)[0]
 
     assert "const getSystemCommandIcon" in chat_input
@@ -57,12 +61,16 @@ def test_system_shortcuts_render_icons_separately_from_labels() -> None:
 
 
 def test_collapsed_shortcuts_hint_uses_svg_lightning_icon() -> None:
-    source = EMBED_CHAT.read_text(encoding="utf-8")
+    embed = EMBED_CHAT.read_text(encoding="utf-8")
+    header = (
+        Path(__file__).parents[2] / "frontend/src/components/embed/EmbedChatHeader.vue"
+    ).read_text(encoding="utf-8")
 
-    assert "import { CommandLineIcon } from \"@heroicons/vue/24/outline\";" in source
-    assert '<CommandLineIcon class="h-4 w-4 shrink-0 text-white"' in source
-    assert "<BoltIcon" not in source
-    assert 'aria-hidden="true">⚡️</span>' not in source
+    assert "<EmbedChatHeader" in embed
+    assert "import { CommandLineIcon } from \"@heroicons/vue/24/outline\";" in header
+    assert '<CommandLineIcon class="h-4 w-4 shrink-0 text-white"' in header
+    assert "<BoltIcon" not in header
+    assert 'aria-hidden="true">⚡️</span>' not in header
 
 
 def test_agent_cards_use_svg_for_default_avatars_but_keep_custom_avatar_urls() -> None:
@@ -145,11 +153,13 @@ def test_multimodal_model_badges_use_svg_icons() -> None:
 def test_ai_message_actions_have_larger_desktop_hit_areas() -> None:
     source = MESSAGE_ACTION_MENUS.read_text(encoding="utf-8")
     embed_chat = EMBED_CHAT.read_text(encoding="utf-8")
+    embed_agent_msg = (Path(__file__).parents[2] / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
 
+    assert "<EmbedAgentMessage" in embed_chat
     assert "class=\"flex shrink-0 items-center gap-1.5\"" in source
     assert "min-h-8" in source
     assert "text-[11px]" in source
-    assert "class=\"w-3.5 h-3.5\"" in embed_chat
+    assert "class=\"w-3.5 h-3.5\"" in embed_agent_msg
     # AI 操作按钮已抽到 MessageActionMenus，命中区从 p-2 改为统一的 28x28（h-7 w-7）图标按钮。
     assert "flex h-7 w-7 shrink-0 items-center justify-center rounded-md" in source
 
@@ -168,7 +178,11 @@ def test_report_dataset_resolution_guards_indexed_value() -> None:
 
 
 def test_edit_report_form_keeps_dataset_name() -> None:
-    source = EMBED_CHAT.read_text(encoding="utf-8")
-    edit_block = source.split("const openEditReportModal", 1)[1].split("const closeSavedReportEditor", 1)[0]
+    embed_source = EMBED_CHAT.read_text(encoding="utf-8")
+    assert "useEmbedSavedReport" in embed_source
+    saved_report_source = (
+        Path(__file__).parents[2] / "frontend/src/composables/embed/useEmbedSavedReport.ts"
+    ).read_text(encoding="utf-8")
+    edit_block = saved_report_source.split("const openEditReportModal", 1)[1].split("const closeSavedReportEditor", 1)[0]
 
-    assert "dataset_name: report.dataset_name || ''" in edit_block
+    assert "dataset_name: report.dataset_name || ''" in edit_block or 'dataset_name: report.dataset_name || ""' in edit_block

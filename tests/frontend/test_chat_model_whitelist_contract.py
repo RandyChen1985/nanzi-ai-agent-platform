@@ -33,13 +33,16 @@ def test_embed_chat_uses_chat_scoped_candidates_only():
     下拉第一项固定是「使用默认模型」（不覆盖 = 跟随智能体/平台默认），单列一份是重复的，
     因此接线里不应再出现 published_model_name / agentDefaultModel / isAgentDefault。
     """
-    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedRoutingAndAgents(" in embed
     assert "resolveChatModelSwitch" in source
     assert "listAvailableForChat" in source
-    assert "published_model_name" not in source
-    assert "agentDefaultModel" not in source
-    assert "isAgentDefault" not in source
+    for retired_source in (embed, source):
+        assert "published_model_name" not in retired_source
+        assert "agentDefaultModel" not in retired_source
+        assert "isAgentDefault" not in retired_source
 
 
 def test_permission_model_page_supports_search():
@@ -64,9 +67,11 @@ def test_chat_rejection_copy_is_wired_on_both_sides():
     """后端 detail 与前端 403 判定共用同一文案子串——改文案会同时红，不会静默失效。"""
     chat = (ROOT / "app/api/v1/endpoints/chat.py").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
     assert "该模型不在你的可用范围内" in chat
-    assert 'errorMessage.includes("可用范围")' in embed
+    assert "useEmbedSendMessage(" in embed
+    assert 'errorMessage.includes("可用范围")' in embed_send
 
 
 def test_switch_visibility_no_longer_depends_on_agent_selection():

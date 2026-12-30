@@ -20,6 +20,9 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_INTERACTIVE = ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts"
+EMBED_RECOVERY = ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts"
+EMBED_SEND = ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts"
 pytestmark = pytest.mark.no_infrastructure
 
 RESUME_SIGNATURES = (
@@ -33,6 +36,32 @@ def _source() -> str:
     return EMBED_CHAT.read_text(encoding="utf-8")
 
 
+def _interactive_source() -> str:
+    return EMBED_INTERACTIVE.read_text(encoding="utf-8")
+
+
+def _recovery_source() -> str:
+    return EMBED_RECOVERY.read_text(encoding="utf-8")
+
+
+def _send_source() -> str:
+    return EMBED_SEND.read_text(encoding="utf-8")
+
+
+def _interactive_fn_body(signature: str) -> str:
+    source = _interactive_source()
+    start = source.index(signature)
+    end = source.index("\n  };", start)
+    return source[start:end]
+
+
+def _recovery_fn_body(signature: str) -> str:
+    source = _recovery_source()
+    start = source.index(signature)
+    end = source.index("\n  };", start)
+    return source[start:end]
+
+
 def _top_level_body(signature: str) -> str:
     """取一个顶层 `const xxx = ...` 的函数体（到顶格的 `};` 为止）。"""
     source = _source()
@@ -42,21 +71,21 @@ def _top_level_body(signature: str) -> str:
 
 
 def _recovery_loop_body() -> str:
-    """取 `scheduleRunRecoverySync` 里「闸门 + 启动续显」的那段（onMounted 内）。"""
-    source = _source()
+    """取 `scheduleRunRecoverySync` 里「闸门 + 启动续显」的那段（mountRunRecoveryLoop 内）。"""
+    source = _recovery_source()
     start = source.index("const scheduleRunRecoverySync = () => {")
     end = source.index("runRecoveryTimer = setTimeout(async () => {", start)
     return source[start:end]
 
 
 def _replay_schedule_body() -> str:
-    source = _source()
+    source = _recovery_source()
     start = source.index("const scheduleStreamReplay = () => {")
-    return source[start : source.index("const {", start)]
+    return source[start : source.index("let recoveryDraftInFlight", start)]
 
 
 def _poll_body() -> str:
-    source = _source()
+    source = _recovery_source()
     start = source.index("const pollConversationStreamEvents = async () => {")
     return source[start : source.index("/** 只在页面可见时轮询", start)]
 
@@ -68,12 +97,13 @@ def test_recovery_loop_never_starts_replay_while_a_client_stream_is_in_flight():
     「已渲染到哪」无从得知（SSE 帧不带事件序号），此时启动续显只能二选一——重复
     正文，或清掉已渲染内容。
     """
+    assert "useEmbedStreamRecovery(" in _source()
     body = _recovery_loop_body()
-    assert "if (streamInFlight) {" in body
-    assert "if (activeStreamDraft) scheduleStreamReplay();" in body
+    assert "if (options.getStreamInFlight()) {" in body
+    assert "if (options.getActiveStreamDraft()) scheduleStreamReplay();" in body
     # 续显启动必须排在「流在途」闸门之后。
-    assert body.index("if (streamInFlight) {") < body.index(
-        "if (activeStreamDraft) scheduleStreamReplay();"
+    assert body.index("if (options.getStreamInFlight()) {") < body.index(
+        "if (options.getActiveStreamDraft()) scheduleStreamReplay();"
     )
     assert (
         "runRecoveryTimer = setTimeout(scheduleRunRecoverySync, RUN_RECOVERY_SYNC_INTERVAL_MS);"
@@ -89,11 +119,11 @@ def test_schedule_stream_replay_defers_to_a_live_stream_before_touching_timers()
     活动」，从而不增加代次，在途轮询的结果仍会写进草稿。
     """
     body = _replay_schedule_body()
-    assert "if (streamInFlight) {" in body
+    assert "if (options.getStreamInFlight()) {" in body
     assert "stopReplayForLiveStream();" in body
-    assert body.index("if (streamInFlight) {") < body.index("clearStreamReplayTimer();")
+    assert body.index("if (options.getStreamInFlight()) {") < body.index("clearStreamReplayTimer();")
     # 恢复流写出的草稿：续显彻底不碰。
-    assert "if (activeStreamDraft?.resumeOwned) return;" in body
+    assert "if (options.getActiveStreamDraft()?.resumeOwned) return;" in body
 
 
 def test_stopping_replay_for_live_stream_does_not_rewind_the_cursor():
@@ -102,14 +132,14 @@ def test_stopping_replay_for_live_stream_does_not_rewind_the_cursor():
     归零游标会让下次首拉清掉实时流（尤其是不写事件日志的权限确认 / 外部执行恢复流）
     刚写出的正文，再按日志重建——那是内容回退，是比重复更难接受的副作用。
     """
-    body = _top_level_body("const stopReplayForLiveStream = () => {")
+    body = _recovery_fn_body("const stopReplayForLiveStream = () => {")
     assert "clearStreamReplayTimer();" in body
-    assert "streamReplayGeneration += 1;" in body
+    assert "options.bumpStreamReplayGeneration();" in body
     # 无条件自增：让位可能发生在「别人刚清掉定时器、首个轮询仍在途」的窄窗里，
     # 用 timer/primed 做条件会漏掉那批在途结果。
     assert "hadReplayActivity" not in body
     for forbidden in (
-        "streamReplayPrimed = false;",
+        "setStreamReplayPrimed(false)",
         "lastSeq: 0",
         "lastAppliedSeq = 0",
         "maybePersistStreamSnapshot(true);",
@@ -123,37 +153,34 @@ def test_snapshot_persists_and_restores_the_resume_owned_flag():
     刷新是本次修复的核心场景：标记只存在内存里时，重启后首拉会按「只有挂起前事件」
     的日志重建，把快照里恢复流写出的正文换回旧内容。
     """
-    source = _source()
-    persist_start = source.index("const persistStreamSnapshot = (")
-    persist_body = source[persist_start : source.index("\n};", persist_start)]
+    persist_body = _recovery_fn_body("const persistStreamSnapshot = (")
     assert "resumeOwned = false," in persist_body
     assert "resumeOwned," in persist_body
 
-    maybe_body = _top_level_body("const maybePersistStreamSnapshot = (force = false) => {")
+    maybe_body = _recovery_fn_body("const maybePersistStreamSnapshot = (force = false) => {")
     assert "active.resumeOwned === true" in maybe_body
 
-    restore_start = source.index("const restoreEmbedStreamSnapshot = async (")
-    restore_body = source[restore_start : source.index("\n};", restore_start)]
+    restore_body = _recovery_fn_body("const restoreEmbedStreamSnapshot = async (")
     assert "resumeOwned: snapshot.resumeOwned === true" in restore_body
 
 
 def test_poll_skips_a_draft_written_by_a_resume_stream():
     """恢复流写出的草稿不参与续显：日志里只有挂起前的事件。"""
     body = _poll_body()
-    assert "if (activeStreamDraft?.resumeOwned) return;" in body
+    assert "if (activeDraft?.resumeOwned) return;" in body
 
 
 def test_in_flight_poll_results_are_dropped_after_stop():
     """让位前发出的轮询结果必须整批丢弃，不能再写草稿。"""
     body = _poll_body()
-    assert "const replayGeneration = streamReplayGeneration;" in body
-    assert "if (replayGeneration !== streamReplayGeneration) return;" in body
-    assert body.index("const replayGeneration = streamReplayGeneration;") < body.index(
+    assert "const replayGeneration = options.getStreamReplayGeneration();" in body
+    assert "if (replayGeneration !== options.getStreamReplayGeneration()) return;" in body
+    assert body.index("const replayGeneration = options.getStreamReplayGeneration();") < body.index(
         "const response = await axios.get("
     )
     # 检查必须排在「取续显目标 + 应用事件」之前。
-    assert body.index("if (replayGeneration !== streamReplayGeneration) return;") < body.index(
-        "const replayTarget = activeStreamDraft?.msg ?? null;"
+    assert body.index("if (replayGeneration !== options.getStreamReplayGeneration()) return;") < body.index(
+        "const replayTarget = currentDraft?.msg ?? null;"
     )
 
 
@@ -176,26 +203,27 @@ def test_resume_streams_own_the_writer_slot_and_guard_the_lock_reset():
     客户端读流中断时后端可能既不落库也不写审计，提前清快照会让这一轮刷新后永久消失。
     收尾统一交给落库终态同步（`syncLatestSessionHistory` → `planHistorySync`）。
     """
-    source = _source()
+    assert "useEmbedInteractiveActions(" in _source()
+    bind_body = _interactive_fn_body("const bindResumeDraft = (msg: Message) => {")
+    assert "activeDraft.resumeOwned = true;" in bind_body
     for signature in RESUME_SIGNATURES:
-        start = source.index(signature)
-        body = source[start : source.index("\n};", start)]
-        assert "stopReplayForLiveStream();" in body, signature
-        assert "streamInFlight = true;" in body, signature
-        assert "streamInFlight = false;" in body, signature
-        assert "activeStreamDraft.resumeOwned = true;" in body, signature
+        body = _interactive_fn_body(signature)
+        assert "options.stopReplayForLiveStream();" in body, signature
+        assert "options.setStreamInFlight(true);" in body, signature
+        assert "options.setStreamInFlight(false);" in body, signature
+        assert "bindResumeDraft(msg);" in body, signature
         # 先让续显让位，再把自己标记为「流在途」。
-        assert body.index("stopReplayForLiveStream();") < body.index(
-            "streamInFlight = true;"
+        assert body.index("options.stopReplayForLiveStream();") < body.index(
+            "options.setStreamInFlight(true);"
         ), signature
         # 锁态复位必须按「写入方令牌」判归属：切会话 / 新的流接管后，旧流收尾不得再动
         # 新会话的单写入方标志（否则 SSE 与续显再次同写）；同时在本会话另开新会话时，
         # 因为没有新写入方，令牌仍属于自己，锁态必须被复位（否则永久锁死）。
-        assert "const resumeToken = ++liveWriterToken;" in body, signature
-        assert "if (liveWriterToken === resumeToken) {" in body, signature
-        assert body.index("const resumeToken = ++liveWriterToken;") < body.index(
-            "if (liveWriterToken === resumeToken) {"
-        ) < body.index("streamInFlight = false;"), signature
+        assert "const resumeToken = options.nextLiveWriterToken();" in body, signature
+        assert "if (options.getLiveWriterToken() === resumeToken) {" in body, signature
+        assert body.index("const resumeToken = options.nextLiveWriterToken();") < body.index(
+            "if (options.getLiveWriterToken() === resumeToken) {"
+        ) < body.index("options.setStreamInFlight(false);"), signature
         # 不在恢复流里提前收尾（快照/草稿由落库终态同步清理）。
         assert "finishRecoveredTurn();" not in body, signature
 
@@ -212,19 +240,20 @@ def test_resume_streams_rebind_the_draft_and_persist_snapshots():
 
     同时恢复流没有后台 producer，必须按 1.5s 节流把增量写进快照。
     """
-    source = _source()
+    bind_body = _interactive_fn_body("const bindResumeDraft = (msg: Message) => {")
+    # 已绑定到同一条消息就只补标记；否则重新绑定（主流结束时草稿已为 null）。
+    assert "if (activeDraft?.msg === msg) {" in bind_body
+    assert "conversationId: options.conversationId.value," in bind_body
+    assert "lastAppliedSeq: Number(options.getStreamReplayLastSeq() || 0) || 0," in bind_body
+    assert "resumeOwned: true," in bind_body
+
     for signature in RESUME_SIGNATURES:
-        start = source.index(signature)
-        body = source[start : source.index("\n};", start)]
-        # 已绑定到同一条消息就只补标记；否则重新绑定（主流结束时草稿已为 null）。
-        assert "if (activeStreamDraft?.msg === msg) {" in body, signature
-        assert "conversationId: conversationId.value," in body, signature
-        assert "lastAppliedSeq: Number(streamReplayCursor.value.lastSeq || 0) || 0," in body, signature
-        assert "resumeOwned: true," in body, signature
+        body = _interactive_fn_body(signature)
+        assert "bindResumeDraft(msg);" in body, signature
         # 绑定必须早于「流在途」标记，保证后续 pagehide / 事件落盘都有草稿可用。
-        assert body.index("resumeOwned: true,") < body.index("streamInFlight = true;"), signature
+        assert body.index("bindResumeDraft(msg);") < body.index("options.setStreamInFlight(true);"), signature
         # 恢复流按节流把增量写进快照（外部流在 onEvent、确认流在两个读流循环里）。
-        assert "maybePersistStreamSnapshot();" in body, signature
+        assert "options.maybePersistStreamSnapshot();" in body, signature
 
 
 def test_recovery_draft_is_not_fabricated_under_a_live_stream_or_after_a_local_answer():
@@ -233,8 +262,8 @@ def test_recovery_draft_is_not_fabricated_under_a_live_stream_or_after_a_local_a
     判「有完整答案」前必须剥掉本端传输错误后缀：只有一句「[错误: …]」不代表真实产出，
     否则该轮既不补草稿、也拿不到续显，会永久停在错误后缀上。
     """
-    body = _top_level_body("const ensureRecoveryDraft = async () => {")
-    assert "if (streamInFlight) return false;" in body
+    body = _recovery_fn_body("const ensureRecoveryDraft = async () => {")
+    assert "if (options.getStreamInFlight()) return false;" in body
     assert 'lastMeaningful?.role === "agent"' in body
     assert "lastMeaningful.isHistory !== true" in body
     assert "stripClientStreamErrorSuffix(" in body
@@ -243,19 +272,31 @@ def test_recovery_draft_is_not_fabricated_under_a_live_stream_or_after_a_local_a
 
 def test_new_turn_resets_and_invalidates_replay_progress():
     """开新一轮时必须断掉上一轮排着的续显，并作废其代次。"""
-    source = _source()
+    assert "useEmbedSendMessage(" in _source()
+    source = _send_source()
     start = source.index("const sendMessageInternal = async")
     body = source[start : source.index("const streamConversationId", start)]
-    assert "clearStreamReplayTimer();" in body
-    assert "streamReplayGeneration += 1;" in body
+    assert "options.clearStreamReplayTimer();" in body
+    assert "options.bumpStreamReplayGeneration();" in body
 
 
 def test_every_progress_reset_path_bumps_the_generation():
     """代次自增至少覆盖：让位、开新一轮、切会话复位、本轮收敛。"""
-    source = _source()
-    assert source.count("streamReplayGeneration += 1;") >= 4
-    finish_body = _top_level_body("const finishRecoveredTurn = () => {")
-    assert "streamReplayGeneration += 1;" in finish_body
+    embed = _source()
+    recovery = _recovery_source()
+    send = _send_source()
+    assert "streamReplayGeneration += 1;" in embed
+    # 不再用全文件计数：它会把 bumpStreamReplayGeneration helper 的定义本身也算进去，
+    # 删掉真正的自增路径仍可能凑够阈值。下面逐条路径锁到函数体。
+    reset_body = _top_level_body("const resetConversationScopedState = () => {")
+    assert "streamReplayGeneration += 1;" in reset_body
+    stop_replay_body = _recovery_fn_body("const stopReplayForLiveStream = () => {")
+    assert "options.bumpStreamReplayGeneration();" in stop_replay_body
+    finish_body = _recovery_fn_body("const finishRecoveredTurn = () => {")
+    assert "options.bumpStreamReplayGeneration();" in finish_body
+    send_start = send.index("const sendMessageInternal = async")
+    send_body = send[send_start : send.index("const streamConversationId", send_start)]
+    assert "options.bumpStreamReplayGeneration();" in send_body
 
 
 def test_new_writer_takes_over_the_lock_ownership():
@@ -264,11 +305,11 @@ def test_new_writer_takes_over_the_lock_ownership():
     - 新一轮开流：旧恢复流随后收尾时令牌已不是它 → 不动本轮锁态（避免清掉单写入方标志）；
     - 切会话复位：旧恢复流收尾时同样让位（此时锁态已由复位入口归零）。
     """
-    source = _source()
+    source = _send_source()
     start = source.index("const sendMessageInternal = async")
     send_body = source[start : source.index("const streamConversationId", start)]
-    assert "liveWriterToken += 1;" in send_body
-    assert send_body.index("streamInFlight = true;") < send_body.index("liveWriterToken += 1;")
+    assert "options.nextLiveWriterToken();" in send_body
+    assert send_body.index("options.setStreamInFlight(true);") < send_body.index("options.nextLiveWriterToken();")
 
     reset_body = _top_level_body("const resetConversationScopedState = () => {")
     assert "liveWriterToken += 1;" in reset_body
@@ -281,13 +322,19 @@ def test_restored_resume_snapshot_revives_the_interrupted_card():
     刷新 / 断网取消了（后端挂起快照仍在）。不复活的话用户只剩一张已批准的卡片，
     没有重试入口——正文保住了，这一轮却接不上。用户主动拒绝不复活。
     """
-    source = _source()
-    start = source.index("const restoreEmbedStreamSnapshot = async (")
-    restore_body = source[start : source.index("\n};", start)]
+    restore_body = _recovery_fn_body("const restoreEmbedStreamSnapshot = async (")
     assert "snapshot.resumeOwned === true && traceId" in restore_body
-    assert "reviveInterruptedResumeCards(restoredAgent);" in restore_body
+    # 恢复流快照必须先登记 activeStreamDraft，再统一走 armPendingRevive 经服务端最新历史
+    # 核验确认未落库后才复活卡片；不得绕过核验直接调用 reviveInterruptedResumeCards。
+    assert "armPendingRevive(restoredAgent);" in restore_body
+    assert "reviveInterruptedResumeCards(restoredAgent);" not in restore_body
+    assert restore_body.index("options.setActiveStreamDraft({") < restore_body.index(
+        "armPendingRevive(restoredAgent);"
+    )
+    maybe_body = _recovery_fn_body("const maybeRevivePendingInterruptedCard = () => {")
+    assert "reviveInterruptedResumeCards(target);" in maybe_body
 
-    helper = _top_level_body("const reviveInterruptedResumeCards = (msg: Message) => {")
+    helper = _recovery_fn_body("const reviveInterruptedResumeCards = (msg: Message) => {")
     for expected in (
         'permission.status === "approved"',
         'permission.status === "error"',

@@ -69,7 +69,7 @@ def test_stale_async_responses_do_not_overwrite_latest_state():
         ],
         "frontend/src/components/embed/SkillCascadeMenu.vue": ["loadSkillsRequestSeq"],
         "frontend/src/components/task/TaskPromptComposer.vue": ["loadOptionsRequestSeq"],
-        "frontend/src/views/EmbedChat.vue": ["resourceOptionsRequestSeq"],
+        "frontend/src/composables/embed/useEmbedResourceScope.ts": ["resourceOptionsRequestSeq"],
     }
     for path, names in checks.items():
         source = _source(path)
@@ -102,12 +102,20 @@ def test_forbidden_skills_cannot_be_newly_selected_in_agent_editors():
 
 
 def test_embed_agent_switch_invalidates_inflight_resource_options():
-    source = _source("frontend/src/views/EmbedChat.vue")
-    start = source.index("watch(effectiveEmbedChatAgentId")
-    body = source[start : source.index("watch(() => config.expertAgentId", start)]
-    assert "resourceOptionsRequestSeq += 1" in body
-    assert "resourceOptionsLoading.value = false" in body
-    assert "resourceOptionsLoaded.value = false" in body
+    embed = _source("frontend/src/views/EmbedChat.vue")
+    routing = _source("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    assert "useEmbedRoutingAndAgents(" in embed
+    assert "bindRoutingAgentWatchers();" in embed
+    start = routing.index("watch(\n      effectiveEmbedChatAgentId")
+    body = routing[start : routing.index("watch(\n      () => config.expertAgentId", start)]
+    assert "options.invalidateResourceOptionsOnAgentChange()" in body
+
+    composable = _source("frontend/src/composables/embed/useEmbedResourceScope.ts")
+    fn_start = composable.index("const invalidateResourceOptionsOnAgentChange")
+    fn_body = composable[fn_start : fn_start + 350]
+    assert "resourceOptionsRequestSeq += 1" in fn_body
+    assert "resourceOptionsLoading.value = false" in fn_body
+    assert "resourceOptionsLoaded.value = false" in fn_body
 
 
 def test_toggle_and_upload_inputs_cleanup_on_all_outcomes():

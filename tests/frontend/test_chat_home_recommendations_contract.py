@@ -47,16 +47,21 @@ def test_welcome_dashboard_renders_recommendation_source_and_skeleton():
 
 def test_embed_chat_wires_recent_context_and_recommendation_endpoints():
     embed = _source("frontend/src/views/EmbedChat.vue")
+    welcome = _source("frontend/src/composables/embed/useEmbedWelcome.ts")
 
-    assert "/api/v1/chat/home-context" in embed
-    assert "/api/v1/chat/home-recommendations" in embed
-    assert "loadWelcomeHomeContext" in embed
-    assert "generateWelcomeRecommendations" in embed
+    assert "useEmbedWelcome(" in embed
+    assert "/api/v1/chat/home-context" in welcome
+    assert "/api/v1/chat/home-recommendations" in welcome
+    assert "loadWelcomeHomeContext" in welcome
+    assert "generateWelcomeRecommendations" in welcome
     # Cookie 登录时 config.token 可能为空，effective agent watch 不能只等 token 分支。
     assert "void loadWelcomeCards(agentId);" in embed
     assert "showToast(\"已根据最近" not in embed
+    assert "showToast(\"已根据最近" not in welcome
     assert "showToast(message, \"error\")" not in embed
+    assert "showToast(message, \"error\")" not in welcome
     assert "openWelcomeRecentConversation" in embed
+    assert "openWelcomeRecentConversation" in welcome
     assert '@generate-recommendations="generateWelcomeRecommendations"' in embed
     assert '@fill-question="handleQuickQuestion($event, \'fill\')"' in embed
     assert ':recent-conversations="welcomeRecentConversations"' in embed

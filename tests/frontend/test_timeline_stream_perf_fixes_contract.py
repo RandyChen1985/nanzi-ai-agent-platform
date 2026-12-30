@@ -155,30 +155,32 @@ def test_reduced_motion_progress_bar_clears_slide_transform():
 def test_embed_message_list_keeps_intrinsic_size_fallback_and_settles_scroll():
     """content-visibility 的估算高度必须有兜底声明，贴底要带收敛校正。"""
     vue = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    auto_scroll = (ROOT / "frontend/src/composables/embed/useEmbedAutoScroll.ts").read_text(encoding="utf-8")
 
     assert "contain-intrinsic-size: 180px; contain-intrinsic-size: auto 180px" in vue
-    assert "const settleScrollToBottom" in vue
+    assert "useEmbedAutoScroll(" in vue
+    assert "const settleScrollToBottom" in auto_scroll
 
-    run_scroll = vue.split("const runScrollToBottom", 1)[1].split("const scrollToBottom", 1)[0]
+    run_scroll = auto_scroll.split("const runScrollToBottom", 1)[1].split("const scrollToBottom", 1)[0]
     assert "settleScrollToBottom(el)" in run_scroll
     # 收敛循环必须保留上限，避免离屏内容持续增长时无限贴着底部
-    settle = vue.split("const settleScrollToBottom", 1)[1].split("const runScrollToBottom", 1)[0]
+    settle = auto_scroll.split("const settleScrollToBottom", 1)[1].split("const runScrollToBottom", 1)[0]
     assert "attempt >= 6" in settle
     # 流式跟底只贴一次，不能把多帧收敛挂在每条事件上
-    assert "if (force) settleScrollToBottom(el)" in vue
+    assert "if (force) settleScrollToBottom(el)" in auto_scroll
 
 
 def test_stream_scroll_is_coalesced_per_frame_not_per_event():
     """流循环每个事件都会调 scrollToBottom：必须合并到一帧一次，否则每条事件读一次
     scrollHeight 就是一次整页强制同步布局（委派场景上千条事件 → 主线程被打满）。"""
-    vue = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    auto_scroll = (ROOT / "frontend/src/composables/embed/useEmbedAutoScroll.ts").read_text(encoding="utf-8")
 
-    scroll = vue.split("const scrollToBottom = (force = false) =>", 1)[1].split("const handleScroll", 1)[0]
+    scroll = auto_scroll.split("const scrollToBottom = (force = false) =>", 1)[1].split("const handleScroll", 1)[0]
     assert "requestAnimationFrame" in scroll
     assert "scrollToBottomFrame !== null" in scroll
 
     # 程序性滚动自己触发的 scroll 事件不得再读布局
-    handle = vue.split("const handleScroll = (e: Event) => {", 1)[1].split("\nconst ", 1)[0]
+    handle = auto_scroll.split("const handleScroll = (e: Event) => {", 1)[1].split("\n  return {", 1)[0]
     code_only = "\n".join(line for line in handle.splitlines() if not line.strip().startswith("//"))
     assert code_only.index("programmaticScrollUntil.value") < code_only.index("scrollHeight")
 

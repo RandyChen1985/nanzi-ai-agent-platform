@@ -160,24 +160,31 @@ def test_recovery_card_component_renders_from_the_decision_only():
 
 def test_embed_chat_replaces_the_recovery_toast_with_the_card():
     source = _embed_source()
+    recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    assert "useEmbedStreamRecovery(" in source
     assert 'showToast("会话仍在处理中，已恢复实时同步", "info")' not in source
-    assert "planRecoveryCard(" in source
+    assert 'showToast("会话仍在处理中，已恢复实时同步", "info")' not in recovery
+    assert "planRecoveryCard(" in recovery
     assert "ChatRecoveryCard" in source
 
 
 def test_embed_chat_clears_diagnostic_logging():
     source = _embed_source()
-    assert "[Recovery]" not in source
-    assert 'logRecoveryDiag' not in source
-    assert 'console.log("[Replay]"' not in source
+    recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    for text in (source, recovery):
+        assert "[Recovery]" not in text
+        assert 'logRecoveryDiag' not in text
+        assert 'console.log("[Replay]"' not in text
 
 
 def test_embed_chat_resets_the_card_on_a_new_turn():
     source = _embed_source()
-    assert "refreshRecoveryCard(" in source
-    assert "recoveryCardDoneTimer" in source
+    recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    assert "refreshRecoveryCard(" in recovery
+    assert "recoveryCardDoneTimer" in recovery
     # 新一轮提问必须复位「本轮已关闭」标记，否则提示会被永久静默掉。
-    assert "recoveryCardDismissedForTurn.value = false" in source
+    assert "recoveryCardDismissedForTurn.value = false" in recovery
+    assert "useEmbedStreamRecovery(" in source
 
 
 def test_embed_chat_marks_a_user_stopped_turn_so_recovery_stays_silent():
@@ -188,14 +195,15 @@ def test_embed_chat_marks_a_user_stopped_turn_so_recovery_stays_silent():
     所以停止动作自身要置位，并在同一处重算一次卡片（`finally` 里的那次刷新紧随其后）。
     """
     source = _embed_source()
-    assert "turnStoppedByUser: recoveryCardStoppedByUser.value" in source
+    recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    assert "turnStoppedByUser: recoveryCardStoppedByUser.value" in recovery
     stop_start = source.index("const stopGeneration = (options?: StopGenerationOptions) => {")
     stop_block = source[stop_start : source.index("\n};", stop_start)]
     assert "recoveryCardStoppedByUser.value = true;" in stop_block
     assert "refreshRecoveryCard();" in stop_block
     # 复位必须挂在 resetRecoveryCard 上：新提问与切会话/换身份都经它。
-    reset_start = source.index("const resetRecoveryCard = () => {")
-    reset_block = source[reset_start : source.index("\n};", reset_start)]
+    reset_start = recovery.index("const resetRecoveryCard = () => {")
+    reset_block = recovery[reset_start : recovery.index("\n  };", reset_start)]
     assert "recoveryCardStoppedByUser.value = false;" in reset_block
 
 
@@ -210,19 +218,22 @@ def test_detail_reports_what_was_actually_replayed_not_the_cursor():
 
 def test_embed_chat_counts_replayed_events_instead_of_cursor_position():
     source = _embed_source()
-    assert "recoverySyncedEventCount += replayEvents.length" in source
-    assert "syncedEventCount: recoverySyncedEventCount" in source
+    recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    assert "options.addRecoverySyncedEventCount(replayEvents.length)" in recovery
+    assert "syncedEventCount: options.getRecoverySyncedEventCount()" in recovery
+    assert "recoverySyncedEventCount += delta" in source
     # 游标只用于 after_seq 增量定位，不能当展示用的「补回条数」。
     assert "appliedSeq: Number(activeStreamDraft?.lastAppliedSeq ?? 0) || 0" not in source
+    assert "appliedSeq: Number(activeStreamDraft?.lastAppliedSeq ?? 0) || 0" not in recovery
 
 
 def test_embed_chat_resets_the_replayed_count_with_the_replay_state():
     source = _embed_source()
-    # 两处复位：统一入口（换身份 / 丢弃当前会话 / 切会话）与新一轮提问前。
-    # 按缩进计数，把文件顶部的 `let recoverySyncedEventCount = 0;` 声明排除在外。
-    assert source.count("\n  recoverySyncedEventCount = 0;\n") == 2
-    # 入口里必须与 streamReplayPrimed 同处复位（登记式检查见 registry 契约）。
+    send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    # 两处复位：统一入口（换身份 / 丢弃当前会话 / 切会话）与新一轮提问前（经 resetRecoverySyncedEventCount 回调）。
     entry_start = source.index("const resetConversationScopedState = () => {")
     entry = source[entry_start : source.index("\n};", entry_start)]
     assert "recoverySyncedEventCount = 0;" in entry
     assert "streamReplayPrimed = false;" in entry
+    assert "resetRecoverySyncedEventCount: () => {\n    recoverySyncedEventCount = 0;\n  }" in source
+    assert "options.resetRecoverySyncedEventCount();" in send

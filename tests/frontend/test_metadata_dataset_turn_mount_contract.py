@@ -49,21 +49,24 @@ def test_dataset_portal_drawer_forwards_mount_events_without_top_block():
 
 def test_embed_chat_sends_turn_metadata_datasets_and_persists_pins():
     source = _source("frontend/src/views/EmbedChat.vue")
-    assert "metadata_dataset_ids" in source
+    send_source = _source("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    resource_scope = _source("frontend/src/composables/embed/useEmbedResourceScope.ts")
+    assert "useEmbedSendMessage(" in source
+    assert "metadata_dataset_ids" in send_source
     assert "useDatasetMount" in source
     assert "syncActiveMetadataDatasetsFromInput" in source
     assert "pinMetadataDatasetToSession" in source
     assert "unpinMetadataDatasetFromSession" in source
-    assert "persistResourceScope" in source
-    assert "const turnMetadataDatasetIds = [...activeMetadataDatasetIds.value]" in source
+    assert "persistResourceScope" in resource_scope
+    assert "const turnMetadataDatasetIds = [...options.activeMetadataDatasetIds.value]" in send_source
     # 顺序断言必须限定在发送流程内：文件里别处（身份切换重置）也会清空 uploadedFiles，
     # 用全文件 index 比较会被那个更早的位置带偏。
-    send_start = source.index("const sendMessageInternal = async")
-    send_body = source[send_start:source.index("\nconst ", send_start + 10)]
-    assert send_body.index("const turnMetadataDatasetIds = [...activeMetadataDatasetIds.value]") < send_body.index(
-        "chatInputRef.value.uploadedFiles = []"
+    send_start = send_source.index("const sendMessageInternal = async")
+    send_body = send_source[send_start:send_source.index("const sendSandboxHealthReport", send_start)]
+    assert send_body.index("const turnMetadataDatasetIds = [...options.activeMetadataDatasetIds.value]") < send_body.index(
+        "options.chatInputRef.value.uploadedFiles = []"
     )
-    assert "body.metadata_dataset_ids = turnMetadataDatasetIds" in source
+    assert "body.metadata_dataset_ids = turnMetadataDatasetIds" in send_source
 
 
 def test_agent_debug_sends_turn_metadata_datasets_and_persists_pins():

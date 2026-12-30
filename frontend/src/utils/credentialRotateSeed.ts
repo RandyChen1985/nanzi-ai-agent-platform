@@ -35,3 +35,34 @@ export function canAdoptSkeleton(rows: SeedRowSnapshot[], initialJson: string): 
   if (rows.length > 1) return false
   return isUntouchedPlaceholder(rows[0])
 }
+
+/**
+ * 取原 JSON 里不属于当前模板字段的顶层键。
+ *
+ * 轮换锁定模板时用户看不到、也改不了这些键；重建表单值时若直接按模板字段
+ * 序列化，它们会被静默删掉。返回对象原样保留，模板字段负责覆盖同名键。
+ */
+export function extractTemplateExtras(
+  text: string,
+  knownKeys: Iterable<string>,
+): Record<string, unknown> {
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text || '{}')
+  } catch {
+    return {}
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+  const known = new Set(Array.from(knownKeys, (key) => String(key)))
+  return Object.fromEntries(
+    Object.entries(parsed as Record<string, unknown>).filter(([key]) => !known.has(key)),
+  )
+}
+
+/** 模板字段覆盖后补回原值里的未知键；用户显式改过的模板字段优先。 */
+export function mergeTemplateExtras(
+  extras: Record<string, unknown> | null,
+  picked: Record<string, unknown>,
+): Record<string, unknown> {
+  return extras ? { ...extras, ...picked } : picked
+}

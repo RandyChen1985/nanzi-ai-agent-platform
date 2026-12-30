@@ -103,8 +103,15 @@ def test_message_renderer_wraps_markdown_tables_with_scroll_container():
     assert "markdown-table-toolbar" in source
 
 
+def _embed_with_markdown_css() -> str:
+    embed = _source("frontend/src/views/EmbedChat.vue")
+    assert 'src="@/styles/embedChatMarkdown.css"' in embed
+    css = _source("frontend/src/styles/embedChatMarkdown.css")
+    return f"{embed}\n{css}"
+
+
 def test_embed_markdown_tables_have_breathing_room_and_mobile_overflow():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     assert ":deep(.markdown-body .markdown-table-scroll)" in source
     assert ":deep(.markdown-body table)" in source
@@ -123,9 +130,14 @@ def test_embed_markdown_tables_have_breathing_room_and_mobile_overflow():
 
 
 def test_embed_ai_bubble_and_tables_follow_selected_markdown_theme():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    embed = _source("frontend/src/views/EmbedChat.vue")
+    agent_msg = _source("frontend/src/components/embed/EmbedAgentMessage.vue")
+    source = _embed_with_markdown_css()
 
-    assert "markdown-theme-${config.markdownTheme || 'default'}" in source
+    assert "<EmbedAgentMessage" in embed
+    assert ':markdown-theme="config.markdownTheme"' in embed
+    assert 'src="@/styles/embedChatMarkdown.css"' in agent_msg
+    assert "markdown-theme-${markdownTheme || 'default'}" in agent_msg
     for theme in ("default", "minimal", "academic", "apple", "warm", "compact", "bauhaus", "editorial", "zen"):
         assert f".markdown-theme-{theme}" in source
     assert ".markdown-theme-apple :deep(.markdown-table-scroll)" in source
@@ -135,7 +147,7 @@ def test_embed_ai_bubble_and_tables_follow_selected_markdown_theme():
 def test_ai_message_border_visibility_is_configurable_and_persisted():
     management_source = _source("frontend/src/views/AgentManagement.vue")
     drawer_source = _source("frontend/src/components/agent/AgentVersionEditorDrawer.vue")
-    embed_source = _source("frontend/src/views/EmbedChat.vue")
+    embed_source = _embed_with_markdown_css()
 
     assert "hide_message_border" in management_source
     assert "hide_message_border" in drawer_source
@@ -148,7 +160,7 @@ def test_ai_message_border_visibility_is_configurable_and_persisted():
 
 
 def test_embed_markdown_table_cells_are_left_aligned():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     assert ":deep(.markdown-body th)" in source
     assert ":deep(.markdown-body td)" in source
@@ -172,7 +184,7 @@ def test_markdown_tables_get_mobile_layout_metadata():
 
 
 def test_embed_mobile_tables_use_compact_and_card_layouts():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     assert "@media (max-width: 639px)" in source
     assert "table-layout: fixed" in source
@@ -185,7 +197,7 @@ def test_embed_mobile_tables_use_compact_and_card_layouts():
 
 
 def test_embed_mobile_table_toggle_restores_scrollable_table_view():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
     renderer = _source("frontend/src/components/MessageRenderer.vue")
 
     assert "markdown-table-view-cards" in renderer
@@ -235,16 +247,18 @@ return {
 def test_embed_settings_exposes_and_persists_message_border_preference():
     settings_source = _source("frontend/src/components/embed/ChatSettings.vue")
     embed_source = _source("frontend/src/views/EmbedChat.vue")
+    routing_source = _source("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
 
+    assert "useEmbedRoutingAndAgents(" in embed_source
     assert "隐藏 AI 消息外框" in settings_source
     assert "handleSetMessageBorder" in settings_source
     assert "config.hideMessageBorder" in settings_source
     assert "yovole_hide_message_border" in embed_source
-    assert "user_has_custom_border_preference" in embed_source
+    assert "user_has_custom_border_preference" in routing_source
 
 
 def test_bauhaus_message_background_is_white():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     bauhaus_theme = source.split(".markdown-theme-bauhaus {", 1)[1].split("}", 1)[0]
     assert "--ai-bubble-background: #ffffff;" in bauhaus_theme
@@ -252,7 +266,7 @@ def test_bauhaus_message_background_is_white():
 
 
 def test_minimal_table_uses_near_white_borders():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     minimal_theme = source.split(".markdown-theme-minimal {", 1)[1].split("}", 1)[0]
     assert "--md-table-border: #f1f5f9;" in minimal_theme
@@ -261,7 +275,7 @@ def test_minimal_table_uses_near_white_borders():
 
 
 def test_apple_table_matches_minimal_table_style():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     apple_theme = source.split(".markdown-theme-apple {", 1)[1].split("}", 1)[0]
     for token in (
@@ -276,7 +290,7 @@ def test_apple_table_matches_minimal_table_style():
 
 
 def test_compact_table_uses_near_white_borders():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    source = _embed_with_markdown_css()
 
     compact_theme = source.split(".markdown-theme-compact {", 1)[1].split("}", 1)[0]
     assert "--md-table-header: #f8fafc;" in compact_theme
@@ -296,14 +310,17 @@ def test_thought_steps_waiting_state_uses_status_copy_not_empty_skeleton():
 
 
 def test_embed_shows_agent_dispatch_placeholder_before_agent_metadata_arrives():
-    source = _source("frontend/src/views/EmbedChat.vue")
+    embed = _source("frontend/src/views/EmbedChat.vue")
+    source = _source("frontend/src/components/embed/EmbedAgentMessage.vue")
 
+    assert "<EmbedAgentMessage" in embed
     assert "智能体正在分配调度中" in source
     assert "animate-bounce-dot" in source
     assert 'name="slide-fade"' in source
     assert "msg.isThinking" in source
     # 调度占位胶囊的灰底灰边仍保留，色值现带透明度后缀（bg-gray-50/70、border-gray-200/50）。
     assert "bg-gray-50/70 border-gray-200/50 text-gray-400" in source
+    assert "v-if=\"msg.agentDisplayName || msg.agentName\"" in source
     assert "v-if=\"msg.agentName\"" in source
 
 
@@ -319,7 +336,7 @@ def test_multi_agent_toggle_has_single_toast_source():
 def test_markdown_code_block_renders_clear_foreground_and_fence_structure():
     md_source = _source("frontend/src/utils/markdown.ts")
     renderer_source = _source("frontend/src/components/MessageRenderer.vue")
-    embed_source = _source("frontend/src/views/EmbedChat.vue")
+    embed_source = _embed_with_markdown_css()
 
     assert "code-block-wrapper" in md_source
     assert "hljs-code" in md_source
@@ -333,6 +350,7 @@ def test_message_renderer_html_link_opens_canvas_contract():
     renderer_source = _source("frontend/src/components/MessageRenderer.vue")
     canvas_composable_source = _source("frontend/src/composables/chat/useWorkspaceCanvas.ts")
     embed_source = _source("frontend/src/views/EmbedChat.vue")
+    embed_citations = _source("frontend/src/composables/embed/useEmbedCitationsAndPreview.ts")
 
     # 1. MessageRenderer.vue 识别 .html / .htm 链接并拦截
     assert "isHtml = lowerHref.endsWith('.html') || lowerHref.endsWith('.htm')" in renderer_source
@@ -343,7 +361,8 @@ def test_message_renderer_html_link_opens_canvas_contract():
     assert "payload.type === \"html\"" in canvas_composable_source
     assert "options.resolveFileUrl(payload.content)" in canvas_composable_source
 
-    # 3. EmbedChat.vue canPreviewFile 支持 html
-    assert "ext === 'html' || ext === 'htm'" in embed_source
+    # 3. EmbedChat.vue 通过 useEmbedCitationsAndPreview 接线 canPreviewFile 支持 html
+    assert "useEmbedCitationsAndPreview(" in embed_source
+    assert "ext === 'html' || ext === 'htm'" in embed_citations
 
 

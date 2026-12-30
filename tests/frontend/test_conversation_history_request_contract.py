@@ -23,15 +23,17 @@ def _source(path: str) -> str:
 
 def test_embed_chat_allows_conversation_switch_to_supersede_inflight_history():
     source = _source("frontend/src/views/EmbedChat.vue")
+    history_source = _source("frontend/src/composables/embed/useEmbedHistory.ts")
 
+    assert "useEmbedHistory(" in source
     assert "shouldStartConversationHistoryLoad" in source
     # 旧的无差别拦截必须移除：它会把切换后的目标会话加载直接吞掉
     assert "if (isLoadingHistory.value) return;" not in source
     assert "historyAbortController?.abort()" in source
     assert "signal: abortController.signal" in source
     # 归属校验同样只保留最后一次点击，避免 5-6 个请求占满同源连接
-    assert "historyAdoptionAbortController?.abort()" in source
-    assert "checkConversationAdoption(target, adoptionAbortController.signal)" in source
+    assert "historyAdoptionAbortController?.abort()" in history_source
+    assert "options.checkConversationAdoption(target, adoptionAbortController.signal)" in history_source
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="需要 node 才能执行历史闸门行为测试")

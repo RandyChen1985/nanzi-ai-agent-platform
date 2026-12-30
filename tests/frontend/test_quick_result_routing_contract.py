@@ -22,13 +22,16 @@ def test_quick_links_can_carry_hidden_chatbi_result_context_without_changing_lab
 
 def test_embed_chat_only_marks_verified_data_messages_and_forwards_context():
     source = EMBED.read_text(encoding="utf-8")
+    types_source = (ROOT / "frontend/src/types/embedChat.ts").read_text(encoding="utf-8")
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
-    assert "interface QuickQuestionContext" in source
+    assert "useEmbedSendMessage(" in source
+    assert "interface QuickQuestionContext" in types_source
     assert "quickContextForMessage" in source
     assert ":quick-context=\"quickContextForMessage(msg)\"" in source
     assert "requires_fresh_data: true" in source
     assert "hasDataOutput" in source
-    assert "quick_context" in source
+    assert "quick_context" in send_source
 
 
 def test_chat_api_accepts_internal_quick_result_context_as_top_level_metadata():

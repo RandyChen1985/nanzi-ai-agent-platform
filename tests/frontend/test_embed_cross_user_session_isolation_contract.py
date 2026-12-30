@@ -29,6 +29,8 @@ pytestmark = pytest.mark.no_infrastructure
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_HISTORY = ROOT / "frontend/src/composables/embed/useEmbedHistory.ts"
+EMBED_AUTH = ROOT / "frontend/src/composables/embed/useEmbedAuth.ts"
 
 
 def _source() -> str:
@@ -41,8 +43,11 @@ def _init_chat_body() -> str:
 
 
 def _validate_token_body() -> str:
-    source = _source()
-    return source[source.index("const validateToken = async"):source.index("const initChat = async")]
+    source = EMBED_AUTH.read_text(encoding="utf-8")
+    return source[
+        source.index("const validateTokenCore = async"):
+        source.index("const applyHostInitConfig = async")
+    ]
 
 
 def test_conversation_storage_key_carries_the_user_identity():
@@ -94,7 +99,6 @@ def test_identity_change_resets_the_previous_users_session_view():
         "resetConversationScopedState();",
         "messages.value = [];",
         'conversationId.value = "";',
-        "resourceScope.value = emptyResourceScopeState();",
         "historyOffset.value = 0;",
         "hasMoreHistory.value = true;",
         "resetEmbedThinkingOverrides();",
@@ -107,16 +111,10 @@ def test_identity_change_resets_the_previous_users_session_view():
     for statement in (
         "historyList.value = [];",
         "historyKeyword.value = \"\";",
-        "browserPanelVisible.value = false;",
-        "browserSessionId.value = null;",
-        "browserViewerToken.value = null;",
-        "webPreviewVisible.value = false;",
-        "webPreviewUrl.value = null;",
+        "resetBrowserPanelForIdentityChange();",
         'userInput.value = "";',
         "clearActiveMetadataDatasets(chatInputRef.value);",
-        "traceLogData.value = null;",
-        "activeHistoryItem.value = null;",
-        "conversationTurns.value = [];",
+        "resetTraceModalState();",
         "currentStats.value = [];",
         "hasFetchedAgents.value = false;",
         "injectedContext.value = {};",
@@ -124,8 +122,49 @@ def test_identity_change_resets_the_previous_users_session_view():
         # stopRemoteRunPolling / streamReplayPrimed 已随会话级状态收进统一入口（见上）。
     ):
         assert statement in reset_body, f"身份切换重置缺少：{statement}"
-    # 浏览器面板的在途打开请求也要作废，否则旧请求回来会把面板重新挂上对方的会话。
-    assert "browserOpenGeneration += 1;" in reset_body
+
+    # 浏览器/网页预览面板的复位已收拢至 useEmbedBrowserPanel，验证其内部完整清空并作废在途打开请求。
+    browser_composable = (
+        ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts"
+    ).read_text(encoding="utf-8")
+    browser_reset_start = browser_composable.index("const resetBrowserPanelForIdentityChange = () => {")
+    browser_reset_body = browser_composable[
+        browser_reset_start : browser_composable.index("\n  };", browser_reset_start)
+    ]
+    for statement in (
+        "browserOpenGeneration += 1;",
+        "browserPanelVisible.value = false;",
+        "browserSessionId.value = null;",
+        "browserViewerToken.value = null;",
+        "webPreviewVisible.value = false;",
+        "webPreviewUrl.value = null;",
+    ):
+        assert statement in browser_reset_body, f"resetBrowserPanelForIdentityChange 缺少：{statement}"
+
+    # 回溯弹窗状态与资源范围状态的复位已收拢至对应 composable，验证其内部完整清空。
+    trace_composable = (
+        ROOT / "frontend/src/composables/embed/useEmbedTraceModal.ts"
+    ).read_text(encoding="utf-8")
+    trace_reset_start = trace_composable.index("const resetTraceModalState = () => {")
+    trace_reset_body = trace_composable[
+        trace_reset_start : trace_composable.index("\n  };", trace_reset_start)
+    ]
+    for statement in (
+        "traceLogData.value = null;",
+        "activeHistoryItem.value = null;",
+        "conversationTurns.value = [];",
+        "expandedTraceSteps.value = {};",
+    ):
+        assert statement in trace_reset_body, f"resetTraceModalState 缺少：{statement}"
+    resource_composable = (
+        ROOT / "frontend/src/composables/embed/useEmbedResourceScope.ts"
+    ).read_text(encoding="utf-8")
+    conversation_reset_body = source[
+        source.index("const resetConversationScopedState = () => {")
+        :source.index("const adoptConversationId = (")
+    ]
+    assert "resetResourceScopeForSessionSwitch();" in conversation_reset_body
+    assert "resourceScope.value = emptyResourceScopeState();" in resource_composable
 
     # 身份变化必须真的触发重置（挂在鉴权成功后、采用的会话 ID 之前）。
     #
@@ -187,19 +226,20 @@ def test_adoption_results_are_generation_guarded_before_being_used():
 
 def test_history_sidebar_click_validates_ownership_before_switching():
     """侧栏列表也可能来自上一位用户的旧列表，点选同样要先过归属校验。"""
-    source = _source()
-    handler = source[
-        source.index("const handleHistoryClick = async (item: any) => {"):
-        source.index("const handleDeleteHistory = async (traceId: string) => {")
+    assert "useEmbedHistory(" in _source()
+    history_source = EMBED_HISTORY.read_text(encoding="utf-8")
+    handler = history_source[
+        history_source.index("const handleHistoryClick = async (item: any) => {"):
+        history_source.index("const handleDeleteHistory = async (traceId: string) => {")
     ]
 
     # 归属校验可以带 AbortSignal（连点只保留最后一次），但必须在采用之前发生。
-    assert "const adoption = await checkConversationAdoption(" in handler
+    assert "const adoption = await options.checkConversationAdoption(" in handler
     assert "target, adoptionAbortController.signal" in handler
     assert "if (adoptionSequence !== historyAdoptionSequence) return;" in handler
-    assert "if (adoption !== 'adoptable') {" in handler
+    assert 'if (adoption !== "adoptable") {' in handler
     # 采用动作必须发生在校验通过之后。
-    assert handler.index("const adoption = await checkConversationAdoption(") < handler.index("conversationId.value = target;")
+    assert handler.index("const adoption = await options.checkConversationAdoption(") < handler.index("options.conversationId.value = target;")
 
 
 def test_host_supplied_conversation_id_is_not_persisted_before_the_check():
@@ -238,7 +278,7 @@ def test_validate_token_never_trades_a_rejected_explicit_credential_for_a_stored
 def test_first_page_history_always_overwrites_messages_even_when_empty():
     source = _source()
     fetch_body = source[
-        source.index("const fetchConversationHistory = async"):source.index("const showQuotaStatusInChat")
+        source.index("const fetchConversationHistory = async"):source.index("// UI Settings Actions")
     ]
 
     assert "if (newHistoryBatch.length === 0 && !isLoadMore) {" in fetch_body
@@ -253,10 +293,10 @@ def test_validate_token_reconciles_stored_credential_with_cookie_identity():
     body = _validate_token_body()
 
     assert "const switchToCookieIdentityIfChanged = async (): Promise<boolean> =>" in body
-    assert "clearEmbedSession();" in body
+    assert "options.clearEmbedSession();" in body
     assert "const attachCookieIdentity = (data: Record<string, unknown>) =>" in body
-    # 显式凭据仍然 fail-closed；仅存储令牌允许让位给 Cookie 身份。
-    assert "const explicitToken = String(config.token || \"\").trim();" in body
+    # 显式凭据仍然 fail-closed（含尚未写入 config.token 的候选显式 token）；仅存储令牌允许让位给 Cookie 身份。
+    assert "const explicitToken = (explicitCandidate || options.config.token || \"\").trim();" in body
     assert "key === storedSessionCredential && key !== explicitToken" in body
 
 
@@ -287,6 +327,8 @@ def test_no_component_reads_the_legacy_unscoped_conversation_key():
 def test_stream_snapshot_storage_is_fail_closed_without_an_identity():
     """草稿快照含会话正文：身份未知时不产生存储键，且读写清三处都跳过。"""
     source = _source()
+    recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    assert "useEmbedStreamRecovery(" in source
     key_fn = source[
         source.index("const streamSnapshotStorageKey = (cid: string): string =>"):
         source.index("/** 清掉没有用户维度的历史草稿键")
@@ -296,18 +338,19 @@ def test_stream_snapshot_storage_is_fail_closed_without_an_identity():
     assert 'if (!identity || !cid) return "";' in key_fn
     assert '"unknown"' not in key_fn, "不得回退到共享/匿名桶"
 
-    for fn_name, next_marker in (
-        ("const clearStreamSnapshot = (cid: string) =>", "const STREAM_REPLAY_POLL_INTERVAL_MS"),
-        ("const readStreamSnapshot = (cid: string): EmbedStreamSnapshot | null =>", "let lastStreamSnapshotAt"),
-    ):
-        body = source[source.index(fn_name):source.index(next_marker, source.index(fn_name))]
-        assert "if (!key) return" in body, f"{fn_name} 未对空键做短路"
+    clear_start = source.index("const clearStreamSnapshot = (cid: string) =>")
+    clear_body = source[clear_start:source.index("\n};", clear_start)]
+    assert "if (!key) return" in clear_body, "clearStreamSnapshot 未对空键做短路"
 
-    persist = source[
-        source.index("const persistStreamSnapshot = ("):
-        source.index("const readStreamSnapshot = (cid: string)")
+    read_start = recovery.index("const readStreamSnapshot = (cid: string): EmbedStreamSnapshot | null =>")
+    read_body = recovery[read_start:recovery.index("let lastStreamSnapshotAt", read_start)]
+    assert "if (!key) return" in read_body, "readStreamSnapshot 未对空键做短路"
+
+    persist = recovery[
+        recovery.index("const persistStreamSnapshot = ("):
+        recovery.index("const readStreamSnapshot = (cid: string)")
     ]
-    assert "const key = streamSnapshotStorageKey(cid);" in persist
+    assert "const key = options.streamSnapshotStorageKey(cid);" in persist
     assert "if (!key) return;" in persist
     assert "sessionStorage.setItem(key, serializeEmbedStreamSnapshot(snapshot));" in persist
 
@@ -333,7 +376,7 @@ def _check_adoption_body() -> str:
 
 
 def _history_click_body() -> str:
-    source = _source()
+    source = EMBED_HISTORY.read_text(encoding="utf-8")
     return source[
         source.index("const handleHistoryClick = async (item: any) => {"):
         source.index("const handleDeleteHistory = async (traceId: string) => {")
@@ -366,7 +409,7 @@ def test_history_click_toast_separates_foreign_ownership_from_a_failed_check():
     """「确实是别人的会话」和「归属暂时查不出来」不能共用一句提示。"""
     handler = _history_click_body()
 
-    assert "adoption === 'foreign'" in handler
+    assert 'adoption === "foreign"' in handler
     assert "该会话属于其他用户，已阻止在当前身份下打开" in handler
     assert "会话归属暂时无法确认，请稍后重试" in handler
     # 旧文案把两种结论混为一谈（查不出来时也说「包含其他用户的记录」）。

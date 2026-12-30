@@ -93,7 +93,7 @@ export function createHostAuthRecoveryController(deps: HostAuthRecoveryDeps) {
 export interface EmbedAuthRecoveryDeps {
   isAuthExpired: () => boolean
   hasPermission: () => boolean
-  reinitialize: () => Promise<void>
+  reinitialize: () => Promise<"settled" | "superseded">
   reportInitFailure: () => void
 }
 
@@ -110,7 +110,10 @@ export function createEmbedAuthRecoveryController(deps: EmbedAuthRecoveryDeps) {
     if (!deps.isAuthExpired() && deps.hasPermission()) return
     recoveryInFlight = true
     try {
-      await deps.reinitialize()
+      const result = await deps.reinitialize()
+      // 被新一次认证/初始化接管时，旧 initChat 会在写入任何权限状态之前提前返回；
+      // 此时不能拿仍为 false 的 hasPermission 误报 INIT_FAILURE，交给接管方收尾。
+      if (result === "superseded") return
       if (!deps.hasPermission()) deps.reportInitFailure()
     } finally {
       recoveryInFlight = false

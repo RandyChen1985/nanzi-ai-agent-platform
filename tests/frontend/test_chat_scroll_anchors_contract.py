@@ -11,11 +11,16 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED = ROOT / "frontend/src/views/EmbedChat.vue"
+AUTO_SCROLL = ROOT / "frontend/src/composables/embed/useEmbedAutoScroll.ts"
 ANCHORS = ROOT / "frontend/src/components/chat/ChatScrollAnchors.vue"
 
 
 def _source() -> str:
     return EMBED.read_text(encoding="utf-8")
+
+
+def _scroll_source() -> str:
+    return AUTO_SCROLL.read_text(encoding="utf-8")
 
 
 def _anchors_source() -> str:
@@ -24,26 +29,27 @@ def _anchors_source() -> str:
 
 def test_threshold_is_eight_messages():
     """条数阈值固定为 8：更短的会话一屏看得完，浮标只是占地方。"""
-    assert "const SCROLL_ANCHOR_MIN_MESSAGES = 8;" in _source()
+    assert "useEmbedAutoScroll(" in _source()
+    assert "const SCROLL_ANCHOR_MIN_MESSAGES = 8;" in _scroll_source()
 
 
 def test_anchors_require_message_count_and_scrollability():
     """只有条数够、且内容真的能滚，才显示浮标——否则点了毫无反应。"""
-    source = _source()
-    assert "messages.value.length >= SCROLL_ANCHOR_MIN_MESSAGES" in source
+    source = " ".join(_scroll_source().split())
+    assert "options.messages.value.length >= SCROLL_ANCHOR_MIN_MESSAGES" in source
     assert "&& canScrollMessages.value" in source
 
 
 def test_each_anchor_hides_when_already_at_that_end():
     """到顶藏「第一条」、到底藏「最后一条」，不出现过即无效的按钮。"""
-    source = _source()
+    source = _scroll_source()
     assert "const showScrollAnchorTop = computed(() => showScrollAnchors.value && !isAtTop.value);" in source
     assert "const showScrollAnchorBottom = computed(() => showScrollAnchors.value && !isAtBottom.value);" in source
 
 
 def test_scroll_state_syncs_before_the_programmatic_guard():
     """浮标状态要在「程序滚底保护窗口」之前更新，否则点完按钮状态不刷新。"""
-    source = _source()
+    source = _scroll_source()
     scroll_fn = source.split("const handleScroll = (e: Event) => {", 1)[1][:600]
     assert "syncScrollAnchorState(target);" in scroll_fn
     assert scroll_fn.index("syncScrollAnchorState(target);") < scroll_fn.index(
@@ -53,14 +59,14 @@ def test_scroll_state_syncs_before_the_programmatic_guard():
 
 def test_message_count_change_resyncs_scroll_state():
     """新消息到达到可能刚变得可滚动，但用户没滚过，必须主动同步一次。"""
-    source = _source()
-    assert "() => messages.value.length," in source
+    source = _scroll_source()
+    assert "() => options.messages.value.length," in source
     assert "void nextTick(() => syncScrollAnchorState());" in source
 
 
 def test_jump_to_first_uses_smooth_scroll():
     """跳顶用平滑滚动，避免远距离瞬移丢失空间感。"""
-    source = _source()
+    source = _scroll_source()
     assert 'el.scrollTo({ top: 0, behavior: "smooth" });' in source
 
 
@@ -70,7 +76,7 @@ def test_jump_to_last_scrolls_smoothly():
     既有的 scrollToBottom 是流式跟底用的逐帧赋值（el.scrollTop = scrollHeight），
     点了会直接瞬移到底，用户看不到滚动过程。
     """
-    source = _source()
+    source = _scroll_source()
     jump = source.split("const jumpToLastMessage = () => {", 1)[1][:260]
     assert 'el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });' in jump
     assert "scrollToBottom(true);" not in jump
@@ -112,7 +118,7 @@ def test_the_sfc_compiles():
 
 def test_anchors_only_show_while_user_is_scrolling():
     """不滚动的时候页面要干净：浮标只在「用户刚滚动过」时露面。"""
-    source = _source()
+    source = _scroll_source()
     assert "const SCROLL_ANCHOR_IDLE_HIDE_MS = 1200;" in source
     assert "const isScrollingMessages = ref(false);" in source
     anchors = source.split("const showScrollAnchors = computed(", 1)[1][:400]
@@ -121,26 +127,26 @@ def test_anchors_only_show_while_user_is_scrolling():
 
 def test_streaming_autoscroll_does_not_summon_the_anchors():
     """流式自动跟底也会发 scroll 事件，不能让它把浮标一直挂着。"""
-    source = _source()
+    source = _scroll_source()
     scroll_fn = source.split("const handleScroll = (e: Event) => {", 1)[1][:900]
     assert "if (Date.now() < userScrollIntentUntil) markScrollAnchorActivity();" in scroll_fn
 
 
 def test_hover_pauses_the_fade_out():
     """鼠标停在浮标上时不能淡出，否则刚要点击按钮就消失了。"""
-    source = _source()
+    source = _scroll_source()
     assert "const scrollAnchorHovered = ref(false);" in source
     hover = source.split("const handleScrollAnchorHover = (hovered: boolean) => {", 1)[1][:400]
     assert "if (scrollAnchorHovered.value) return;" in source
     assert "scheduleScrollAnchorHide();" in hover
     assert '@mouseenter="emit(\'hover\', true)"' in _anchors_source()
     assert '@mouseleave="emit(\'hover\', false)"' in _anchors_source()
-    assert '@hover="handleScrollAnchorHover"' in source
+    assert '@hover="handleScrollAnchorHover"' in _source()
 
 
 def test_idle_timer_is_cleared_on_unmount():
     """组件卸载后残留的定时器会改已销毁的 ref，必须清掉。"""
-    source = _source()
+    source = _scroll_source()
     assert "if (scrollAnchorIdleTimer !== null) {" in source
     assert "window.clearTimeout(scrollAnchorIdleTimer);" in source
 

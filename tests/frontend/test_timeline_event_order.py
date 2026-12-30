@@ -271,7 +271,12 @@ return {
 
 def test_embed_and_debug_resume_streams_normalize_event_seq():
     """EmbedChat 与 AgentDebug 的恢复流入口必须接入 createResumeSeqNormalizer。"""
-    for rel_path in ("frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"):
+    embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    assert "useEmbedInteractiveActions(" in embed
+    for rel_path in (
+        "frontend/src/composables/embed/useEmbedInteractiveActions.ts",
+        "frontend/src/views/AgentDebug.vue",
+    ):
         source = (ROOT / rel_path).read_text(encoding="utf-8")
         assert "createResumeSeqNormalizer" in source, rel_path
         assert "maxTimelineSeq" in source, rel_path

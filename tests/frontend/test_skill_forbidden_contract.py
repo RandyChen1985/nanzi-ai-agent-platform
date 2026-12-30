@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 SKILL_CENTER = ROOT / "frontend/src/components/embed/SkillCascadeMenu.vue"
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_RESOURCE_SCOPE = ROOT / "frontend/src/composables/embed/useEmbedResourceScope.ts"
 RESOURCE_MODAL = ROOT / "frontend/src/components/embed/ResourceScopeModal.vue"
 TASK_COMPOSER = ROOT / "frontend/src/components/task/TaskPromptComposer.vue"
 # 反向断言用：管理员侧不受禁用限制，这两页必须保持零改动
@@ -20,9 +21,9 @@ SKILLS_MANAGEMENT = ROOT / "frontend/src/views/SkillsManagement.vue"
 
 UTILS = (ROOT / "frontend/src/utils/skillForbidden.ts").read_text(encoding="utf-8")
 
-# EmbedChat 只负责把接口数据带下去，技能网格实际渲染在 ResourceScopeModal 里，
+# EmbedChat 通过 useEmbedResourceScope 把接口数据带下去，技能网格实际渲染在 ResourceScopeModal 里，
 # 所以「入口 + 渲染」共 4 个文件，全部走同一份判定。
-CONSUMERS = (SKILL_CENTER, EMBED_CHAT, RESOURCE_MODAL, TASK_COMPOSER)
+CONSUMERS = (SKILL_CENTER, EMBED_RESOURCE_SCOPE, RESOURCE_MODAL, TASK_COMPOSER)
 
 
 def _source(path: Path) -> str:
@@ -90,15 +91,17 @@ def test_forbidden_skills_stay_visible_in_the_skill_center_list():
 
 def test_embed_chat_carries_the_flag_through_and_guards_the_toggle():
     """EmbedChat：技能选项带上 forbidden（个人技能缺字段 → false），并在写入草稿前拦一道。"""
-    source = _source(EMBED_CHAT)
+    assert "useEmbedResourceScope" in _source(EMBED_CHAT)
+    source = _source(EMBED_RESOURCE_SCOPE)
 
     assert "forbidden: isSkillForbidden(item)" in source, "接口字段要先归一成布尔再往下传"
-    body = _body(
-        source,
-        "const toggleModalResourceOption = (type: ResourceScopeGroupKey, option: any) => {",
+    start = source.index(
+        "const toggleModalResourceOption = (type: ResourceScopeGroupKey, option: any) => {"
     )
+    end = source.index("const toggleModalResourceGroup", start)
+    body = source[start:end]
     assert "isSkillForbidden(option)" in body
-    assert "type === 'skills'" in body
+    assert 'type === "skills"' in body or "type === 'skills'" in body
     assert "!selected" in body, "只拦「选中」方向：禁用前保存过的历史项还要能取消"
     assert body.index("isSkillForbidden(option)") < body.index(
         "resourceScopeModalDraft.value ="
@@ -177,16 +180,22 @@ def test_three_mount_entries_request_the_agent_scoped_forbidden_flag():
         assert scoped_get in source, f"{path.name} 必须按 agent 作用域请求技能清单"
 
     embed = _source(EMBED_CHAT)
-    assert "const requestedAgentId = effectiveEmbedChatAgentId.value" in embed, (
-        "EmbedChat 必须冻结本次请求的 agent id，避免切换后旧响应覆盖新列表"
+    resource_scope = _source(EMBED_RESOURCE_SCOPE)
+    assert "getEffectiveAgentId: () => effectiveEmbedChatAgentId.value" in embed, (
+        "EmbedChat 必须把与发消息同源的 effectiveEmbedChatAgentId 注入资源范围 composable"
     )
-    assert "params: { agent_id: requestedAgentId || undefined }" in embed, (
+    assert "const requestedAgentId = options.getEffectiveAgentId()" in resource_scope, (
+        "useEmbedResourceScope 必须冻结本次请求的 agent id，避免切换后旧响应覆盖新列表"
+    )
+    assert "params: { agent_id: requestedAgentId || undefined }" in resource_scope, (
         "EmbedChat 必须用与发消息同源的 agent id，否则「看到的禁用态」与「实际生效的禁用」不同作用域"
     )
     # 取值必须早于使用，否则运行时拿到 undefined
-    assert embed.index("effectiveEmbedChatAgentId = computed") < embed.index(
-        "const loadResourceOptions"
-    ), "effectiveEmbedChatAgentId 必须先定义"
+    routing_source = _source(ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    assert "effectiveEmbedChatAgentId = computed(" in routing_source
+    assert embed.index("useEmbedRoutingAndAgents({") < embed.index(
+        "useEmbedResourceScope({"
+    ), "useEmbedRoutingAndAgents 必须先于 useEmbedResourceScope 初始化"
 
 
 def test_management_pages_keep_requesting_the_global_catalog():

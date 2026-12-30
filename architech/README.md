@@ -15,6 +15,7 @@
 | [AGENT_ROUTING_DESIGN.md](./design/AGENT_ROUTING_DESIGN.md) | 智能体路由 |
 | [CHATBI_GUARDS_REVIEW.md](./design/CHATBI_GUARDS_REVIEW.md) | ChatBI 门禁清单 |
 | [AGENT_APP_DESIGN.md](./design/AGENT_APP_DESIGN.md) | Embed / V1 API |
+| [EMBEDCHAT_ARCHITECTURE.md](./design/EMBEDCHAT_ARCHITECTURE.md) | **EmbedChat 前端架构**：17 个 composable、组件地图、启动/流式/宿主桥接、身份与并发边界 |
 | [agent_execution_flow_review.md](./design/agent_execution_flow_review.md) | 执行流评审（K1/K2/K3） |
 | [CHAT_BI_DESIGN.md](./design/CHAT_BI_DESIGN.md) | ChatBI |
 | [redis_key_design.md](./design/redis_key_design.md) | Redis Key |

@@ -60,8 +60,9 @@ def test_every_duration_slot_uses_the_shared_helper():
 
 
 def test_pages_pass_resolved_tool_timeout():
+    assert "<EmbedAgentMessage" in _source("frontend/src/views/EmbedChat.vue")
     for view in (
-        "frontend/src/views/EmbedChat.vue",
+        "frontend/src/components/embed/EmbedAgentMessage.vue",
         "frontend/src/views/AgentDebug.vue",
     ):
         source = _source(view)

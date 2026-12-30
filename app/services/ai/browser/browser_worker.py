@@ -275,14 +275,16 @@ SNAPSHOT_VISIBLE_TEXT_LIMIT = 12000
 # —— Viewer（右侧面板）取帧与 Agent 快照刻意分家 ——
 # 面板帧只服务"给人看画面"：不抓页面正文、不建 target_ref 映射、也不写 Agent 快照缓存。
 # 此前两者共用同一条 snapshot() 通道，代价有三：
-#   1) 每 5 秒白白跑一遍 innerText + 全节点 getComputedStyle（panel 根本不消费这两个字段）；
+#   1) 每次取帧白白跑一遍 innerText + 全节点 getComputedStyle（panel 根本不消费这两个字段）；
 #   2) 面板帧会挤占 Agent 的 5 个 snapshot 名额，AI 多步操作稍慢就拿到 target 过期；
 #   3) 面板帧会误触发"页面已恢复即清零验证码重试额度 / 解除已放弃记忆"的副作用。
-VIEWER_FRAME_KEEP = 5
-# 截图文件按会话环形保留：runtime 侧只记最近 5 个快照，留 8 帧足够兜住手动刷新与重连。
-VIEWER_SCREENSHOT_KEEP = 8
+VIEWER_FRAME_KEEP = 10
+# 截图文件按会话环形保留：面板提频后（空闲 3s / 活跃 0.8s / 事件即时追帧）旧帧淘汰更快，
+# 留 24 帧才能兜住手动刷新、重连与图片加载间隙，避免重取旧 snapshot_id 时 404 图裂。
+VIEWER_SCREENSHOT_KEEP = 24
 # 帧截图前的渲染稳定等待预算：仅在 document.readyState 仍未 complete 时才启用。
-VIEWER_FRAME_SETTLE_MS = 900
+# 面板要的是尽快出帧，导航中的等待预算从 900ms 收窄到 500ms。
+VIEWER_FRAME_SETTLE_MS = 500
 SNAPSHOT_SETTLE_DELAY_MS = 150
 DEFAULT_SESSION_IDLE_TIMEOUT_SECONDS = 1800  # 30 分钟无操作自动清理空闲 Chromium 实例
 # 动作失败时的自动恢复次数：stale/超时错误先刷新快照再重试，避免一次性失败直接中断流程。
@@ -2498,7 +2500,7 @@ class BrowserWorker:
     def _prune_screenshots(self, directory: Path, safe_session_id: str) -> None:
         """按会话环形保留最近若干帧截图。
 
-        截图文件名带 snapshot_id 因而永不覆盖；面板每 5 秒一帧意味着每小时数百个文件，
+        截图文件名带 snapshot_id 因而永不覆盖；面板每隔数秒一帧（AI 动作时更密）意味着每小时数百个文件，
         而此前全仓没有任何回收路径（只有 Chromium 进程会被空闲清理），
         面板开一下午就能在 data/uploads/browser 堆出上百 MB 的常驻垃圾。
         """

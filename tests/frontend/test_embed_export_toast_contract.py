@@ -13,6 +13,7 @@ pytestmark = pytest.mark.no_infrastructure
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_HISTORY = ROOT / "frontend/src/composables/embed/useEmbedHistory.ts"
 
 
 def _source() -> str:
@@ -20,22 +21,23 @@ def _source() -> str:
 
 
 def _export_body() -> str:
-    source = _source()
+    source = EMBED_HISTORY.read_text(encoding="utf-8")
     start = source.index("const handleExportChatFromSidebar = async")
-    end = source.index("const handleGlobalKeydown", start)
+    end = source.index("\n  return {", start)
     return source[start:end]
 
 
 def test_export_loading_toast_is_removed_before_result_toast():
     source = _source()
     assert "const removeToast = toast.removeToast;" in source
+    assert "useEmbedHistory(" in source
 
     body = _export_body()
-    assert 'const loadingToastId = showToast("正在导出对话记录...", "info", 0);' in body
+    assert 'const loadingToastId = options.showToast("正在导出对话记录...", "info", 0);' in body
     # 空结果、成功、失败三条收尾路径都要清掉进度 toast
-    assert body.count("removeToast(loadingToastId)") >= 3
+    assert body.count("options.removeToast(loadingToastId)") >= 3
 
-    success_at = body.index("showToast(`导出成功")
-    assert body.rindex("removeToast(loadingToastId)", 0, success_at) > 0
+    success_at = body.index("options.showToast(`导出成功")
+    assert body.rindex("options.removeToast(loadingToastId)", 0, success_at) > 0
     # 不允许再出现不带 id、无法主动关闭的进度提示
     assert 'showToast("正在导出对话记录...", "info");' not in body

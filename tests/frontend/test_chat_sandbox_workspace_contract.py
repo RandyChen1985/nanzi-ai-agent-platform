@@ -29,7 +29,9 @@ def test_embed_chat_configures_sandbox_workspace_state_and_endpoints():
 def test_embed_chat_sandbox_progress_toast_covers_prep_and_bash_ids():
     """沙箱拉起进度 toast 需同时覆盖 prep 占位 id 与 Bash 触发的独立 id，
     否则 Bash 动态拉起（workspace:sandbox:<tool_call_id>）会丢失 toast。"""
-    source = EMBED.read_text(encoding="utf-8")
+    embed_source = EMBED.read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed_source
     # 统一判定 helper：两类 id 都命中
     assert "isSandboxPrewarmLogId" in source
     assert 'logId === "workspace:sandbox"' in source

@@ -258,19 +258,23 @@ def test_portal_notification_bell_stops_on_401_and_prevents_modal_timer_leak():
 def test_embed_chat_gates_active_runs_by_auth_and_halts_pollers_on_401():
     """EmbedChat 必须在鉴权通过后再启动 active-runs 轮询，401/失权时停表并通知宿主。"""
     source = _read("frontend/src/views/EmbedChat.vue")
+    host_bridge = _read("frontend/src/composables/embed/useEmbedHostBridge.ts")
+    auth_composable = _read("frontend/src/composables/embed/useEmbedAuth.ts")
 
+    assert "useEmbedHostBridge(" in source
+    assert "useEmbedAuth(" in source
     assert "onAuthExpired" in source
     assert "onAuthRestored" in source
     assert "resumeActiveRunsAfterAuth()" in source
     assert "activeRunsAuthReady" in source
     assert "haltBackgroundPollingForAuthExpired" in source
     assert 'postMessageToHost({ type: "AUTH_EXPIRED" })' in source
-    assert "AUTH_RECOVERED" in source
+    assert "AUTH_RECOVERED" in host_bridge
     assert "recoverAuthFromHost" in source
-    assert "createEmbedAuthRecoveryController" in source
+    assert "createEmbedAuthRecoveryController" in auth_composable
     assert "resumeBackgroundPollersAfterAuth" in source
     # 候选凭据探测必须跳过全局 401 广播，避免旧令牌回落到同源 Cookie 时误报失效
-    try_once = re.search(r"const tryOnce = async \([\s\S]*?\n  \};", source)
+    try_once = re.search(r"const tryOnce = async \([\s\S]*?\n    \};", auth_composable)
     assert try_once, "未找到 validateToken.tryOnce"
     assert '"X-Ignore-Auth-Redirect": "1"' in try_once.group(0)
     # 浏览器空闲轮询、流事件续显与运行恢复器均需在 401 时停表

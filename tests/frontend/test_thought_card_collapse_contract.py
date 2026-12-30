@@ -93,10 +93,13 @@ def test_timeline_no_longer_branches_inline():
 
 def test_body_first_char_fold_ignores_the_setting():
     """正文首字出现时收起思考面板，不再让位给「思考过程」开关。"""
-    source = EMBED.read_text(encoding="utf-8")
-    assert "&& !config.expandThoughts" not in source
-    start = source.index("正文开始输出时收起思考面板")
-    block = source[start: start + 400]
+    embed = EMBED.read_text(encoding="utf-8")
+    interactive = (ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts").read_text(encoding="utf-8")
+    assert "useEmbedInteractiveActions(" in embed
+    assert "&& !config.expandThoughts" not in embed
+    assert "&& !options.config.expandThoughts" not in interactive
+    start = interactive.index("正文开始输出时收起思考面板")
+    block = interactive[start: start + 400]
     assert "!timelineHasPending(msg.processTimeline)" in block
 
 

@@ -19,13 +19,16 @@ def test_token_format_usage_functions_exist_in_utils():
 
 
 def test_embed_chat_uses_database_icon_and_compact_token_usage():
-    content = _read("frontend/src/views/EmbedChat.vue")
+    embed = _read("frontend/src/views/EmbedChat.vue")
+    content = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    helpers = _read("frontend/src/utils/embed/messageHelpers.ts")
 
+    assert "<EmbedAgentMessage" in embed
     # Should have the new database icon and label
     assert "<span>用量 {{ getMessageTokenAmount(msg) }}</span>" in content
     assert "getMessageTokenTooltip(msg)" in content
-    assert "formatTokenUsageAmount" in content
-    assert "formatTokenUsageTooltip" in content
+    assert "formatTokenUsageAmount" in helpers
+    assert "formatTokenUsageTooltip" in helpers
 
     # Should have the database cylinder SVG
     assert '<ellipse cx="12" cy="5" rx="9" ry="3"' in content
@@ -55,18 +58,19 @@ def test_agent_debug_uses_database_icon_and_compact_token_usage():
 
 
 def test_embed_chat_actions_order_and_custom_tooltips():
-    content = _read("frontend/src/views/EmbedChat.vue")
+    embed = _read("frontend/src/views/EmbedChat.vue")
+    content = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
 
-    # 1. 顺序验证：copyMessage -> regenerate -> handleFeedback(msg, 'up') -> handleFeedback(msg, 'down') -> mode="data" -> 用量
-    idx_copy = content.find("copyMessage(visibleStreamBody(msg))", content.find("isGeneralAgentMessage"))
-    # 从 AI 回复区域开始定位
-    ai_section_idx = content.find("!(isProcessing && msg.id === lastAgentMessage?.id)")
+    assert "<EmbedAgentMessage" in embed
+    # 1. 顺序验证：copy-message -> regenerate -> feedback('up') -> feedback('down') -> mode="data" -> 用量
+    # 从 AI 回复操作栏区域开始定位
+    ai_section_idx = content.find("!(isProcessing && isLastAgentMessage)")
     assert ai_section_idx != -1
 
-    idx_copy = content.find("copyMessage(visibleStreamBody(msg))", ai_section_idx)
-    idx_regen = content.find("@click=\"regenerate\"", ai_section_idx)
-    idx_like = content.find("handleFeedback(msg, 'up')", ai_section_idx)
-    idx_dislike = content.find("handleFeedback(msg, 'down')", ai_section_idx)
+    idx_copy = content.find("emit('copy-message', visibleStreamBody(msg))", ai_section_idx)
+    idx_regen = content.find("@click=\"emit('regenerate')\"", ai_section_idx)
+    idx_like = content.find("emit('feedback', 'up')", ai_section_idx)
+    idx_dislike = content.find("emit('feedback', 'down')", ai_section_idx)
     idx_data = content.find('mode="data"', ai_section_idx)
     idx_token = content.find("用量 {{ getMessageTokenAmount(msg) }}", ai_section_idx)
 

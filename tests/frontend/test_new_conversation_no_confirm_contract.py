@@ -35,9 +35,12 @@ def test_the_confirmation_modal_is_gone():
 
 
 def test_new_command_starts_a_conversation_directly():
-    source = _source()
-    start = source.index('case "/new":')
-    branch = source[start : source.index('case "/project":', start)]
+    assert "useEmbedSlashCommands(" in _source()
+    slash_source = (
+        ROOT / "frontend/src/composables/embed/useEmbedSlashCommands.ts"
+    ).read_text(encoding="utf-8")
+    start = slash_source.index('case "/new":')
+    branch = slash_source[start : slash_source.index('case "/project":', start)]
     assert "startNewConversation()" in branch, "/new 没有直接开始新对话"
     assert "Confirm" not in branch, "/new 分支里还留着确认相关的调用"
     # 别名要与主命令同一处理，不能只改一个。

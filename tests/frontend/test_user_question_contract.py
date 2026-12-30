@@ -79,6 +79,7 @@ def test_user_question_frontend_wiring_is_independent_from_business_confirmation
     card = (ROOT / "frontend/src/components/UserQuestionCard.vue").read_text(encoding="utf-8")
     handlers = (ROOT / "frontend/src/utils/agentscopeSseHandlers.ts").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
     debug = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
 
     assert "UserQuestionCard" in card
@@ -86,7 +87,8 @@ def test_user_question_frontend_wiring_is_independent_from_business_confirmation
     assert "allow_custom_input" in card
     assert 'case "user_question"' in handlers
     assert "handleUserQuestion" in handlers
-    assert "UserQuestionCard" in embed
+    assert "<EmbedAgentMessage" in embed
+    assert "UserQuestionCard" in embed_agent_msg
     assert "UserQuestionCard" in debug
     assert "取消提问" in card
     assert "cancelled" in card
@@ -140,8 +142,12 @@ def test_cards_collapsible_and_toggle_contract():
     assert "expanded" in biz_card
 
     # EmbedChat 与 AgentDebug 中的工具确认框与外部执行框折叠支持
-    assert "msg.pendingPermission.expanded" in embed
-    assert "msg.pendingExternalExecution.expanded" in embed
+    embed_actions = (ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts").read_text(encoding="utf-8")
+    embed_agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
+    assert "useEmbedInteractiveActions(" in embed
+    assert "<EmbedAgentMessage" in embed
+    assert "msg.pendingPermission.expanded" in embed_actions
+    assert "msg.pendingExternalExecution.expanded" in embed_agent_msg
     assert "msg.pendingPermission.expanded" in debug
     assert "msg.pendingExternalExecution.expanded" in debug
 
@@ -219,19 +225,38 @@ def test_card_emits_option_action_without_swallowing_submit():
 
 
 @pytest.mark.parametrize(
-    "page", ["frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"]
+    "page, actions_file, open_call",
+    [
+        (
+            "frontend/src/views/EmbedChat.vue",
+            "frontend/src/composables/embed/useEmbedInteractiveActions.ts",
+            "void options.openKnowledgePortal();",
+        ),
+        (
+            "frontend/src/views/AgentDebug.vue",
+            "frontend/src/views/AgentDebug.vue",
+            "void openKnowledgePortal();",
+        ),
+    ],
 )
-def test_pages_wire_option_action_to_knowledge_portal(page):
+def test_pages_wire_option_action_to_knowledge_portal(page, actions_file, open_call):
     """「我自己指定」点了就该把知识库门户拉出来，省得用户自己找入口。"""
-    source = (ROOT / page).read_text(encoding="utf-8")
+    page_source = (ROOT / page).read_text(encoding="utf-8")
+    source = (ROOT / actions_file).read_text(encoding="utf-8")
 
-    assert '@option-action="handleUserQuestionOptionAction"' in source
+    if page.endswith("EmbedChat.vue"):
+        agent_msg_source = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
+        assert "<EmbedAgentMessage" in page_source
+        assert '@user-question-option-action="handleUserQuestionOptionAction"' in page_source
+        assert '@option-action="emit(\'user-question-option-action\', $event)"' in agent_msg_source
+    else:
+        assert '@option-action="handleUserQuestionOptionAction"' in page_source
     assert "function handleUserQuestionOptionAction(action: string)" in source
     handler = source[source.index("function handleUserQuestionOptionAction"):]
-    handler = handler[: handler.index("\n}") + 2]
+    handler = handler[: handler.index("\n  }") + 4] if actions_file != page else handler[: handler.index("\n}") + 2]
     assert 'action === "open_dataset_picker"' in handler
     # 必须走统一入口：它才会 await fetchDatasets()，只翻开关会得到空面板
-    assert "void openKnowledgePortal();" in handler
+    assert open_call in handler
     assert "showKnowledgePortal.value = true" not in handler
 
 

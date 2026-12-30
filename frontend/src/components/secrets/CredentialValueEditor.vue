@@ -23,11 +23,15 @@ import {
   type CredentialField,
   type CredentialTemplate,
 } from '../../utils/credentialTemplates'
-import { canAdoptSkeleton } from '../../utils/credentialRotateSeed'
+import {
+  canAdoptSkeleton,
+  extractTemplateExtras,
+  mergeTemplateExtras,
+} from '../../utils/credentialRotateSeed'
 
 const props = withDefaults(
   defineProps<{
-    /** 只影响提示文案：变量可读可复制，凭证建完不可读 */
+    /** 提示文案，以及变量轮换预填时「未改字段不写回」的判定 */
     secretType?: 'credential' | 'variable'
     /**
      * 轮换态：**档位与模板**由既有凭据定死。
@@ -72,7 +76,7 @@ const isStructured = computed(() => format.value === 'json')
 // ── 编辑态 ───────────────────────────────────────────────────────────
 const values = ref<Record<string, unknown>>({})
 const advancedOpen = ref(false)
-/** 自由输入档默认打码；点「显示」才看得清。只切样式，绝不回读已保存的值。 */
+/** 自由输入档默认打码；点「显示」才看得清。只切样式，组件自己不去拉取值。 */
 const revealPlain = ref(false)
 /** 一次性提示：模式切换、键会被丢弃这类「用户需要知道但不算校验错误」的事 */
 const notice = ref('')
@@ -88,6 +92,10 @@ const pasteError = ref(false)
 let pushingOut = false
 /** 由键值对编辑器自己推出去的文本，避免 watch(value) 再回解一遍 */
 let pushingRaw = false
+/** 模板轮换预填时的表单快照：用户没改字段就不把旧 JSON 重新序列化 */
+let prefilledFormSnapshot: string | null = null
+/** 锁定模板时原值里不属于模板字段的键，用户改别的字段后仍要带着 */
+let templateExtras: Record<string, unknown> | null = null
 
 /* ── 自定义 JSON：键值对编辑态 ───────────────────────────────────────
  *
@@ -175,13 +183,18 @@ function hydrateRaw(text: string) {
     return
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
-  // 敏感标记不在 JSON 里，切视图时按字段名沿用，否则每次切都会把勾选丢光
+  // 敏感标记不在 JSON 里，切视图时按字段名沿用，否则每次切都会把勾选丢光。
+  // 新出现的键沿用 fields 给的敏感名单：变量轮换会把真值带回来，敏感标记若只
+  // 沿用旧行就会丢，旧密码会以「非敏感」进入列表摘要。旧行上的用户勾选优先。
   const remembered = new Map(rawRows.value.map((row) => [row.key.trim(), row.secret]))
+  const inheritedSensitive = new Set(
+    (secretFields.value || []).map((name) => String(name).trim()).filter(Boolean),
+  )
   rawRows.value = Object.entries(parsed as Record<string, unknown>).map(([key, item]) => ({
     key,
     type: rawValueTypeOf(item),
     value: item !== null && typeof item === 'object' ? JSON.stringify(item) : String(item),
-    secret: remembered.get(key) || false,
+    secret: remembered.has(key) ? Boolean(remembered.get(key)) : inheritedSensitive.has(key),
   }))
   rawRevealed.value = {}
 }
@@ -236,7 +249,8 @@ function switchRawView(next: 'kv' | 'json') {
 /**
  * 轮换态的「自定义 JSON」开局。
  *
- * 轮换不回读旧值（值本来就不可读），所以 rawRows 必然是空的。之前只补一行空行：
+ * 凭证类轮换不回读旧值（值本来就不可读），rawRows 开局为空；变量类可能已经
+ * 带着父组件预填的当前值挂载，由下面的 value 分支铺成表格。之前只补一行空行：
  * 不补的话表格区一片空白、红字写着「至少填一个字段」，明明能填却看不出来；
  * 但只补一行也有问题——用户得凭记忆把原来的键名默写一遍，错一个字母，
  * 别处 `${secret:标识.字段}` 的引用就静默失效。
@@ -265,6 +279,14 @@ watch(
         }
       }
       // 已经有内容（用户开始填了）就不动它
+      if (rawRows.value.length) return
+    }
+
+    // 轮换开局时 value 可能已经带着旧值（变量可读，父组件预填）进来。
+    // watch(value) 只处理挂载后的变化，这里不主动解析的话，键值对视图只剩
+    // 空白占位，而 value 仍是旧 JSON——不动就提交旧值，一动字段又被空表覆盖。
+    if (value.value.trim()) {
+      hydrateRaw(value.value)
       if (rawRows.value.length) return
     }
 
@@ -361,7 +383,8 @@ function pickedValues(): Record<string, unknown> {
 
 function serialize(): string {
   const picked = pickedValues()
-  return Object.keys(picked).length ? JSON.stringify(picked, null, 2) : ''
+  const merged = mergeTemplateExtras(props.lockStructure ? templateExtras : null, picked)
+  return Object.keys(merged).length ? JSON.stringify(merged, null, 2) : ''
 }
 
 function pushOut() {
@@ -390,6 +413,15 @@ function hydrate(text: string) {
     next[field.key] = source[field.key] === undefined ? emptyValueOf(field) : source[field.key]
   }
   values.value = next
+  if (props.lockStructure && String(text || '').trim()) {
+    templateExtras = extractTemplateExtras(text, current.fields.map((field) => field.key))
+    // 变量可读，轮换时父组件会把旧值直接带进来。挂载表单会触发 hydrate →
+    // watch(values) → pushOut；没改字段前不能写回，否则模板序列化会改掉原值。
+    prefilledFormSnapshot = props.secretType === 'variable' ? JSON.stringify(next) : null
+  } else {
+    templateExtras = null
+    prefilledFormSnapshot = null
+  }
 }
 
 /** 模板里所有 secret 字段（含当前隐藏的）：值里可能残留，摘要必须一律排除 */
@@ -416,7 +448,13 @@ watch(
 
 watch(
   values,
-  () => pushOut(),
+  () => {
+    if (prefilledFormSnapshot !== null) {
+      if (JSON.stringify(values.value) === prefilledFormSnapshot) return
+      prefilledFormSnapshot = null
+    }
+    pushOut()
+  },
   { deep: true },
 )
 

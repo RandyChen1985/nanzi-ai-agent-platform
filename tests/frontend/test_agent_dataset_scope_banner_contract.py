@@ -43,10 +43,12 @@ def test_banner_component_exists_and_promises_no_hard_scope():
 
 def test_embed_mounts_banner_next_to_knowledge_scope_banner():
     embed = _read(EMBED)
+    routing = _read(ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    assert "useEmbedRoutingAndAgents(" in embed
     assert 'import DatasetScopeBanner from "@/components/chat/DatasetScopeBanner.vue"' in embed
     assert "showDatasetScopeBanner" in embed
     # 数据来源是 allowed 列表上的 metadata_dataset_count
-    assert "metadata_dataset_count" in embed
+    assert "metadata_dataset_count" in routing
     # 按智能体记关闭状态，换一个智能体重新提示
     assert "datasetScopeDismissedAgentId" in embed
 

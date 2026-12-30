@@ -47,8 +47,9 @@ def test_conversation_without_record_does_not_inherit_account_default():
     无记录的会话若回落账号默认，表现为「我改 A，B 刷新也跟着变」，
     与会话级的目标冲突，因此应显式按「智能委派」处理。
     """
-    source = _embed()
-    assert "if (!routing) {" in source
+    assert "useEmbedRoutingAndAgents(" in _embed()
+    routing = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
+    assert "if (!routing) {" in routing
 
 
 def test_adopting_shared_pointer_also_claims_it_for_the_tab():
@@ -57,7 +58,7 @@ def test_adopting_shared_pointer_also_claims_it_for_the_tab():
     否则这个标签自己的指针永远为空，下次刷新又会读到被别人覆盖的共享指针。
     """
     source = _embed()
-    assert "conversationId.value = savedId;" in source
+    assert "adoptConversationId(savedId);" in source
     assert "persistConversationId(savedId);" in source
 
 
@@ -66,6 +67,9 @@ def test_trace_detail_surfaces_conversation_id():
 
     回溯详情的响应里本来就带 history.conversation_id，只是模板没露出来。
     """
-    source = _embed()
-    assert "copyToClipboard(traceLogData.history.conversation_id" in source
-    assert "String(traceLogData.history.conversation_id).slice(0, 8)" in source
+    embed = _embed()
+    assert "<EmbedTraceModal" in embed
+    assert '@copy="copyToClipboard"' in embed
+    modal = (ROOT / "frontend/src/components/embed/EmbedTraceModal.vue").read_text(encoding="utf-8")
+    assert "emit('copy', traceLogData.history.conversation_id" in modal
+    assert "String(traceLogData.history.conversation_id).slice(0, 8)" in modal

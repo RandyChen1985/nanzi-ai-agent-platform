@@ -8,8 +8,9 @@ pytestmark = pytest.mark.no_infrastructure
 
 
 def test_continuation_actions_have_function_level_submission_guards():
+    assert "useEmbedInteractiveActions(" in (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
     for relative_path in (
-        "frontend/src/views/EmbedChat.vue",
+        "frontend/src/composables/embed/useEmbedInteractiveActions.ts",
         "frontend/src/views/AgentDebug.vue",
     ):
         source = (ROOT / relative_path).read_text(encoding="utf-8")
@@ -28,7 +29,7 @@ def test_continuation_actions_have_function_level_submission_guards():
 def test_permission_resume_keeps_a_followup_request_pending():
     """第二次工具审批的 awaiting_permission 终态不能覆盖新卡片的 pending 状态。"""
     for relative_path in (
-        "frontend/src/views/EmbedChat.vue",
+        "frontend/src/composables/embed/useEmbedInteractiveActions.ts",
         "frontend/src/views/AgentDebug.vue",
     ):
         source = (ROOT / relative_path).read_text(encoding="utf-8")
@@ -45,7 +46,7 @@ def test_external_resume_keeps_a_followup_request_pending():
     而后端会一直挂到挂起快照 TTL 到期。
     """
     for relative_path in (
-        "frontend/src/views/EmbedChat.vue",
+        "frontend/src/composables/embed/useEmbedInteractiveActions.ts",
         "frontend/src/views/AgentDebug.vue",
     ):
         source = (ROOT / relative_path).read_text(encoding="utf-8")
@@ -58,16 +59,21 @@ def test_external_resume_keeps_a_followup_request_pending():
 
 def test_initial_stream_keeps_composer_busy_while_continuation_is_pending():
     """首段流结束时，待确认的后续操作仍必须占用当前会话。"""
-    expected = (
-        'isProcessing.value = agentMsg.value.pendingPermission?.status === "pending" '
-        '|| agentMsg.value.pendingExternalExecution?.status === "pending";'
+    assert "useEmbedSendMessage(" in (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    targets = (
+        (
+            "frontend/src/composables/embed/useEmbedSendMessage.ts",
+            "const sendSandboxHealthReport",
+            'options.isProcessing.value = agentMsg.value.pendingPermission?.status === "pending" || agentMsg.value.pendingExternalExecution?.status === "pending";',
+        ),
+        (
+            "frontend/src/views/AgentDebug.vue",
+            "const addRealLog",
+            'isProcessing.value = agentMsg.value.pendingPermission?.status === "pending" || agentMsg.value.pendingExternalExecution?.status === "pending";',
+        ),
     )
-    boundaries = {
-        "frontend/src/views/EmbedChat.vue": "const BOTTOM_THRESHOLD_PX",
-        "frontend/src/views/AgentDebug.vue": "const addRealLog",
-    }
-    for relative_path, boundary in boundaries.items():
+    for relative_path, boundary, expected in targets:
         source = (ROOT / relative_path).read_text(encoding="utf-8")
         start = source.index("const sendMessageInternal = async")
-        body = source[start : source.index(boundary, start)]
+        body = " ".join(source[start : source.index(boundary, start)].split())
         assert expected in body, relative_path

@@ -56,12 +56,19 @@ def test_card_offers_discard_and_receipts_it():
 
 def test_both_pages_wire_discard_and_keep_input_locked_while_pending():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    embed_actions = _read("frontend/src/composables/embed/useEmbedInteractiveActions.ts")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
-    for page in (embed, debug):
-        assert '@discard="discardPendingPermission(msg)"' in page
-        assert "const discardPendingPermission = (msg: Message) =>" in page
-        assert "pending.discarded = true;" in page
+    assert "useEmbedInteractiveActions(" in embed
+    assert "<EmbedAgentMessage" in embed
+    assert '@discard-permission="discardPendingPermission(msg)"' in embed
+    assert '@discard="emit(\'discard-permission\')"' in embed_agent_msg
+    assert '@discard="discardPendingPermission(msg)"' in debug
+
+    for page, actions_src in ((embed, embed_actions), (debug, debug)):
+        assert "const discardPendingPermission = (msg: Message) =>" in actions_src
+        assert "pending.discarded = true;" in actions_src
         # 待确认期间不能把输入框当空闲：锁态里必须有这一项
         assert "const pendingPermissionLocking = computed(" in page
         assert "pendingPermissionLocking" in page
@@ -76,11 +83,15 @@ def test_expiry_is_persisted_so_the_pending_lock_can_release():
 
     card = _read("frontend/src/components/chat/ToolPermissionCard.vue")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    embed_actions = _read("frontend/src/composables/embed/useEmbedInteractiveActions.ts")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
     assert '(event: "expire"): void' in card
     assert 'emit("expire")' in card
-    for page in (embed, debug):
-        assert '@expire="expirePendingPermission(msg)"' in page
-        assert "const expirePendingPermission = (msg: Message) =>" in page
-        assert 'pending.status = "expired";' in page
+    assert '@expire-permission="expirePendingPermission(msg)"' in embed
+    assert '@expire="emit(\'expire-permission\')"' in embed_agent_msg
+    assert '@expire="expirePendingPermission(msg)"' in debug
+    for actions_src in (embed_actions, debug):
+        assert "const expirePendingPermission = (msg: Message) =>" in actions_src
+        assert 'pending.status = "expired";' in actions_src

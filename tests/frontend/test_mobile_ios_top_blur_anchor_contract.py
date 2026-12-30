@@ -96,13 +96,15 @@ def test_mobile_top_edge_anchor_follows_chat_iframe_surface() -> None:
     """聊天页隐藏平台顶栏时，锚点颜色必须跟随 iframe 主题，不能固定白色露白条。"""
     dashboard = _source()
     embed_chat = EMBED_CHAT.read_text(encoding="utf-8")
+    host_bridge = (ROOT / "frontend/src/composables/embed/useEmbedHostBridge.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedHostBridge(" in embed_chat
     assert "const mobileTopEdgeAnchorStyle = computed(() =>" in dashboard
     assert "var(--chat-iframe-top-bg, #ffffff)" in dashboard
-    assert "--chat-iframe-top-bg" in embed_chat
-    assert "window.parent.document.documentElement.style.setProperty" in embed_chat
+    assert "--chat-iframe-top-bg" in host_bridge
+    assert "window.parent.document.documentElement.style.setProperty" in host_bridge
     # 仅主聊天页非预览 iframe 可写顶边锚点主题，卸载与离开聊天路由时必须清理防残留黑条
-    assert 'parentPath.startsWith("/dashboard/chat")' in embed_chat
-    assert "resetParentChatTopBg()" in embed_chat
-    assert 'removeProperty("--chat-iframe-top-bg")' in embed_chat
+    assert 'parentPath.startsWith("/dashboard/chat")' in host_bridge
+    assert "resetParentChatTopBg()" in host_bridge
+    assert 'removeProperty("--chat-iframe-top-bg")' in host_bridge
     assert 'removeProperty("--chat-iframe-top-bg")' in dashboard

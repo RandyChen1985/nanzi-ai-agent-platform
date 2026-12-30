@@ -44,6 +44,10 @@ def test_stale_pending_logs_bumps_badge_cache_version(vue_file: Path):
 
 def test_badge_cache_reuse_checks_log_version():
     """失效信号本身不能被删：checks 里少了 logVersion，缓存在流式过程中就不会刷新。"""
-    source = _source(EMBED_CHAT)
-    assert "cached.logVersion === logVersion" in source
-    assert "skillFlowBadgeLogVersion" in source
+    embed_source = _source(EMBED_CHAT)
+    agent_msg_source = _source(ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue")
+    helpers_source = _source(ROOT / "frontend/src/utils/embed/messageHelpers.ts")
+    assert "<EmbedAgentMessage" in embed_source
+    assert "getSkillFlowBadgesForMessage" in agent_msg_source
+    assert "cached.logVersion === logVersion" in helpers_source
+    assert "skillFlowBadgeLogVersion" in helpers_source

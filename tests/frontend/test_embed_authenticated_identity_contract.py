@@ -16,14 +16,25 @@ def _source(relative_path: str) -> str:
 
 def test_embedchat_does_not_accept_host_identity_overrides():
     source = _source("frontend/src/views/EmbedChat.vue")
+    auth_source = _source("frontend/src/composables/embed/useEmbedAuth.ts")
 
+    assert "useEmbedAuth(" in source
     assert "data.user_info" not in source
     assert "data.user)" not in source
     assert "currentUser.value = u" not in source
+    init_start = auth_source.index("const applyHostInitConfig = async")
+    init_body = auth_source[
+        init_start : auth_source.index("const handleInitConfig = async", init_start)
+    ]
+    # 宿主 INIT_CONFIG 的权威处理已搬到 useEmbedAuth：负向断言必须盯着这个函数体，
+    # 只扫 EmbedChat.vue 会变成空检查。
+    assert "data.user_info" not in init_body
+    assert "data.user)" not in init_body
+    assert "currentUser" not in init_body
     assert "business_context" in source
     assert "const sanitizeBusinessValue =" in source
     assert "key.trim().toLowerCase()" in source
-    assert "delete logData.user_info" in source
+    assert "delete logData.user_info" in auth_source
 
 
 def test_mainline_chat_does_not_send_init_config_user_info():

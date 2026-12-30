@@ -36,7 +36,7 @@ def _read(relative_path: str) -> str:
 # 两个对话视图各自的历史加载入口：EmbedChat（用户端）与 AgentDebug（调试台）。
 # 二者都必须支持提问卡回放，缺一都会出现「历史里只剩一行需要用户回答」。
 HISTORY_LOADERS = (
-    (EMBED_CHAT, "const fetchConversationHistory = async", 9000),
+    (EMBED_CHAT, "const fetchConversationHistory = async", 9600),
     (AGENT_DEBUG, "const loadSessionHistory = async", 6000),
 )
 
@@ -94,9 +94,17 @@ def test_resolved_answer_also_clears_timeline_pending_step():
     assert "markUserQuestionTimelineResolved(message.processTimeline" in body, "回填未收尾时间线步骤"
 
 
-@pytest.mark.parametrize("relative_path", (EMBED_CHAT, AGENT_DEBUG))
-def test_submit_action_resolves_timeline_step_immediately(relative_path: str) -> None:
+@pytest.mark.parametrize(
+    "relative_path, send_call",
+    (
+        ("frontend/src/composables/embed/useEmbedInteractiveActions.ts", "await options.sendMessage()"),
+        (AGENT_DEBUG, "await sendMessage()"),
+    ),
+)
+def test_submit_action_resolves_timeline_step_immediately(relative_path: str, send_call: str) -> None:
     """实时提交也要收尾，避免同一消息在实时与刷新后显示不一致。"""
+    if relative_path.endswith("useEmbedInteractiveActions.ts"):
+        assert "useEmbedInteractiveActions(" in _read(EMBED_CHAT)
     source = _read(relative_path)
     start = source.index("const submitUserQuestion = async")
     body = source[start : start + 1200]
@@ -104,7 +112,7 @@ def test_submit_action_resolves_timeline_step_immediately(relative_path: str) ->
         "markUserQuestionTimelineResolved(msg.processTimeline, card.question_id)" in body
     ), (relative_path, "提交后未收尾时间线步骤")
     assert body.index("markUserQuestionTimelineResolved") < body.index(
-        "await sendMessage()"
+        send_call
     ), (relative_path, "收尾应发生在发起请求前")
 
 

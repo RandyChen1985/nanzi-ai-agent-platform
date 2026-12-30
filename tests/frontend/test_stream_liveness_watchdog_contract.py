@@ -106,17 +106,19 @@ def test_embed_chat_wires_the_watchdog_into_the_stream_loop():
 
 
 def test_watchdog_is_cleared_in_finally():
-    source = _embed_source()
-    # 主流 finally 紧邻 BOTTOM_THRESHOLD_PX 定义之前，取最后一个 `} finally {` 更稳。
-    tail = source.split("const BOTTOM_THRESHOLD_PX", 1)[0]
+    embed_source = _embed_source()
+    assert "useEmbedSendMessage(" in embed_source
+    assert "streamLivenessOwnerToken !== expectedOwnerToken" in embed_source
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    tail = send_source.split("const sendSandboxHealthReport", 1)[0]
     finally_block = tail.rsplit("} finally {", 1)[1]
-    assert "stopStreamLivenessWatch()" in finally_block
+    assert "options.stopStreamLivenessWatch(streamToken)" in finally_block
 
 
 def test_watchdog_abort_is_not_reported_as_user_stop():
     """看门狗中止要能被识别出来，不能追加「[用户终止]」误导用户。"""
-    source = _embed_source()
-    abort_block = source.split('if (e.name === "AbortError") {', 1)[1].split("} else if", 1)[0]
-    assert "streamAbortReason" in abort_block
+    send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    abort_block = send_source.split('if (e.name === "AbortError") {', 1)[1].split("} else if", 1)[0]
+    assert "getStreamAbortReason" in abort_block
     # 「[用户终止]」必须落在 streamAbortReason 判断之后的 else 分支。
-    assert abort_block.index("streamAbortReason") < abort_block.index("[用户终止]")
+    assert abort_block.index("getStreamAbortReason") < abort_block.index("[用户终止]")

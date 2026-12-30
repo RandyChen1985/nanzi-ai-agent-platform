@@ -126,34 +126,39 @@ def test_every_terminal_convergence_settles_the_timeline():
     `finishRecoveredTurn()`：它同时落定时间线、置完成态并清草稿/快照。这样新增
     收敛分支时不会再出现「只置了完成态、忘了 settle」的漏收尾。
     """
-    source = EMBED_CHAT.read_text(encoding="utf-8")
-    start = source.index("const finishRecoveredTurn = () => {")
-    body = source[start:source.index("\n};", start)]
+    embed = EMBED_CHAT.read_text(encoding="utf-8")
+    recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    assert "useEmbedStreamRecovery(" in embed
+    assert "useEmbedSendMessage(" in embed
+
+    start = recovery.index("const finishRecoveredTurn = () => {")
+    body = recovery[start:recovery.index("\n  };", start)]
     assert "settleRecoveredTimeline();" in body
     assert "recoveryCardTerminalApplied.value = true;" in body
 
-    sync_start = source.index("const syncLatestSessionHistory = async")
-    sync_body = source[sync_start:source.index("\n  };", sync_start)]
+    sync_start = recovery.index("const syncLatestSessionHistory = async")
+    sync_body = recovery[sync_start:recovery.index("const scheduleRunRecoverySync", sync_start)]
     assert sync_body.count("finishRecoveredTurn();") >= 3, "所有历史收敛分支都必须走统一收尾"
     assert "recoveryCardTerminalApplied.value = true;" not in sync_body
 
     # SSE 自然结束路径仍要自行收尾（此时没有历史收敛分支可走）。
-    assert "settleRecoveredTimeline();" in source
-    assert "recoveryCardTerminalApplied.value = true;" in source
+    assert "options.settleRecoveredTimeline();" in send
+    assert "options.recoveryCardTerminalApplied.value = true;" in send
 
 
 def _settle_helper_body() -> str:
-    """取出顶层收尾函数的函数体（到第一个顶层 `};` 为止）。"""
-    source = EMBED_CHAT.read_text(encoding="utf-8")
+    """取出收尾函数的函数体（到结束 `};` 为止）。"""
+    source = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
     start = source.index("const settleRecoveredTimeline = () => {")
-    end = source.index("\n};", start)
+    end = source.index("\n  };", start)
     return source[start:end]
 
 
 def test_settle_helper_does_not_touch_function_local_agent_msg():
     """回归护栏（真实反馈）：气泡尾部多出「[错误: agentMsg is not defined]」。
 
-    收尾函数定义在 setup 顶层，而 `agentMsg` 是 sendMessageInternal 内的局部 ref：
+    收尾函数定义在顶层，而 `agentMsg` 是 sendMessageInternal 内的局部 ref：
     顶层作用域引用它必然抛 ReferenceError，被该函数的 catch 捕获后拼进回答正文，
     于是每一轮正常结束都「多一行报错」；且异常发生在 try 内，紧随其后的
     `clearStreamReplayTimer()` 被整段跳过（续显轮询定时器残留）。
@@ -168,12 +173,13 @@ def test_settle_helper_resolves_target_from_shared_scope():
 
     两处「先清草稿再收尾」的终态收敛路径（正常收流结束、历史补齐落地）说明不能只看草稿。
     """
-    source = EMBED_CHAT.read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
     assert "const currentStreamAgentMessage = (): Message | null" in source
     resolver = source[
         source.index("const currentStreamAgentMessage = (): Message | null"):
-        source.index("\n};", source.index("const currentStreamAgentMessage = (): Message | null"))
+        source.index("\n  };", source.index("const currentStreamAgentMessage = (): Message | null"))
     ]
-    assert "activeStreamDraft" in resolver
+    assert "getActiveStreamDraft" in resolver
     # 解析细节收在解析函数里：收尾函数只消费结果，避免又出现作用域外引用。
+    assert "getActiveStreamDraft" not in _settle_helper_body()
     assert "activeStreamDraft" not in _settle_helper_body()

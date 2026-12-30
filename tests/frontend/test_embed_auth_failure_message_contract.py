@@ -23,6 +23,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_AUTH = ROOT / "frontend/src/composables/embed/useEmbedAuth.ts"
 
 # 旧文案：对 Ticket 场景是误导，不应再作为唯一提示
 MISLEADING_TEXT = "认证失败，请检查您的账号是否有权限访问！"
@@ -32,18 +33,21 @@ def _source() -> str:
     return EMBED_CHAT.read_text(encoding="utf-8")
 
 
+def _auth_source() -> str:
+    return EMBED_AUTH.read_text(encoding="utf-8")
+
+
 def test_auth_failure_reason_state_and_view_mapping_exist():
     """必须存在失败原因状态与展示映射，而非单一硬编码文案。"""
-    source = _source()
+    assert "useEmbedAuth(" in _source()
+    source = _auth_source()
     assert "authFailureReason" in source, "缺少按原因区分的失败状态"
     assert "authFailureView" in source, "缺少失败提示的展示映射"
 
 
 def test_invalid_ticket_message_is_actionable_and_not_permission_blame():
     """Ticket 失败应说明「一次性、不可重复使用」，而不是让用户查账号权限。"""
-    source = _source()
-    # 锚定定义本身：模板中的 `{{ authFailureView.title }}`（行 ~319）出现在
-    # <script> 里的定义（行 ~6424）之前，用 index("authFailureView") 会取到模板用法。
+    source = _auth_source()
     view_start = source.index("const authFailureView")
     view_block = source[view_start : view_start + 1600]
 
@@ -66,23 +70,24 @@ def test_every_init_failure_reports_a_reason():
     锚定 `type: "INIT_FAILURE"` 而不是 `reason: "`：后者在 reason 改用变量
     （`reason: authFailureReason.value`）后就匹配不到了，会让本测试悄悄失去覆盖力。
     """
-    source = _source()
     missing = []
-    idx = 0
-    while True:
-        idx = source.find('type: "INIT_FAILURE"', idx)
-        if idx == -1:
-            break
-        # 取该上报点前 400 字符，检查是否设置了原因
-        window_start = max(0, idx - 400)
-        window = source[window_start:idx]
-        if "authFailureReason.value" not in window:
-            line_no = source[:idx].count("\n") + 1
-            missing.append(line_no)
-        idx += 1
+    for path in (EMBED_CHAT, EMBED_AUTH):
+        source = path.read_text(encoding="utf-8")
+        idx = 0
+        while True:
+            idx = source.find('type: "INIT_FAILURE"', idx)
+            if idx == -1:
+                break
+            # 取该上报点前 400 字符，检查是否设置了原因
+            window_start = max(0, idx - 400)
+            window = source[window_start:idx]
+            if "authFailureReason.value" not in window:
+                line_no = source[:idx].count("\n") + 1
+                missing.append(f"{path.name}:{line_no}")
+            idx += 1
 
     assert not missing, (
-        f"以下 INIT_FAILURE 上报点未设置 authFailureReason，会回落成笼统文案：行 {missing}"
+        f"以下 INIT_FAILURE 上报点未设置 authFailureReason，会回落成笼统文案：{missing}"
     )
 
 
@@ -112,7 +117,7 @@ def test_origin_mismatch_is_distinguished_from_consumed_ticket():
     实测有人看到该文案后，以为「票被别人用掉了」，实际只是 `allowed_origins`
     填的是线上域名、而当时访问的是 `http://localhost:8001`。
     """
-    source = _source()
+    source = _auth_source()
 
     assert "origin_not_allowed" in source, "缺少「来源不被允许」这一独立失败原因"
 
@@ -135,7 +140,7 @@ def test_origin_mismatch_is_distinguished_from_consumed_ticket():
 
 def test_exchange_failure_status_is_classified_by_http_code():
     """兑换失败必须按 HTTP 状态码分类：403 -> 来源问题，其余 -> 票不可用。"""
-    source = _source()
+    source = _auth_source()
     start = source.index("const exchangeTicketAndApply")
     end = source.index("const exchangeTicketOnce", start)
     body = source[start:end]
@@ -147,12 +152,13 @@ def test_exchange_failure_status_is_classified_by_http_code():
 
 def test_ticket_failure_reason_is_used_at_every_reporting_site():
     """每个上报 ticket 失败的地方都要用映射后的原因，不能写死 invalid_ticket。"""
-    source = _source()
+    combined = f"{_source()}\n{_auth_source()}"
 
-    assert "const resolveTicketFailureReason" in source, "缺少失败原因映射函数"
-    assert 'authFailureReason.value = "invalid_ticket"' not in source, (
+    assert "const resolveTicketFailureReason" in _auth_source(), "缺少失败原因映射函数"
+    assert 'authFailureReason.value = "invalid_ticket"' not in combined, (
         "仍有地方把 ticket 失败写死为 invalid_ticket，403 会被误报成「票已失效」"
     )
-    assert source.count("authFailureReason.value = resolveTicketFailureReason()") == 3, (
-        "三处 ticket 失败上报点（INIT_CONFIG / resetSession / URL ticket）都应使用映射后的原因"
+    assert combined.count("authFailureReason.value = resolveTicketFailureReason()") == 5, (
+        "五处 ticket 失败上报点（INIT_CONFIG ticket / 无凭据等待 ticket / 已失败 ticket 后的"
+        "无凭据配置 / resetSession / URL ticket）都应使用映射后的原因"
     )

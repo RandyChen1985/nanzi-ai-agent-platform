@@ -19,12 +19,13 @@ def test_history_fetch_waits_until_pinned_agent_resolves_to_db_id():
     历史表存的是解析后的数据库 id，用 slug 过滤必然为空；侧栏会先闪一次
     「暂无会话历史」，看起来像历史丢了。
     """
-    source = _source()
-    fetch_body = source.split("const fetchHistory = async (isLoadMore = false) => {", 1)[1][:2000]
+    assert "useEmbedHistory(" in _source()
+    history_source = (ROOT / "frontend/src/composables/embed/useEmbedHistory.ts").read_text(encoding="utf-8")
+    fetch_body = history_source.split("const fetchHistory = async (isLoadMore = false) => {", 1)[1][:2000]
 
-    assert "if (urlPinnedAgentKey.value && !pinnedAgentId.value) return;" in fetch_body
+    assert "if (options.urlPinnedAgentKey.value && !options.pinnedAgentId.value) return;" in fetch_body
     # 守卫必须在真正发请求之前。
-    assert fetch_body.index("if (urlPinnedAgentKey.value && !pinnedAgentId.value) return;") < fetch_body.index(
+    assert fetch_body.index("if (options.urlPinnedAgentKey.value && !options.pinnedAgentId.value) return;") < fetch_body.index(
         'axios.get("/api/v1/chat/history"'
     )
 

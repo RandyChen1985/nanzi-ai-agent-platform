@@ -62,11 +62,19 @@ def test_chat_execution_timeline_uses_immutable_clone_and_ui_overrides():
 
 def test_both_chat_surfaces_throttle_reasoning_and_cache_hot_helpers():
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_helpers = (ROOT / "frontend/src/utils/embed/messageHelpers.ts").read_text(encoding="utf-8")
+    embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    embed_recovery = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    embed_actions = (ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts").read_text(encoding="utf-8")
+    assert "useEmbedSendMessage(" in embed
+    assert "useEmbedStreamRecovery(" in embed
+    assert "useEmbedInteractiveActions(" in embed
+    embed_combined = f"{embed}\n{embed_helpers}\n{embed_send}\n{embed_recovery}\n{embed_actions}"
     debug = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
 
     badges = (ROOT / "frontend/src/utils/skillFlowBadges.ts").read_text(encoding="utf-8")
 
-    for label, source in (("EmbedChat.vue", embed), ("AgentDebug.vue", debug)):
+    for label, source in (("EmbedChat.vue", embed_combined), ("AgentDebug.vue", debug)):
         assert "REASONING_FLUSH_INTERVAL_MS" in source, f"{label} 缺少思考节流间隔常量"
         assert "flushReasoningBuffer" in source, f"{label} 缺少 flushReasoningBuffer"
         assert "handleBufferedReasoningEvent" in source, f"{label} 缺少 handleBufferedReasoningEvent"
@@ -77,11 +85,11 @@ def test_both_chat_surfaces_throttle_reasoning_and_cache_hot_helpers():
         assert "createBufferedStreamEventPump" in source, f"{label} 恢复流缺少缓冲泵"
         assert "logSnapshots" not in source, f"{label} 不应保留每帧全量 logSnapshots 校验"
 
-    assert "serializeEmbedStreamSnapshot" in embed
-    assert "coalesceReplayTextEvents" in embed
+    assert "serializeEmbedStreamSnapshot" in embed_recovery
+    assert "coalesceReplayTextEvents" in embed_recovery
     assert "resolveMessageTimeMeta" in embed
     assert "getCachedTimeLabelNode" in embed
-    assert "replayedCount % 20 === 0" in embed
+    assert "replayedCount % 20 === 0" in embed_recovery
 
     assert "scrollToBottomFrame = requestAnimationFrame" in debug
 

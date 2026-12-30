@@ -19,7 +19,8 @@ def test_portal_banners_use_matching_resource_scope_flags():
 
 
 def test_skill_scope_is_used_for_keys_and_removal():
-    source = EMBED.read_text(encoding="utf-8")
+    assert "useEmbedResourceScope" in EMBED.read_text(encoding="utf-8")
+    source = (ROOT / "frontend" / "src" / "composables" / "embed" / "useEmbedResourceScope.ts").read_text(encoding="utf-8")
     assert "resourceScopeEntryKey" in source
     assert "resourceScopeEntriesMatch" in source
     # 入口 key 改为按分组类型统一生成，且在 scope 存在时把 scope 拼进 key，
@@ -27,6 +28,6 @@ def test_skill_scope_is_used_for_keys_and_removal():
     assert "resourceScopeEntryKey(type, item, index)" in source
     assert "scope ? `${type}:${scope}:${id}`" in source
     assert "resourceScopeEntriesMatch(type, entry, item)" in source
-    assert "resourceEntryMatchesOption(type || '', selected, option)" in source
+    assert 'resourceEntryMatchesOption(type || "", selected, option)' in source or "resourceEntryMatchesOption(type || '', selected, option)" in source
     assert "...(option.scope ? { scope: option.scope } : {})" in source
     assert "scope }" in source or "scope: option.scope" in source

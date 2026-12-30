@@ -44,6 +44,7 @@ def _ui_source() -> str:
         _read(path)
         for path in (
             "frontend/src/views/EmbedChat.vue",
+            "frontend/src/components/embed/EmbedChatHeader.vue",
             "frontend/src/components/embed/ChatInput.vue",
             "frontend/src/components/embed/WelcomeDashboard.vue",
         )

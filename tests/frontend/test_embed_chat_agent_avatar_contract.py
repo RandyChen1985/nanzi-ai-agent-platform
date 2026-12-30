@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def test_embed_chat_agent_messages_use_the_nanzi_agent_avatar_asset():
     source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
     settings_source = (ROOT / "frontend/src/components/embed/ChatSettings.vue").read_text(encoding="utf-8")
     bundled_avatar = ROOT / "frontend/src/assets/nanzi-agent-avatar.svg"
     brand_avatar = ROOT / "docs/brand/nanzi-agent-avatar.svg"
@@ -15,9 +16,12 @@ def test_embed_chat_agent_messages_use_the_nanzi_agent_avatar_asset():
     assert 'import agentAvatarUrl from "@/assets/nanzi-agent-avatar.svg";' in source
     assert "'/branding/nanzi-agent-avatar.svg'" not in source
     # 气泡头像不再直接用全局形象：改为三层继承解析（智能体头像 → 全局 → 内置默认）
-    assert ':src="msgAvatarSrc(msg) || agentAvatarUrl"' in source
-    assert '@error="handleAgentAvatarError"' in source
-    assert 'alt="NanZi AI agent"' in source
+    assert "<EmbedAgentMessage" in source
+    assert ':avatar-src="msgAvatarSrc(msg) || agentAvatarUrl"' in source
+    assert '@avatar-error="handleAgentAvatarError"' in source
+    assert ':src="avatarSrc"' in agent_msg
+    assert '@error="emit(\'avatar-error\', $event)"' in agent_msg
+    assert 'alt="NanZi AI agent"' in agent_msg
     assert bundled_avatar.is_file()
     assert bundled_avatar.read_bytes() == brand_avatar.read_bytes()
 
@@ -212,16 +216,22 @@ def test_agent_avatar_resolution_is_agent_then_global_then_bundled():
 
 def test_embed_chat_bubble_uses_per_agent_avatar_with_global_fallback():
     source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    routing_source = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
+    types_source = (ROOT / "frontend/src/types/embedChat.ts").read_text(encoding="utf-8")
+    recovery_source = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
 
     # ① 气泡走三层继承解析，且以内置默认资源兜底
-    assert ':src="msgAvatarSrc(msg) || agentAvatarUrl"' in source
-    assert "resolveChatAgentAvatar(" in source
-    assert "buildAgentAvatarIndex(allowedAgents.value)" in source
-    assert "agentAvatarUrl?: string" in source  # Message 接口字段
+    assert "<EmbedAgentMessage" in source
+    assert "useEmbedRoutingAndAgents(" in source
+    assert ':avatar-src="msgAvatarSrc(msg) || agentAvatarUrl"' in source
+    assert "resolveChatAgentAvatar(" in routing_source
+    assert "buildAgentAvatarIndex(allowedAgents.value)" in routing_source
+    assert "agentAvatarUrl?: string" in types_source  # Message 接口字段
 
-    # ② 历史接口下发的气头像必须被消费（已停用智能体的历史消息只能靠它）
+    # ② 历史接口下发的气泡头像必须被消费（已停用智能体的历史消息只能靠它）
+    assert "useEmbedStreamRecovery(" in source
     assert "agentAvatarUrl: item.agent_avatar_url ?? undefined" in source
-    assert "agentAvatarUrl: latestServerItem.agent_avatar_url ?? undefined" in source
+    assert "agentAvatarUrl: latestServerItem.agent_avatar_url ?? undefined" in recovery_source
 
     # ③ 单个智能体头像 404 时先回落全局形象，再退内置默认；不得出现 error 死循环
     assert "failedAvatarSrcs" in source

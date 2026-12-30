@@ -517,7 +517,7 @@
               </button>
               <template v-else>
                 <span class="text-primary dark:text-sky-300">
-                  {{ controlOwner === 'human' ? '人工接管中，刷新已暂停' : captchaDetected ? (currentAiAction?.action === 'solving_captcha' ? captchaStageLabel : '验证码中，刷新继续') : interactionInProgress ? '操作中…' : autoRefreshPaused ? '自动刷新已暂停' : '每 5 秒自动刷新' }}
+                  {{ controlOwner === 'human' ? '人工接管中，刷新已暂停' : captchaDetected ? (currentAiAction?.action === 'solving_captcha' ? captchaStageLabel : '验证码中，刷新继续') : interactionInProgress ? '操作中…' : autoRefreshPaused ? '自动刷新已暂停' : '每 3 秒自动刷新' }}
                 </span>
                 <button
                   v-if="controlOwner !== 'human' && !captchaDetected && !interactionInProgress"
@@ -533,7 +533,7 @@
                   class="rounded border border-sky-200 bg-white/80 px-1.5 py-0.5 text-[10px] font-semibold text-primary-dark hover:bg-white disabled:opacity-40 dark:border-primary-dark dark:bg-primary-dark/60 dark:text-sky-200"
                   :disabled="isSyncing"
                   title="拉取一次最新画面（不恢复自动刷新）"
-                  @click="requestSnapshot"
+                  @click="requestSnapshot(true)"
                 >
                   <span class="inline-flex items-center gap-1">
                     <ArrowPathIcon class="h-3 w-3" aria-hidden="true" />刷新画面
@@ -1513,11 +1513,14 @@ type BrowserSnapshot = {
   page_state?: string | null;
 };
 type RemotePoint = { x: number; y: number };
-// 空闲节奏：没人在意画面变化时就该省着取帧。
-const BROWSER_PANEL_REFRESH_INTERVAL_MS = 5000;
+// 空闲节奏：没人在意画面变化时就该省着取帧（3 秒一帧，比原 5 秒更跟手）。
+const BROWSER_PANEL_REFRESH_INTERVAL_MS = 3000;
 // 活跃节奏：AI 刚点击/跳转时用户正盯着面板，此时临时提频追几帧。
-const BROWSER_PANEL_ACTIVE_INTERVAL_MS = 1200;
+const BROWSER_PANEL_ACTIVE_INTERVAL_MS = 800;
 const BROWSER_PANEL_ACTIVE_BURST_MS = 10000;
+// 事件驱动的即时追帧：AI 动作 / 外部刷新信号来了就立刻取一帧，但保证最小间隔，
+// 避免连续动作事件把远端 Chromium 的截图与 DOM 采集打满。
+const SNAPSHOT_EVENT_MIN_GAP_MS = 300;
 
 const props = defineProps<{
   visible: boolean;
@@ -2701,6 +2704,24 @@ let pollTimer: ReturnType<typeof setInterval> | null = null;
 let activeBurstTimer: ReturnType<typeof setTimeout> | null = null;
 let interactionFinishTimer: ReturnType<typeof setTimeout> | null = null;
 let messageResetTimer: ReturnType<typeof setTimeout> | null = null;
+let snapshotRequestPending = false;
+let lastSnapshotRequestAt = 0;
+let snapshotThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+// 单次取帧请求无响应的兜底超时：释放 in-flight 后按当前停刷态重试，避免画面永久卡住
+const SNAPSHOT_REQUEST_TIMEOUT_MS = 12000;
+let snapshotRequestTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
+
+const stopSnapshotThrottle = () => {
+  if (!snapshotThrottleTimer) return;
+  clearTimeout(snapshotThrottleTimer);
+  snapshotThrottleTimer = null;
+};
+
+const clearSnapshotRequestTimeout = () => {
+  if (!snapshotRequestTimeoutTimer) return;
+  clearTimeout(snapshotRequestTimeoutTimer);
+  snapshotRequestTimeoutTimer = null;
+};
 
 const setTemporaryMessage = (msg: string, durationMs = 2500) => {
   remoteFocusMessage.value = msg;
@@ -2719,9 +2740,9 @@ const stopPolling = () => {
 };
 
 // —— 轮询节奏与可见性 ——
-// 固定 5 秒的毛病是"最该看的那一刻反而最慢"：AI 刚点击/跳转时用户正盯着面板，
-// 却要等满一整个周期才看到新画面；而页面完全静止时，每 5 秒全量取帧又是纯浪费。
-// 另外标签页切到后台时没人看画面，此前仍在每 5 秒跑一次全量快照 + 截图。
+// 固定长周期的毛病是"最该看的那一刻反而最慢"：AI 刚点击/跳转时用户正盯着面板，
+// 却要等满一整个周期才看到新画面；而页面完全静止时，高频全量取帧又是纯浪费。
+// 现在空闲 3 秒、AI 活跃窗口 0.8 秒，并叠加事件驱动的即时追帧；标签页切到后台时停刷。
 let pageHidden = typeof document !== 'undefined' && document.hidden;
 let activeBurstUntil = 0;
 
@@ -2752,6 +2773,8 @@ const handleVisibilityChange = () => {
   if (pageHidden) {
     // 标签页不可见：没人看画面，截图与全量快照都没有意义，直接停掉整条轮询。
     stopPolling();
+    stopSnapshotThrottle();
+    snapshotRequestPending = false;
     return;
   }
   if (!connected.value) return;
@@ -2786,6 +2809,9 @@ const closeSocket = () => {
   activeBurstUntil = 0;
   interactionInProgress.value = false;
   snapshotRequestInFlight.value = false;
+  snapshotRequestPending = false;
+  stopSnapshotThrottle();
+  clearSnapshotRequestTimeout();
   if (socket.value) {
     socket.value.onclose = null;
     socket.value.close();
@@ -2921,6 +2947,8 @@ const connect = async () => {
         }
         if (controlOwner.value === 'human') {
           stopPolling();
+          stopSnapshotThrottle();
+          snapshotRequestPending = false;
           remoteFocusMessage.value = payload.requires_human && payload.reason
             ? payload.reason
             : '检测到安全验证，请人工完成；自动刷新已暂停';
@@ -2951,7 +2979,10 @@ const connect = async () => {
     } else if (payload.type === 'ai_action') {
       if (payload.action) {
         // AI 正在操作：此刻用户最需要看到画面变化，临时提频追帧。
-        enterActiveBurst();
+        if (!isAutoSnapshotPaused()) {
+          enterActiveBurst();
+          requestSnapshotThrottled();
+        }
         currentAiAction.value = {
           action: payload.action,
           detail: payload.detail || '',
@@ -2965,6 +2996,8 @@ const connect = async () => {
         });
       } else {
         currentAiAction.value = null;
+        // 动作结束也追一帧，确保最终画面立刻可见
+        if (!isAutoSnapshotPaused()) requestSnapshotThrottled();
       }
     } else if (payload.type === 'snapshot' && payload.snapshot) {
       // 验证码解算进度与"请人工处理"提示不能被普通快照刷新清掉
@@ -2972,6 +3005,7 @@ const connect = async () => {
         currentAiAction.value = null;
       }
       snapshotRequestInFlight.value = false;
+      clearSnapshotRequestTimeout();
       isSyncing.value = false;
       if (syncingTimer) {
         clearTimeout(syncingTimer);
@@ -2987,6 +3021,8 @@ const connect = async () => {
         // 控制权归人工时才暂停刷新；AI 自动解算期间保持刷新以展示进展
         if (controlOwner.value === 'human') {
           stopPolling();
+          stopSnapshotThrottle();
+          snapshotRequestPending = false;
           // 人工接管中：验证码还在就继续追帧，用户拖完能自动看到结果
           startCaptchaResultProbe();
         }
@@ -3015,8 +3051,12 @@ const connect = async () => {
       } else if (remoteFocusMessage.value.startsWith('正在')) {
         setTemporaryMessage('✅ 操作已完成');
       }
+      flushPendingSnapshotRequest();
     } else if (payload.type === 'error') {
       snapshotRequestInFlight.value = false;
+      snapshotRequestPending = false;
+      stopSnapshotThrottle();
+      clearSnapshotRequestTimeout();
       isSyncing.value = false;
       if (syncingTimer) {
         clearTimeout(syncingTimer);
@@ -3033,6 +3073,9 @@ const connect = async () => {
     if (socket.value !== client) return;
     connected.value = false;
     snapshotRequestInFlight.value = false;
+    snapshotRequestPending = false;
+    stopSnapshotThrottle();
+    clearSnapshotRequestTimeout();
     errorMessage.value = '浏览器连接已断开，正在重连…';
     if (props.visible && socket.value === client) {
       reconnectTimer = setTimeout(() => void connect(), 1500);
@@ -3048,13 +3091,65 @@ const send = (payload: Record<string, unknown>): boolean => {
   return false;
 };
 
-const requestSnapshot = () => {
+const isAutoSnapshotPaused = () =>
+  autoRefreshPaused.value
+  || interactionInProgress.value
+  || pageHidden
+  || (captchaDetected.value && controlOwner.value === 'human');
+
+const requestSnapshot = (queueIfBusy = false) => {
   if (!connected.value) return;
-  if (snapshotRequestInFlight.value) return;
+  if (snapshotRequestInFlight.value) {
+    // 在途的可能是旧画面：事件驱动的刷新需求排到下一帧，不能直接丢掉
+    if (queueIfBusy) {
+      snapshotRequestPending = true;
+      lastSnapshotRequestAt = Date.now();
+      stopSnapshotThrottle();
+    }
+    return;
+  }
+  lastSnapshotRequestAt = Date.now();
+  stopSnapshotThrottle();
   snapshotRequestInFlight.value = true;
   if (!send({ type: 'snapshot' })) {
     snapshotRequestInFlight.value = false;
+    snapshotRequestPending = false;
+    clearSnapshotRequestTimeout();
+    return;
   }
+  clearSnapshotRequestTimeout();
+  snapshotRequestTimeoutTimer = setTimeout(() => {
+    snapshotRequestTimeoutTimer = null;
+    if (!snapshotRequestInFlight.value) return;
+    snapshotRequestInFlight.value = false;
+    snapshotRequestPending = false;
+    // 服务端未在限时内回帧：释放 in-flight 后按当前停刷态重试一帧
+    if (connected.value && !isAutoSnapshotPaused()) requestSnapshot();
+  }, SNAPSHOT_REQUEST_TIMEOUT_MS);
+};
+
+const flushPendingSnapshotRequest = () => {
+  if (!snapshotRequestPending) return;
+  snapshotRequestPending = false;
+  if (connected.value && !isAutoSnapshotPaused()) requestSnapshot();
+};
+
+const requestSnapshotThrottled = () => {
+  if (!connected.value || isAutoSnapshotPaused()) {
+    stopSnapshotThrottle();
+    return;
+  }
+  stopSnapshotThrottle();
+  const elapsed = Date.now() - lastSnapshotRequestAt;
+  if (elapsed >= SNAPSHOT_EVENT_MIN_GAP_MS) {
+    requestSnapshot(true);
+    return;
+  }
+  snapshotThrottleTimer = setTimeout(() => {
+    snapshotThrottleTimer = null;
+    // 到点后重新走同一入口：重新检查停刷态与最小间隔，避免双发
+    requestSnapshotThrottled();
+  }, SNAPSHOT_EVENT_MIN_GAP_MS - elapsed);
 };
 
 // 人工拖完滑块后，验证码往往还要几百毫秒才完成校验：后端在 mouse_up 后立刻回推的那一帧
@@ -3117,12 +3212,14 @@ const startPolling = () => {
   if (autoRefreshPaused.value || interactionInProgress.value || captchaDetected.value || !connected.value) return;
   // 标签页在后台时不轮询：没人看画面，取帧纯属白烧服务端 CPU 与磁盘。
   if (pageHidden) return;
-  pollTimer = setInterval(requestSnapshot, currentPollIntervalMs());
+  pollTimer = setInterval(() => requestSnapshot(), currentPollIntervalMs());
 };
 
 const pauseAutoRefresh = () => {
   autoRefreshPaused.value = true;
   stopPolling();
+  stopSnapshotThrottle();
+  snapshotRequestPending = false;
 };
 
 const resumeAutoRefresh = () => {
@@ -3136,6 +3233,8 @@ const pauseForInteraction = () => {
   interactionInProgress.value = true;
   controlOwner.value = 'human';
   stopPolling();
+  stopSnapshotThrottle();
+  snapshotRequestPending = false;
   // 用户已接管：立刻收起「AI 正在识别验证码」的提示，不必等后端把解算停掉再广播；
   // 后端收到人工输入后也会随即中止解算并清空该动作。
   // 失败态的 HUD 同样收起——它正盖在验证码上，挡着人工操作。
@@ -3149,7 +3248,7 @@ const pauseForInteraction = () => {
 
 // 人工操作后补一帧：页面跳转/重绘需要一点时间，立刻截图往往还是旧画面。
 // 与验证码的 startCaptchaResultProbe 互补——那个只追验证码结果，这里覆盖所有人工操作。
-const INTERACTION_SNAPSHOT_DELAY_MS = 600;
+const INTERACTION_SNAPSHOT_DELAY_MS = 350;
 let interactionSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
 
 const stopInteractionSnapshot = () => {
@@ -3163,7 +3262,7 @@ const scheduleInteractionSnapshot = () => {
   stopInteractionSnapshot();
   interactionSnapshotTimer = setTimeout(() => {
     interactionSnapshotTimer = null;
-    if (!interactionInProgress.value) requestSnapshot();
+    if (!interactionInProgress.value) requestSnapshot(true);
   }, INTERACTION_SNAPSHOT_DELAY_MS);
 };
 
@@ -3182,7 +3281,7 @@ const finishInteraction = () => {
 
 const scheduleInteractionFinish = () => {
   stopInteractionFinishTimer();
-  interactionFinishTimer = setTimeout(finishInteraction, 180);
+  interactionFinishTimer = setTimeout(finishInteraction, 120);
 };
 
 const releaseControl = () => {
@@ -3771,7 +3870,7 @@ watch(() => props.refreshSignal, () => {
   // 与轮询同理，真正该跳过的只是正在操作的那几秒。
   if (autoRefreshPaused.value || interactionInProgress.value || captchaDetected.value) return;
   if (pageHidden) return;
-  requestSnapshot();
+  requestSnapshotThrottled();
 });
 
 onMounted(() => {

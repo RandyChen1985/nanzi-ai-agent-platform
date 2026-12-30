@@ -103,6 +103,7 @@ def test_dashboard_header_and_chat_logs_toolbar_z_index_do_not_cover_notificatio
 def test_saved_report_notification_uses_runtime_open_message_without_reinitializing_chat():
     chat = (ROOT / "frontend/src/views/Chat.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    host_bridge = (ROOT / "frontend/src/composables/embed/useEmbedHostBridge.ts").read_text(encoding="utf-8")
     drawer = (ROOT / "frontend/src/components/chatbi/DatasetPortalDrawer.vue").read_text(encoding="utf-8")
     menu = (ROOT / "frontend/src/components/chatbi/DatasetCapabilityMenu.vue").read_text(encoding="utf-8")
 
@@ -111,8 +112,9 @@ def test_saved_report_notification_uses_runtime_open_message_without_reinitializ
     assert "createSavedReportOpenMessage" in chat
     assert "sendSavedReportOpenRequest" in chat
     assert "open_request_id" in chat
-    assert 'case "OPEN_SAVED_REPORT":' in embed
-    open_case = embed.split('case "OPEN_SAVED_REPORT":', 1)[1].split("break;", 1)[0]
+    assert "useEmbedHostBridge(" in embed
+    assert 'case "OPEN_SAVED_REPORT":' in host_bridge
+    open_case = host_bridge.split('case "OPEN_SAVED_REPORT":', 1)[1].split("break;", 1)[0]
     assert "initChat" not in open_case
     assert ':focus-saved-report-request="savedReportFocusRequest"' in embed
     assert ':focus-saved-report-request="focusSavedReportRequest"' in drawer

@@ -64,6 +64,7 @@ def test_active_runs_popover_separates_stale_group_and_labels():
 def test_embed_chat_wires_active_runs_entry_and_termination():
     """入口、标题映射与终止分支都必须接上，且终止当前会话走 stopGeneration。"""
     source = EMBED_CHAT.read_text(encoding="utf-8")
+    header_source = (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
 
     assert "ActiveRunsPopover" in source
     assert "/api/v1/chat/active-runs" in source
@@ -72,7 +73,8 @@ def test_embed_chat_wires_active_runs_entry_and_termination():
     assert "cancelConversationRunDetailed" in source
     assert "stopGeneration({ notifySuccess: true });\n    return;" in source
     # 移动端入口不能漏
-    assert "runHeaderMoreActiveRuns" in source
+    assert "runHeaderMoreActiveRuns" in header_source
+    assert '@open-active-runs="showActiveRuns = true"' in source
 
 
 def test_switching_conversation_resets_remote_run_status():
@@ -83,14 +85,16 @@ def test_switching_conversation_resets_remote_run_status():
     停止按钮。换身份/清空会话路径已经修过同一个坑，普通切换路径此前漏了。
     """
     source = EMBED_CHAT.read_text(encoding="utf-8")
-    match = re.search(r"const handleHistoryClick = async \(item: any\) => \{([\s\S]*?)\n\};", source)
+    assert "useEmbedHistory(" in source
+    history_source = (ROOT / "frontend/src/composables/embed/useEmbedHistory.ts").read_text(encoding="utf-8")
+    match = re.search(r"const handleHistoryClick = async \(item: any\) => \{([\s\S]*?)\n  \};", history_source)
     assert match, "未找到 handleHistoryClick 定义"
     body = match.group(1)
 
     # 复位已收敛到统一入口（内含 resetRunStatus）；完整性由
     # test_conversation_scoped_state_registry_contract.py 的登记式检查守着。
-    assert "resetConversationScopedState();" in body, "handleHistoryClick 未重置远程运行态"
-    assert "conversationId.value = target;" in body
+    assert "options.resetConversationScopedState();" in body, "handleHistoryClick 未重置远程运行态"
+    assert "options.conversationId.value = target;" in body
 
 
 def test_backend_exposes_active_runs_route_without_shadowing_conversation_route():
@@ -170,7 +174,7 @@ def test_embed_chat_binds_mobile_popover_and_visibility_pause():
 
 def test_desktop_active_runs_entry_sits_next_to_subtitle():
     """入口放在副标题「准备就绪」后面（用户指定位置），且比头部其他按钮更小。"""
-    source = EMBED_CHAT.read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
     subtitle_at = source.index('class="text-[11px] text-gray-400')
     # 切片终点用右侧工具组的锚点（`data-tour="header-actions"`），不再依赖某颗按钮前的注释：
     # 顶栏改版后「全屏」已收进设置下拉，原注释 `<!-- Fullscreen Button (desktop only) -->`
@@ -196,7 +200,7 @@ def test_active_runs_popover_supports_left_alignment():
 
 def test_header_text_container_does_not_clip_the_popover():
     """入口挂进副标题行后，祖先的 overflow-hidden 会把浮层整块裁掉（点了像没反应）。"""
-    source = EMBED_CHAT.read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
     header_at = source.index("<!-- Dynamic Header Status (New) -->")
     subtitle_at = source.index('class="text-[11px] text-gray-400')
     assert header_at < subtitle_at

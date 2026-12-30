@@ -2808,10 +2808,13 @@ class TestRotatePrefillsOriginalStructure:
 
     def test_structure_is_only_fetched_for_structured_secrets(self):
         """单值凭据没有键可铺，多打一次请求只是浪费。"""
-        for path in (ADMIN_SECRET_CENTER, SECRET_CENTER):
-            source = _read(path)
-            body = source.split("async function openRotate(")[1].split("\nasync function")[0]
-            assert "if (item.value_format !== 'json') return" in body
+        admin = _read(ADMIN_SECRET_CENTER)
+        admin_body = admin.split("async function openRotate(")[1].split("\nasync function")[0]
+        assert "if (item.value_format !== 'json') return" in admin_body
+
+        personal = _read(SECRET_CENTER)
+        personal_body = personal.split("async function loadRotatePrefill(")[1].split("\nasync function")[0]
+        assert "const structureRequest = item.value_format === 'json'" in personal_body
 
     def test_stale_structure_response_is_ignored(self):
         """弹窗关掉又换了一条时，慢请求回来不能把上一条的结构填进新弹窗。"""
@@ -2870,6 +2873,89 @@ class TestRotatePrefillsOriginalStructure:
             source = _read(path)
             assert "sensitive_fields" in source
             assert "rotateSecretFields.value = sensitive" in source
+
+
+class TestRotatePrefillsReadableVariableValue:
+    """变量类轮换要能看到并沿用当前值，凭证类仍然读不到。
+
+    现场：变量类型本来就是可读的，但轮换弹窗一打开就是空白。用户要改其中
+    一段，只能先关掉弹窗、去详情里「查看变量值」再回来凭记忆重填，或者
+    在别处翻出旧值。凭证类不可读是设计边界，但变量类不该被一起锁死。
+    """
+
+    def test_personal_rotate_reads_current_value_only_for_variable(self):
+        source = _read(SECRET_CENTER)
+        body = source.split("async function loadRotatePrefill(")[1].split("\nasync function")[0]
+
+        assert "const valueRequest = item.secret_type === 'variable'" in body
+        assert "`/api/portal/secrets/${encodeURIComponent(item.id)}/value`" in body
+        assert "rotateValue.value = valueRes.data?.data?.value ?? ''" in body
+
+    def test_stale_variable_response_does_not_overwrite_another_rotation(self):
+        """关掉又打开另一条时，慢回来的旧值不能填进新弹窗。"""
+        source = _read(SECRET_CENTER)
+        body = source.split("async function loadRotatePrefill(")[1].split("\nasync function")[0]
+
+        assert "if (rotateTarget.value?.id !== item.id) return" in body
+
+    def test_variable_read_failure_keeps_manual_rotation_available(self):
+        """读旧值失败只是少一个便利，不能把轮换入口也堵死。"""
+        source = _read(SECRET_CENTER)
+
+        assert "没能读出当前变量值，请直接填写新值" in source
+        assert "rotateValueLoading" in source
+        assert "rotateValueError" in source
+
+    def test_editor_waits_for_value_instead_of_trusting_template_defaults(self):
+        """结构化模板一挂载就会用 select 默认值生成一份 JSON。
+
+        旧值还没回来时若编辑器先挂载，这份默认 JSON 会被当成「用户已经输入」，
+        从而跳过回填——看起来像旧值没显示出来。读值期间不挂编辑器，返回后直接填。
+        """
+        source = _read(SECRET_CENTER)
+        body = source.split("async function loadRotatePrefill(")[1].split("\nasync function")[0]
+
+        assert 'v-if="!rotateValueLoading"' in source
+        assert "rotateValue.value = valueRes.data?.data?.value ?? ''" in body
+        assert "if (!rotateValue.value)" not in body
+
+    def test_custom_json_editor_hydrates_a_prefilled_value_on_mount(self):
+        """自定义 JSON 挂载时若 value 已经是旧值，键值对视图必须从它铺出来。
+
+        否则表格只有一行空白占位、value 却还是旧 JSON：不改直接提交会轮换出
+        同一份旧值，一改字段又会被空表序列化覆盖。watch(value) 只处理挂载后的
+        变化，所以初始化必须自己解析一次。
+        """
+        editor = _read(EDITOR)
+        body = editor.split(
+            "watch(\n  [() => props.lockStructure, isRaw, () => props.initialJson],"
+        )[1].split("  { immediate: true },")[0]
+
+        assert "if (value.value.trim())" in body
+        assert "hydrateRaw(value.value)" in body
+
+    def test_template_prefill_does_not_rewrite_untouched_value_or_drop_unknown_keys(self):
+        """内置模板的变量轮换：旧值填进表单后，不能一挂载就被模板序列化改写。"""
+        editor = _read(EDITOR)
+
+        assert "prefilledFormSnapshot" in editor
+        assert "extractTemplateExtras(" in editor
+        assert "mergeTemplateExtras(" in editor
+
+    def test_ui_explains_readable_prefill_and_audit(self):
+        source = _read(SECRET_CENTER)
+
+        assert "当前值已载入" in source
+        assert "这次读取会记一条使用记录" in source
+
+    def test_prefilling_keeps_sensitive_flags_from_fields(self):
+        """真值回填走 hydrateRaw，若只沿用旧行勾选，fields 给的敏感标记会丢——
+        自定义 JSON 的旧密码就进了列表摘要。"""
+        editor = _read(EDITOR)
+        body = editor.split("function hydrateRaw(")[1].split("rawRevealed.value = {}")[0]
+
+        assert "secretFields.value" in body
+        assert "inheritedSensitive.has(key)" in body
 
 
 def test_record_timers_and_stats_requests_are_guarded_against_stale_responses():

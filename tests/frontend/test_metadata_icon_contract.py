@@ -40,7 +40,8 @@ def test_metadata_relationship_and_metric_ui_use_svg_icons() -> None:
 
 
 def test_message_action_bar_does_not_clip_desktop_menus() -> None:
-    source = _read("frontend/src/views/EmbedChat.vue")
+    assert "<EmbedAgentMessage" in _read("frontend/src/views/EmbedChat.vue")
+    source = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     assert "overflow-x-auto sm:overflow-x-visible" in source
 
 

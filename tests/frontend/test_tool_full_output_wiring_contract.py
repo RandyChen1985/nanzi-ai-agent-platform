@@ -26,6 +26,7 @@ LINK = ROOT / "frontend" / "src" / "components" / "chat" / "TimelineFullOutputLi
 SSE = ROOT / "frontend" / "src" / "utils" / "agentscopeSseHandlers.ts"
 TIMELINE_UTIL = ROOT / "frontend" / "src" / "utils" / "processTimeline.ts"
 EMBED = ROOT / "frontend" / "src" / "views" / "EmbedChat.vue"
+EMBED_CITATIONS = ROOT / "frontend" / "src" / "composables" / "embed" / "useEmbedCitationsAndPreview.ts"
 SNAPSHOT = ROOT / "app" / "services" / "ai" / "runtime" / "agentscope" / "process_timeline_snapshot.py"
 RUNNER = ROOT / "app" / "services" / "ai" / "runners" / "assistant_agent_runner.py"
 
@@ -100,8 +101,9 @@ def test_upsert_updates_fields_on_existing_node():
 
 
 def test_msg_logs_path_also_carries_fields():
-    chat = _read(EMBED)
-    assert chat.count("details_truncated") >= 2, "msg.logs 的新建与更新两条路径都要写"
+    assert "useEmbedSendMessage(" in _read(EMBED)
+    send = _read(ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts")
+    assert send.count("details_truncated") >= 2, "msg.logs 的新建与更新两条路径都要写"
 
 
 def test_snapshot_keeps_tool_name_and_marks_second_pass_truncation():
@@ -136,7 +138,8 @@ def test_snapshot_budget_not_below_display_default():
 
 def test_audit_payload_raw_is_unwrapped():
     """后端把字符串输出包成 {"raw": ...}，前端不解包就会显示转义后的 JSON。"""
-    chat = _read(EMBED)
+    assert "useEmbedCitationsAndPreview(" in _read(EMBED)
+    chat = _read(EMBED_CITATIONS)
     assert "out.raw" in chat
     assert "decodeAuditPreviewText" in chat
     assert "encodeURIComponent(traceId)" in chat
@@ -146,7 +149,8 @@ def test_same_name_tools_matched_by_call_id():
     runner = _read(RUNNER)
     assert '"tool_call_id"' in runner, "审计步骤必须落 tool_call_id，否则同名工具无法区分"
     assert '"tool_name": tool_name' in runner, "工具完成事件也必须携带 tool_name"
-    chat = _read(EMBED)
+    assert "useEmbedCitationsAndPreview(" in _read(EMBED)
+    chat = _read(EMBED_CITATIONS)
     assert "meta_info?.tool_call_id" in chat
     # 老数据没有 fullChars（0）时应按长度降序取最长，不能按 |len - 0| 升序挑出最短的
     assert "targetFullChars > 0" in chat

@@ -106,15 +106,17 @@ def test_artifacts_drawer_has_preview_and_download_actions():
 
 def test_embed_chat_wires_drawer_preview_to_canvas_with_host_binding():
     source = _source("frontend/src/views/EmbedChat.vue")
+    panels = _source("frontend/src/composables/embed/useEmbedSandboxPanels.ts")
 
+    assert "useEmbedSandboxPanels(" in source
     assert '@preview-file="previewArtifactInCanvas"' in source
-    assert "const previewArtifactInCanvas = async (item: { download_url: string; filename: string })" in source
+    assert "const previewArtifactInCanvas = async (item: { download_url: string; filename: string })" in panels
     # 跨站嵌入：产物地址必须先绑到当前页面 Host
-    assert "resolveGeneratedFileHref(item.download_url)" in source
+    assert "resolveGeneratedFileHref(item.download_url)" in panels
     assert "handleGeneratedFilePreview," in source
     # 画布右侧钉住 → 只有预览成功才收起抽屉（失败时保住抽屉，用户还能改点下载）
-    assert "const opened = await handleGeneratedFilePreview({" in source
-    assert "if (opened) showMyArtifactsDrawer.value = false;" in source
+    assert "const opened = await options.handleGeneratedFilePreview({" in panels
+    assert "if (opened) showMyArtifactsDrawer.value = false;" in panels
 
 
 def test_message_renderer_previews_office_and_offers_explicit_download():
@@ -226,11 +228,15 @@ def test_message_body_preview_falls_back_to_download_without_a_host_listener():
 
 def test_embed_chat_wires_message_body_artifact_preview_to_the_canvas():
     source = _source("frontend/src/views/EmbedChat.vue")
+    panels = _source("frontend/src/composables/embed/useEmbedSandboxPanels.ts")
+    agent_msg = _source("frontend/src/components/embed/EmbedAgentMessage.vue")
 
+    assert "useEmbedSandboxPanels(" in source
     assert '@preview-generated-file="previewGeneratedFileInCanvas"' in source
+    assert '@preview-generated-file="emit(\'preview-generated-file\', $event)"' in agent_msg
 
-    start = source.index("const previewGeneratedFileInCanvas")
-    body = source[start : source.index("};", start)]
+    start = panels.index("const previewGeneratedFileInCanvas")
+    body = panels[start : panels.index("};", start)]
     # 与抽屉共用同一条链路：绑当前 Host → 取内容/URL → 右侧钉住画布
     assert "handleGeneratedFilePreview({" in body
     assert "resolveGeneratedFileHref(payload.url)" in body

@@ -16,6 +16,7 @@ def test_brief_and_monitor_are_real_local_actions_on_both_surfaces():
     assert '"brief", "生成业务简报"' in backend
     assert '"monitor", "创建订阅"' in backend
     assert backend.count('action_type="local_action"') >= 2
+    embed_agent_msg = _source("frontend/src/components/embed/EmbedAgentMessage.vue")
     for view in ("frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"):
         source = _source(view)
         assert 'axios.post("/api/portal/chatbi-briefs"' in source
@@ -25,7 +26,10 @@ def test_brief_and_monitor_are_real_local_actions_on_both_surfaces():
         assert 'import ChatBIMonitorDialog from "@/components/chatbi/ChatBIMonitorDialog.vue"' in source
         assert "<ChatBIMonitorDialog" in source
         assert "handleChatBIResultAction(action, msg)" in source
-        assert ':result-id="msg.chatbiInsight.result_id"' in source
+        target = embed_agent_msg if view.endswith("EmbedChat.vue") else source
+        if view.endswith("EmbedChat.vue"):
+            assert "<EmbedAgentMessage" in source
+        assert ':result-id="msg.chatbiInsight.result_id"' in target
         assert 'result_id: action.result_id' in source
 
     chooser = _source("frontend/src/components/chatbi/ChatBIContinueAnalysis.vue")

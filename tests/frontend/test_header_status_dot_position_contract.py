@@ -17,12 +17,15 @@ ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.no_infrastructure
 
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_HEADER = ROOT / "frontend/src/components/embed/EmbedChatHeader.vue"
 TITLE_STYLE = "text-[13px] font-semibold text-gray-800"
 PROCESSING_TEXT = "正在处理您的请求"
 
 
 def _source() -> str:
-    return EMBED_CHAT.read_text(encoding="utf-8")
+    # 顶栏已拆入 EmbedChatHeader.vue，这里先校验主视图已接线再检查顶栏模板
+    assert "<EmbedChatHeader" in EMBED_CHAT.read_text(encoding="utf-8")
+    return EMBED_HEADER.read_text(encoding="utf-8")
 
 
 def test_status_dot_sits_immediately_before_the_subtitle_text():

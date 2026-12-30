@@ -14,6 +14,8 @@ def _read(path: str) -> str:
 def test_both_chat_surfaces_use_shared_saved_report_workflow():
     shared = _read("frontend/src/composables/chat/useSavedReportWorkflow.ts")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_saved_report = _read("frontend/src/composables/embed/useEmbedSavedReport.ts")
+    embed_combined = f"{embed}\n{embed_saved_report}"
     debug = _read("frontend/src/views/AgentDebug.vue")
 
     for name in (
@@ -32,15 +34,16 @@ def test_both_chat_surfaces_use_shared_saved_report_workflow():
         if name in ("renderSavedReportDataToMarkdown", "parseSavedReportTags"):
             # 表格渲染/标签解析仅在组合式内部或行为测试中复用，页面入口改为
             # composeSavedReportExecuteMarkdown；这里继续禁止在视图内重复定义。
-            assert f"const {name} =" not in embed
+            assert f"const {name} =" not in embed_combined
             assert f"const {name} =" not in debug
             continue
-        assert name in embed
+        assert name in embed_combined
         assert name in debug
-        assert f"const {name} =" not in embed
+        assert f"const {name} =" not in embed_combined
         assert f"const {name} =" not in debug
 
-    assert '@/composables/chat/useSavedReportWorkflow' in embed
+    assert '@/composables/embed/useEmbedSavedReport' in embed or "@/composables/embed/useEmbedSavedReport" in embed
+    assert '@/composables/chat/useSavedReportWorkflow' in embed_saved_report or "@/composables/chat/useSavedReportWorkflow" in embed_saved_report
     assert '@/composables/chat/useSavedReportWorkflow' in debug
 
 
@@ -66,12 +69,18 @@ def test_chat_surface_refactor_keeps_existing_shared_feature_entrypoints():
 
 def test_chat_surfaces_keep_permission_and_external_execution_panels():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     debug = _read("frontend/src/views/AgentDebug.vue")
     timeline = _read("frontend/src/components/chat/ChatExecutionTimeline.vue")
 
     assert 'v-if="msg.pendingPermission"' not in timeline
     assert "confirmPendingPermission" not in timeline
-    for source in (embed, debug):
+    assert "<EmbedAgentMessage" in embed
+    assert '@confirm-permission="(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)"' in embed
+    assert '@revoke-permission="revokeSessionPermission(msg)"' in embed
+    assert '@submit-external-execution="submitPendingExternalExecution(msg)"' in embed
+
+    for source, is_embed_child in ((embed_agent_msg, True), (debug, False)):
         timeline_at = source.find("<ChatExecutionTimeline")
         permission_at = source.find('v-if="msg.pendingPermission"')
         external_at = source.find('v-if="msg.pendingExternalExecution"')
@@ -81,9 +90,14 @@ def test_chat_surfaces_keep_permission_and_external_execution_panels():
         # 权限卡已抽成 ToolPermissionCard，允许/拒绝通过 submit(true/false, scope) 回传。
         assert '<ToolPermissionCard' in source
         assert source.find("<ToolPermissionCard") < permission_at
-        assert '@submit="(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)"' in source
-        assert '@revoke="revokeSessionPermission(msg)"' in source
-        assert '@click="submitPendingExternalExecution(msg)"' in source
+        if is_embed_child:
+            assert '@submit="(confirmed, scope) => emit(\'confirm-permission\', confirmed, scope)"' in source
+            assert '@revoke="emit(\'revoke-permission\')"' in source
+            assert '@click="emit(\'submit-external-execution\')"' in source
+        else:
+            assert '@submit="(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)"' in source
+            assert '@revoke="revokeSessionPermission(msg)"' in source
+            assert '@click="submitPendingExternalExecution(msg)"' in source
 
     # 允许/拒绝按钮文案与提交语义保留在共享权限卡组件内。
     permission_card = _read("frontend/src/components/chat/ToolPermissionCard.vue")
@@ -125,8 +139,11 @@ def test_stop_generation_cancels_backend_run_before_aborting_sse():
 def test_both_chat_surfaces_use_shared_workspace_canvas_lifecycle():
     shared = _read("frontend/src/composables/chat/useWorkspaceCanvas.ts")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_citations = _read("frontend/src/composables/embed/useEmbedCitationsAndPreview.ts")
+    embed_combined = f"{embed}\n{embed_citations}"
     debug = _read("frontend/src/views/AgentDebug.vue")
 
+    assert "useEmbedCitationsAndPreview(" in embed
     for name in (
         "canvasVisible",
         "canvasFromWorkspace",
@@ -137,10 +154,10 @@ def test_both_chat_surfaces_use_shared_workspace_canvas_lifecycle():
         "revokeActiveBlobUrl",
     ):
         assert name in shared
-        assert name in embed
+        assert name in embed_combined
         assert name in debug
 
-    for source in (embed, debug):
+    for source in (embed_combined, debug):
         assert "useWorkspaceCanvas" in source
         assert "const canvasVisible = ref" not in source
         assert "const handleWorkspaceFilePreview =" not in source
@@ -172,6 +189,7 @@ def test_both_chat_surfaces_use_shared_attachment_context_builder():
 def test_both_chat_surfaces_use_shared_history_date_grouping():
     shared = _read("frontend/src/composables/chat/useChatHistoryGroups.ts")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_history = _read("frontend/src/composables/embed/useEmbedHistory.ts")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
     assert "export const groupChatHistoryByDate" in shared
@@ -181,7 +199,8 @@ def test_both_chat_surfaces_use_shared_history_date_grouping():
     # groupChatHistoryByDate 在共享模块内部完成，不允许各自手写一份分组逻辑。
     assert "export const splitHistoryByPin" in shared
     assert "groupChatHistoryByDate(rest" in shared
-    for source in (embed, debug):
+    assert "useEmbedHistory(" in embed
+    for source in (embed_history, debug):
         assert "splitHistoryByPin" in source
         assert "groupChatHistoryByDate" not in source
         assert "const groupedHistoryList = computed(() =>" in source
@@ -201,12 +220,17 @@ def test_both_chat_surfaces_use_shared_thinking_header_component():
     assert "skillSummary" in component
     assert "<ChatThinkingHeader" in timeline
     assert 'v-model:expanded="expanded"' in timeline
-    for source in (embed, debug):
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    assert "useEmbedSendMessage(" in embed
+    assert "<EmbedAgentMessage" in embed
+    for source in (embed_agent_msg, debug):
         assert "<ChatThinkingHeader" not in source
         assert "<ChatExecutionTimeline" in source
         assert 'v-model="msg.isThoughtExpanded"' in source
-        assert "appendAssistantBodyDelta" in source
         assert ':skill-badges="getSkillFlowBadgesForMessage(msg, messages)"' in source
+    assert "appendAssistantBodyDelta" in embed_send
+    assert "appendAssistantBodyDelta" in debug
     assert ":title=\"headerTitle\"" in timeline
     assert '"执行完成"' in timeline
     assert "resolveTimelineCurrentStep" in timeline
@@ -227,18 +251,20 @@ def test_both_chat_surfaces_use_shared_thinking_header_component():
     assert "headerSkillSummary" in timeline
     # AI 消息列必须带宽度上限、不能满宽铺开。上限现在跟「隐藏聊天头像」开关联动
     # （藏头像时放开到满宽），所以断言这对绑定，而不是钉死某一串 class。
-    assert 'class="w-full min-w-0"' in embed
-    assert "config.hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'" in embed
+    assert 'class="w-full min-w-0"' in embed_agent_msg
+    assert "hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'" in embed_agent_msg
 
 
 def test_both_chat_surfaces_share_stream_trace_and_citation_normalization():
     shared = _read("frontend/src/utils/agentscopeSseHandlers.ts")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
+    assert "useEmbedSendMessage(" in embed
     for name in ("applyStreamTraceId", "mergeStreamCitations"):
         assert f"export function {name}" in shared
-        assert name in embed
+        assert name in embed_send
         assert name in debug
     assert "chunk_id" in shared
     assert "doc_name" in shared
@@ -250,15 +276,19 @@ def test_both_chat_surfaces_share_stream_trace_and_citation_normalization():
 
 def test_embed_chat_uses_shared_sse_parser_for_process_events():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
 
-    assert "const sseLineParser = createSseLineParser();" in embed
-    assert "sseLineParser.feed(decoder.decode(value, { stream: true }))" in embed
+    assert "useEmbedSendMessage(" in embed
+    assert "const sseLineParser = createSseLineParser();" in embed_send
+    assert "sseLineParser.feed(decoder.decode(value, { stream: true }))" in embed_send
     assert 'let buffer = ""; // 缓冲区，用于处理跨 chunk 的不完整行' not in embed
+    assert 'let buffer = ""; // 缓冲区，用于处理跨 chunk 的不完整行' not in embed_send
 
 
 def test_embed_chat_keeps_ltm_state_outside_workspace_canvas_extraction():
     embed = _read("frontend/src/views/EmbedChat.vue")
-    send_message_index = embed.index("const sendMessage = async (overrides: ChatSendOverrides = {})")
+    embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    send_message_index = embed.index("useEmbedSendMessage({")
 
     for declaration in (
         "const activeLtmPreference = ref<any>(null)",
@@ -270,24 +300,27 @@ def test_embed_chat_keeps_ltm_state_outside_workspace_canvas_extraction():
         assert embed.index(declaration) < send_message_index
 
     assert "watch(conversationId, () =>" in embed
-    assert "const ltmIgnoredVal = ignoreLtmThisTurn.value" in embed
+    assert "const ltmIgnoredVal = options.ignoreLtmThisTurn.value" in embed_send
     assert ':active-ltm-preference="activeLtmPreference"' in embed
     assert '@ignore-ltm="handleIgnoreLtm"' in embed
 
 
 def test_agent_message_actions_wait_until_stream_finishes():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
-    assert 'v-if="!(isProcessing && msg.id === lastAgentMessage?.id)"' in embed
+    assert "<EmbedAgentMessage" in embed
+    assert ':is-last-agent-message="msg.id === lastAgentMessage?.id"' in embed
+    assert 'v-if="!(isProcessing && isLastAgentMessage)"' in embed_agent_msg
     # 操作栏容器新增 sm:overflow-x-visible（桌面端不再滚动），用稳定前缀匹配。
     actions_row_class = "flex min-w-0 max-w-full flex-nowrap items-center space-x-2 overflow-x-auto"
-    assert actions_row_class in embed
-    assert embed.index('v-if="!(isProcessing && msg.id === lastAgentMessage?.id)"') < embed.index(
+    assert actions_row_class in embed_agent_msg
+    assert embed_agent_msg.index('v-if="!(isProcessing && isLastAgentMessage)"') < embed_agent_msg.index(
         actions_row_class
     )
     # 原生 title 已按 c790b226 全量移除，改用 aria-label + 自定义 Tooltip。
-    assert 'aria-label="复制"' in embed
+    assert 'aria-label="复制"' in embed_agent_msg
     assert 'aria-label="复制"' in debug
 
 

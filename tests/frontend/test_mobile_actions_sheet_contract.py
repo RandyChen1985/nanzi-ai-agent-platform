@@ -104,24 +104,30 @@ def test_actions_sheet_content_has_four_sections_and_focus_highlight():
 
 
 def test_embedchat_mobile_bar_exposes_data_entry_and_sheet_trigger():
-    source = _read("frontend/src/views/EmbedChat.vue")
+    embed = _read("frontend/src/views/EmbedChat.vue")
+    source = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    assert "<EmbedAgentMessage" in embed
+    assert ':mobile-actions-open="mobileActionsMessageId === msg.id"' in embed
+    assert '@open-mobile-actions="(focus) => openMobileActions(msg, focus)"' in embed
     # 移动端「▤ 数据」入口：会话有数据 / 文件时才出现
     assert 'v-if="hasConversationDataFile"' in source
     # 「▤ 数据」三分支分派：有徽标进抽屉；无徽标但有调用统计→查看调用详情；连统计都没有→仍进抽屉
-    assert "const hasMessageDataBadge = (msg: Message): boolean" in source
-    assert "const hasMessageTokenStats = (msg: Message): boolean" in source
-    assert "const handleMobileDataClick = (msg: Message)" in source
-    assert "hasMessageDataBadge(msg) || !hasMessageTokenStats(msg)" in source
-    assert '@click="handleMobileDataClick(msg)"' in source
+    assert "const hasMessageDataBadge = computed(" in source
+    assert "const hasMessageTokenStats = computed(" in source
+    assert "const handleMobileDataClick = () =>" in source
+    assert "hasMessageDataBadge.value || !hasMessageTokenStats.value" in source
+    assert '@click="handleMobileDataClick"' in source
+    assert 'emit("open-mobile-actions", "data");' in source
+    assert 'emit("open-stats");' in source
     # aria-label 必须与分派同源，不得各自判断（否则会出现「说的」和「做的」不一致）
-    assert "const mobileDataAriaLabel = (msg: Message): string" in source
-    assert ':aria-label="mobileDataAriaLabel(msg)"' in source
+    assert "const mobileDataAriaLabel = computed(" in source
+    assert ':aria-label="mobileDataAriaLabel"' in source
     # 防回退：不得再出现只按徽标判断的旧三元
     assert "? openMobileActions(msg, 'data') : openModelCallStats(msg)" not in source
     # 移动端「⋯ 更多」改为打开同一个抽屉
-    assert '@click="openMobileActions(msg, null)"' in source
-    assert 'v-if="hasMobileSheetContent(msg)"' in source
-    assert ':open="mobileActionsMessageId === msg.id"' in source
+    assert "@click=\"emit('open-mobile-actions', null)\"" in source
+    assert 'v-if="hasMobileSheetContent"' in source
+    assert ':open="mobileActionsOpen"' in source
     # 与操作栏其它按钮一致的 ghost 风格（用户反馈：其它按钮都没边框）
     assert 'class="sm:hidden flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-gray-500' in source
     assert (
@@ -131,7 +137,8 @@ def test_embedchat_mobile_bar_exposes_data_entry_and_sheet_trigger():
 
 def test_embedchat_mobile_bar_shows_inline_usage_as_icon_plus_value():
     """移动端操作栏右侧还有空位：用量要露在行内，格式为「圆柱图标 + 数据」，不重复「用量」二字。"""
-    source = _read("frontend/src/views/EmbedChat.vue")
+    assert "<EmbedAgentMessage" in _read("frontend/src/views/EmbedChat.vue")
+    source = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     marker = 'sm:hidden flex shrink-0 items-center gap-1 whitespace-nowrap'
     assert source.count(marker) == 1, "移动端用量按钮必须唯一（多一个就会串到别的行）"
     start = source.index(marker)
@@ -139,8 +146,8 @@ def test_embedchat_mobile_bar_shows_inline_usage_as_icon_plus_value():
     block = source[start : start + 1600]
 
     # 与桌面「用量」按钮同一判据，且点击复用同一个调用明细弹层
-    assert 'v-if="hasMessageTokenStats(msg)"' in block
-    assert '@click="openModelCallStats(msg)"' in block
+    assert 'v-if="hasMessageTokenStats"' in block
+    assert "@click=\"emit('open-stats')\"" in block
     # 图标 + 数据：数据文案不带「用量」前缀（移动端空间紧，图标已表意）
     assert "<span>{{ getMessageTokenAmount(msg) }}</span>" in block
     assert "用量 {{ getMessageTokenAmount(msg) }}" not in block
@@ -150,7 +157,7 @@ def test_embedchat_mobile_bar_shows_inline_usage_as_icon_plus_value():
 
     # 位置必须在「▤ 数据」之后、「⋯ 更多」之前
     assert "▤" in source[:start], "用量应排在移动端「▤ 数据」之后"
-    assert source.index('@click="openMobileActions(msg, null)"', start) != -1, "用量应排在「⋯ 更多」之前"
+    assert source.index("@click=\"emit('open-mobile-actions', null)\"", start) != -1, "用量应排在「⋯ 更多」之前"
 
     # 桌面侧保持原样：仍有「用量」文字，且仍被限制在 sm 以上
     assert "<span>用量 {{ getMessageTokenAmount(msg) }}</span>" in source
@@ -168,7 +175,8 @@ def test_embedchat_mobile_bar_does_not_become_a_vertical_scroll_area():
     它们挂在 `group-hover` 上，触摸端（<640px）根本不会触发，却实打实地撑高了滚动区域。
     所以锁两件事：气泡在移动端不渲染，容器在移动端显式纵向裁剪。
     """
-    source = _read("frontend/src/views/EmbedChat.vue")
+    assert "<EmbedAgentMessage" in _read("frontend/src/views/EmbedChat.vue")
+    source = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
 
     # ① 4 个操作栏 hover 气泡（复制 / 重新生成 / 赞 / 踩）移动端必须不渲染
     for label in ("复制", "重新生成", "很有帮助", "回答不准确"):
@@ -192,15 +200,17 @@ def test_embedchat_mobile_bar_does_not_become_a_vertical_scroll_area():
     # 防回退：操作栏切片内不得再有「移动端也渲染的」旧气泡写法
     # （页面别处还有 header 的桌面专属气泡，不在 scroll 容器内，不在此列）
     bar_start = bar.start()
-    bar_end = source.index('@click="openMobileActions(msg, null)"', bar_start)
+    bar_end = source.index("@click=\"emit('open-mobile-actions', null)\"", bar_start)
     assert "transition-all duration-150 flex flex-col items-center z-50" not in source[bar_start:bar_end]
 
 
 def test_embedchat_mobile_sheet_content_and_breakpoint_close():
     source = _read("frontend/src/views/EmbedChat.vue")
-    assert "MobileActionSheet" in source
-    assert "MobileMessageActionsSheet" in source
-    assert "const hasMobileSheetContent = (msg: Message): boolean" in source
+    agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    assert "<EmbedAgentMessage" in source
+    assert "MobileActionSheet" in agent_msg
+    assert "MobileMessageActionsSheet" in agent_msg
+    assert "const hasMobileSheetContent = computed(" in agent_msg
     assert "const handleSheetChatbiAction = (action: ChatBIInsightAction, msg: Message)" in source
     # 跨断点必须关掉抽屉。
     # 不绑定写法：单行 `if (...) closeMobileActions();` 与代码块两种写法都算通过——
@@ -235,18 +245,26 @@ def test_actions_sheet_content_closes_before_running_its_action():
 
 
 def test_embedchat_wires_sheet_content_close_to_the_sheet():
-    source = _read("frontend/src/views/EmbedChat.vue")
+    embed = _read("frontend/src/views/EmbedChat.vue")
+    source = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    assert '@close-mobile-actions="closeMobileActions"' in embed
     start = source.index("<MobileMessageActionsSheet")
     block = source[start : start + 3000]
-    assert '@close="closeMobileActions"' in block, "内容组件的 close 必须接到 closeMobileActions"
+    assert "@close=\"emit('close-mobile-actions')\"" in block, "内容组件的 close 必须接到 close-mobile-actions"
 
 
 def test_embedchat_renders_legacy_continue_components_in_desktop_form_only():
     """EmbedChat 的移动端入口统一走操作抽屉；调试页没有抽屉，必须保留移动端形态。"""
-    source = _read("frontend/src/views/EmbedChat.vue")
-    # 触发按钮被 hidden sm:flex 隐藏 ⇒ 组件移动端形态不可达，恒传 false，别再多挂空抽屉壳
+    assert "<EmbedAgentMessage" in _read("frontend/src/views/EmbedChat.vue")
+    source = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    # 触发按钮被 hidden sm:flex 隐藏 ⇒ 两个继续分析组件恒按桌面形态渲染，别再多挂空抽屉壳
     assert source.count(':is-mobile="false"') == 2, "两个继续分析组件都应恒按桌面形态渲染"
-    assert ':is-mobile="isMobile"' not in source
+    for tag in ("<ChatBIContinueAnalysis", "<MessageContinueAnalysis"):
+        start = source.index(tag)
+        end = source.index("/>", start)
+        block = source[start:end]
+        assert ':is-mobile="false"' in block, f"{tag} 必须恒传 :is-mobile=\"false\""
+        assert ':is-mobile="isMobile"' not in block, f"{tag} 不得传入 :is-mobile=\"isMobile\""
     # 反向保护：调试页仍按真实宽度传值，避免联带删掉它的移动端抽屉
     debug = _read("frontend/src/views/AgentDebug.vue")
     assert ':is-mobile="isMobile"' in debug, "调试页仍需移动端形态，不得联带清理"
@@ -263,9 +281,10 @@ def test_empty_stream_body_cannot_fake_the_continue_entry():
     sheet = _read("frontend/src/components/chat/MobileMessageActionsSheet.vue")
     assert "showGenericContinue: boolean;" in sheet
 
-    embed = _read("frontend/src/views/EmbedChat.vue")
-    match = re.search(r':show-generic-continue="([^"]+)"', embed)
-    assert match, "EmbedChat 的移动端操作抽屉必须显式传 show-generic-continue"
+    assert "<EmbedAgentMessage" in _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    match = re.search(r':show-generic-continue="([^"]+)"', embed_agent_msg)
+    assert match, "EmbedAgentMessage 的移动端操作抽屉必须显式传 show-generic-continue"
     expression = match.group(1)
     assert "Boolean(visibleStreamBody(msg))" in expression, expression
     # 反向保护：别把整段表达式直接塞布尔 prop（那就是这条 bug 的成因）

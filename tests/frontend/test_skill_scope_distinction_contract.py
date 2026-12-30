@@ -120,7 +120,8 @@ def test_frontend_chat_components_render_skill_scope_and_dual_mount_hint():
     assert "已同时挂载" in cascade
     assert "已挂另一版本" in cascade
 
-    for view_rel in ("frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"):
+    assert "<EmbedUserMessage" in (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    for view_rel in ("frontend/src/components/embed/EmbedUserMessage.vue", "frontend/src/views/AgentDebug.vue"):
         src = (ROOT / view_rel).read_text(encoding="utf-8")
         assert "resolveSkillScopeFromFile(file)" in src
         assert "skillScopeDisplayLabel(resolveSkillScopeFromFile(file))" in src

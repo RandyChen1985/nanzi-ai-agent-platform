@@ -494,19 +494,24 @@ const rotateFormat = ref<'text' | 'json'>('text')
 const rotateTemplate = ref<string | null>(null)
 const rotateSecretFields = ref<string[]>([])
 const rotateValid = ref(false)
+/** 变量可读：轮换时载入当前值；凭证类不会触发读取 */
+const rotateValueLoading = ref(false)
+const rotateValueError = ref('')
+const rotateValueLoaded = ref(false)
 /** 轮换开局要铺出来的原结构骨架（只有键与类型，没有值） */
 const rotateInitialJson = ref('')
 const rotateStructureLoading = ref(false)
 const rotateStructureError = ref('')
 const rotateExpiresAt = ref('')
 const rotateClearExpires = ref(false)
+/** 轮换回填的请求序号：关掉又打开同一条时，慢响应也不能把旧值塞回来 */
+let rotatePrefillSeq = 0
 
 /**
- * 打开轮换弹窗，并尽量把「原来的键」摆出来。
+ * 打开轮换弹窗，并回填能读到的旧信息。
  *
- * 值不可读，所以不铺骨架时用户只能凭记忆默写键名；错一个字母，别处
- * `${secret:标识.字段}` 的引用就静默失效。走 `/fields`——个人页看到的就是自己的凭据，
- * 可见性天然满足（与绑定字段选择器同一个端点，同一个「敏感字段只给名字」的口径）。
+ * 变量类明文可读（与「查看变量值」同一个入口，走同一套可见性和读流水），
+ * 轮换时把当前值直接带回编辑器；凭证类永远不读，结构化凭证只带键与类型的骨架。
  */
 async function openRotate(item: SecretItem) {
   rotateTarget.value = item
@@ -515,27 +520,75 @@ async function openRotate(item: SecretItem) {
   rotateTemplate.value = item.value_template || null
   rotateSecretFields.value = []
   rotateValid.value = false
+  rotateValueLoading.value = false
+  rotateValueError.value = ''
+  rotateValueLoaded.value = false
   rotateExpiresAt.value = ''
   rotateClearExpires.value = false
   rotateInitialJson.value = ''
   rotateStructureError.value = ''
+  rotateStructureLoading.value = false
+  await loadRotatePrefill(item)
+}
 
-  if (item.value_format !== 'json') return
-  rotateStructureLoading.value = true
-  try {
-    const res = await axios.get(`/api/portal/secrets/${encodeURIComponent(item.id)}/fields`)
-    if (rotateTarget.value?.id !== item.id) return
-    const skeleton = res.data?.data?.skeleton
-    const sensitive = res.data?.data?.sensitive_fields
-    if (Array.isArray(sensitive)) rotateSecretFields.value = sensitive
-    if (skeleton && typeof skeleton === 'object') {
-      rotateInitialJson.value = JSON.stringify(skeleton, null, 2)
+/**
+ * 轮换弹窗的回填：变量读当前值，结构化读字段信息。
+ *
+ * 两个请求都落定后一次性写入：自定义 JSON 的真值必须带着 fields 给的敏感标记
+ * 一起铺行，否则旧密码会以「非敏感」进入列表摘要。字段骨架只在没有真值可铺时
+ * 使用，免得晚到的骨架把已经回填的值顶掉。
+ */
+async function loadRotatePrefill(item: SecretItem) {
+  const requestSeq = ++rotatePrefillSeq
+  const valueRequest = item.secret_type === 'variable'
+    ? axios.get(`/api/portal/secrets/${encodeURIComponent(item.id)}/value`)
+    : null
+  const structureRequest = item.value_format === 'json'
+    ? axios.get(`/api/portal/secrets/${encodeURIComponent(item.id)}/fields`)
+    : null
+
+  rotateValueLoading.value = Boolean(valueRequest)
+  rotateStructureLoading.value = Boolean(structureRequest)
+
+  const [valueRes, fieldsRes] = await Promise.all([
+    valueRequest ? valueRequest.catch(() => null) : Promise.resolve(null),
+    structureRequest ? structureRequest.catch(() => null) : Promise.resolve(null),
+  ])
+  if (requestSeq !== rotatePrefillSeq) return
+  if (rotateTarget.value?.id !== item.id) return
+
+  // 结构先落位：字段的敏感标记要在真值铺进表格之前生效
+  const hasPrefilledValue = Boolean(
+    valueRequest && valueRes && (valueRes.data?.data?.value ?? ''),
+  )
+  if (structureRequest) {
+    if (!fieldsRes) {
+      rotateStructureError.value = item.secret_type === 'variable'
+        ? '没能读出原来的字段结构，键名要与原来一致；请核对各字段的「敏感」勾选'
+        : '没能读出原来的字段结构，请自己填写字段名（键名要与原来一致）'
+    } else {
+      const skeleton = fieldsRes.data?.data?.skeleton
+      const sensitive = fieldsRes.data?.data?.sensitive_fields
+      if (Array.isArray(sensitive)) rotateSecretFields.value = sensitive
+      // 变量真值已经带回来了就不铺骨架：编辑器收到 initialJson 会把它铺成表格，
+      // 把刚载入的当前值顶掉。读取真值失败时仍拿骨架兜底，至少键名还能看到。
+      if (!hasPrefilledValue && skeleton && typeof skeleton === 'object') {
+        rotateInitialJson.value = JSON.stringify(skeleton, null, 2)
+      }
     }
-  } catch {
-    if (rotateTarget.value?.id !== item.id) return
-    rotateStructureError.value = '没能读出原来的字段结构，请自己填写字段名（键名要与原来一致）'
-  } finally {
-    if (rotateTarget.value?.id === item.id) rotateStructureLoading.value = false
+    rotateStructureLoading.value = false
+  }
+
+  if (valueRequest) {
+    if (valueRes) {
+      // 读值期间编辑器的 v-if 还没挂载，用户无法先输入；这里直接回填。
+      // 否则结构化模板一挂载就会用 select 默认值生成 JSON，被误认成用户输入。
+      rotateValue.value = valueRes.data?.data?.value ?? ''
+      rotateValueLoaded.value = Boolean(rotateValue.value)
+    } else {
+      rotateValueError.value = '没能读出当前变量值，请直接填写新值'
+    }
+    rotateValueLoading.value = false
   }
 }
 
@@ -2681,9 +2734,15 @@ onMounted(() => {
                 <code class="rounded bg-primary/5 px-1">${secret:标识.字段}</code> 引用全部失效。
               </p>
               <div class="mt-3">
+                <p v-if="rotateValueLoading" class="mb-1.5 text-[11px] text-gray-500">正在读取当前变量值…</p>
+                <p v-else-if="rotateValueError" class="mb-1.5 text-[11px] text-amber-700">{{ rotateValueError }}</p>
+                <p v-else-if="rotateValueLoaded" class="mb-1.5 text-[11px] text-primary-dark">
+                  当前值已载入，可直接修改。这次读取会记一条使用记录。
+                </p>
                 <p v-if="rotateStructureLoading" class="mb-1.5 text-[11px] text-gray-500">正在读取原来的字段结构…</p>
                 <p v-else-if="rotateStructureError" class="mb-1.5 text-[11px] text-amber-700">{{ rotateStructureError }}</p>
                 <CredentialValueEditor
+                  v-if="!rotateValueLoading"
                   v-model="rotateValue"
                   v-model:format="rotateFormat"
                   v-model:template="rotateTemplate"

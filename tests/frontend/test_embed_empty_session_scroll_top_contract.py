@@ -10,25 +10,31 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED = ROOT / "frontend/src/views/EmbedChat.vue"
+AUTO_SCROLL = ROOT / "frontend/src/composables/embed/useEmbedAutoScroll.ts"
 
 
 def _embed() -> str:
     return EMBED.read_text(encoding="utf-8")
 
 
+def _scroll_source() -> str:
+    return AUTO_SCROLL.read_text(encoding="utf-8")
+
+
 def _run_scroll_body() -> str:
-    source = _embed()
+    source = _scroll_source()
     start = source.index("const runScrollToBottom")
     return source[start : source.index("const scrollToBottom = (force = false)", start)]
 
 
 def _empty_branch() -> str:
     body = _run_scroll_body()
-    branch_start = body.index("if (messages.value.length === 0) {")
+    branch_start = body.index("if (options.messages.value.length === 0) {")
     return body[branch_start : body.index("if (force) {", branch_start)]
 
 
 def test_empty_session_scrolls_to_top_before_force_bottom():
+    assert "useEmbedAutoScroll(" in _embed()
     branch = _empty_branch()
     assert "el.scrollTop = 0;" in branch
     # 空会话直接返回，不得继续走到下面的贴底逻辑
@@ -47,19 +53,19 @@ def test_empty_session_scroll_top_guards_scroll_event_first():
 
 def test_settle_chain_skips_empty_session_inside_raf():
     """切到空会话时，上一会话残留的 6 帧补底链必须在 rAF 回调内逐帧中断。"""
-    source = _embed()
+    source = _scroll_source()
     settle = source[source.index("const settleScrollToBottom"):]
     settle = settle[: settle.index("const runScrollToBottom")]
     raf = settle[settle.index("requestAnimationFrame(() => {"):]
-    guard = "if (messages.value.length === 0) return;"
+    guard = "if (options.messages.value.length === 0) return;"
     assert guard in raf
     assert raf.index(guard) < raf.index("el.scrollTop = height;")
 
 
 def test_emptying_messages_triggers_scroll_reset():
     """消息由非空变空时统一回顶，覆盖不经过 initChat/骨架撤除的清空路径。"""
-    source = _embed()
-    start = source.index("watch(\n  () => messages.value.length,")
+    source = _scroll_source()
+    start = source.index("watch(\n    () => options.messages.value.length,")
     body = source[start : start + 800]
     assert "if (length === 0 && previousLength > 0)" in body
     assert "settleInitialScroll();" in body
@@ -68,12 +74,16 @@ def test_emptying_messages_triggers_scroll_reset():
 def test_clearing_paths_reset_scroll_even_when_already_empty():
     """/project 与批量删除当前会话不走 initChat，需自己触发空会话回顶。"""
     source = _embed()
+    slash_source = (ROOT / "frontend/src/composables/embed/useEmbedSlashCommands.ts").read_text(encoding="utf-8")
+    history_source = (ROOT / "frontend/src/composables/embed/useEmbedHistory.ts").read_text(encoding="utf-8")
 
-    project = source.split('case "/project":', 1)[1].split("return true;", 1)[0]
-    assert "messages.value = [];" in project
-    assert "settleInitialScroll();" in project
+    assert "useEmbedSlashCommands(" in source
+    project = slash_source.split('case "/project":', 1)[1].split("return true;", 1)[0]
+    assert "options.messages.value = [];" in project
+    assert "options.settleInitialScroll();" in project
 
-    delete_group = source.split("const confirmDeleteGroup", 1)[1]
-    delete_group = delete_group[: delete_group.index("\n};")]
-    assert "messages.value = [];" in delete_group
-    assert "settleInitialScroll();" in delete_group
+    assert "useEmbedHistory(" in source
+    delete_group = history_source.split("const confirmDeleteGroup", 1)[1]
+    delete_group = delete_group[: delete_group.index("\n  };")]
+    assert "options.messages.value = [];" in delete_group
+    assert "options.settleInitialScroll();" in delete_group

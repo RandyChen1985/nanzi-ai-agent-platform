@@ -1,5 +1,7 @@
 # 嵌入式 Web 组件设计 (Embedded Web Widget Design)
 
+> ⚠️ 早期设计草案：部分参数与模块已随实现演进（如 `show_logs`、`welcome`、`primary_color`）。当前 EmbedChat 的前端架构、组件和 composable 索引见 [EMBEDCHAT_ARCHITECTURE.md](./EMBEDCHAT_ARCHITECTURE.md)；对外接入协议见 [嵌入式组件集成指南](../../docs/md/embed_integration_guide.md)。
+
 ## 1. 背景与目标
 为了降低第三方系统集成南孜智能体平台的成本，避免重复开发前端聊天界面，我们需要提供一种“低代码”的嵌入式解决方案。
 

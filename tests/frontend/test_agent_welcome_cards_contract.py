@@ -28,11 +28,13 @@ def test_local_agent_version_editor_has_welcome_card_step_and_generation_action(
 def test_welcome_dashboard_uses_version_cards_only_when_enabled():
     dashboard = _source("frontend/src/components/embed/WelcomeDashboard.vue")
     embed = _source("frontend/src/views/EmbedChat.vue")
+    welcome = _source("frontend/src/composables/embed/useEmbedWelcome.ts")
 
     assert "welcomeCards" in dashboard
     assert "emit('quick-question', card.prompt)" in dashboard
     assert ':welcome-cards="welcomeCards"' in embed
-    assert "/welcome-cards" in embed
+    assert "useEmbedWelcome(" in embed
+    assert "/welcome-cards" in welcome
 
 
 def test_welcome_cards_transition_between_fallback_and_refreshed_sets():
@@ -47,8 +49,11 @@ def test_welcome_cards_transition_between_fallback_and_refreshed_sets():
 
 def test_restored_expert_cards_reload_after_token_becomes_available():
     embed = _source("frontend/src/views/EmbedChat.vue")
+    routing = _source("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
 
-    assert "void loadWelcomeCards(effectiveEmbedChatAgentId.value);" in embed
+    assert "useEmbedRoutingAndAgents(" in embed
+    assert "bindRoutingAgentWatchers();" in embed
+    assert "void options.loadWelcomeCards(effectiveEmbedChatAgentId.value);" in routing
 
 
 def test_all_editable_local_drafts_offer_save_and_publish_and_clone_creates_version_first():

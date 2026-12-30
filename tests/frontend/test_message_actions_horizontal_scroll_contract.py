@@ -11,7 +11,9 @@ def _source(path: Path) -> str:
 
 
 def test_embed_message_actions_scroll_without_compressing_items() -> None:
-    source = _source(EMBED)
+    embed = _source(EMBED)
+    assert "<EmbedAgentMessage" in embed
+    source = _source(ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue")
     assert 'class="flex min-w-0 max-w-full flex-nowrap items-center space-x-2 overflow-x-auto' in source
     # 移动端改由操作抽屉承载，桌面专属操作组因此必须是 hidden sm:flex（改动前是 flex，窄屏会被挤压）
     assert 'class="hidden sm:flex shrink-0 items-center space-x-1"' in source

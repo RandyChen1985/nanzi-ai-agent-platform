@@ -19,10 +19,15 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED = ROOT / "frontend/src/views/EmbedChat.vue"
+AUTO_SCROLL = ROOT / "frontend/src/composables/embed/useEmbedAutoScroll.ts"
 
 
 def _embed_source() -> str:
     return EMBED.read_text(encoding="utf-8")
+
+
+def _scroll_source() -> str:
+    return AUTO_SCROLL.read_text(encoding="utf-8")
 
 
 def test_scroll_container_disables_overflow_anchor():
@@ -41,20 +46,22 @@ def test_scroll_container_disables_overflow_anchor():
 def test_auto_scroll_only_disabled_on_real_user_intent():
     """关跟底必须同时满足「正在流式」和「刚刚有真实输入」。"""
 
-    source = _embed_source()
+    assert "useEmbedAutoScroll(" in _embed_source()
+    source = _scroll_source()
 
     assert "let userScrollIntentUntil = 0;" in source
     assert "const markUserScrollIntent = () => {" in source
     # 关键分支：没有真实输入意图时不许关
-    assert "if (isProcessing.value && Date.now() < userScrollIntentUntil) {" in source
+    assert "if (options.isProcessing.value && Date.now() < userScrollIntentUntil) {" in source
     # 反向断言：旧的「一离开底部就关」写法必须消失
+    assert "if (options.isProcessing.value) {\n        autoScrollEnabled.value = false;" not in source
     assert "if (isProcessing.value) {\n            autoScrollEnabled.value = false;" not in source
 
 
 def test_programmatic_guard_covers_settle_frames():
     """程序滚底的忽略窗口要盖住 settle 的 6 帧（约 100ms）。"""
 
-    source = _embed_source()
+    source = _scroll_source()
 
     assert "const PROGRAMMATIC_SCROLL_GUARD_MS = 400;" in source
     assert "programmaticScrollUntil.value = Date.now() + PROGRAMMATIC_SCROLL_GUARD_MS;" in source
@@ -65,8 +72,9 @@ def test_programmatic_guard_covers_settle_frames():
 def test_scroll_intent_keyboard_listener_is_registered_and_cleaned():
     """翻页键也要算真实滚动意图，且必须成对注册/移除。"""
 
-    source = _embed_source()
+    scroll_source = _scroll_source()
+    embed_source = _embed_source()
 
-    assert '"PageUp"' in source and '"PageDown"' in source
-    assert 'window.addEventListener("keydown", handleScrollIntentKey);' in source
-    assert 'window.removeEventListener("keydown", handleScrollIntentKey);' in source
+    assert '"PageUp"' in scroll_source and '"PageDown"' in scroll_source
+    assert 'window.addEventListener("keydown", handleScrollIntentKey);' in embed_source
+    assert 'window.removeEventListener("keydown", handleScrollIntentKey);' in embed_source

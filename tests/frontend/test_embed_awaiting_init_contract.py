@@ -41,31 +41,36 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_AUTH = ROOT / "frontend/src/composables/embed/useEmbedAuth.ts"
+STATE_OVERLAYS = ROOT / "frontend/src/components/embed/EmbedStateOverlays.vue"
 
 
-def _normalized() -> str:
+def _normalized(path: Path = EMBED_CHAT) -> str:
     # 归一化空白：契约约束行为，不应因重新格式化/换行而假失败
-    return re.sub(r"\s+", " ", EMBED_CHAT.read_text(encoding="utf-8"))
+    return re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
 
 
 def test_init_config_received_is_reactive():
     """等待态依赖它，必须是 ref，否则 computed 不会追踪、状态永远不更新。"""
-    source = _normalized()
+    embed = _normalized(EMBED_CHAT)
+    auth = _normalized(EMBED_AUTH)
 
-    assert "const initConfigReceived = ref(false);" in source
-    assert "initConfigReceived = true;" not in source
-    assert "initConfigReceived.value = true;" in source
+    assert "const initConfigReceived = ref(false);" in embed
+    assert "initConfigReceived = true;" not in embed
+    assert "initConfigReceived = true;" not in auth
+    assert "options.initConfigReceived.value = true;" in auth
 
 
 def test_awaiting_state_is_scoped_to_strict_mode_only():
     """仅严格模式等待；生产环境的真实认证失败仍须显示错误。"""
-    source = _normalized()
+    assert "useEmbedAuth(" in _normalized(EMBED_CHAT)
+    source = _normalized(EMBED_AUTH)
 
     assert "isAwaitingHostInitConfig" in source
     assert (
         "const isAwaitingHostInitConfig = computed( () => "
-        "strictTokenValidation.value && (!initConfigReceived.value || "
-        "hostInitInFlight.value) );"
+        "strictTokenValidation.value && (!options.initConfigReceived.value || "
+        "hostInitInFlight.value),"
     ) in source
 
 
@@ -77,7 +82,7 @@ def test_awaiting_state_covers_the_credential_exchange_window():
     若等待态只依据 `initConfigReceived`，换票的网络往返期间就会闪出一帧红色「登录状态已失效」
     ——即"点发送 INIT_CONFIG 后瞬间闪红"的成因。
     """
-    source = _normalized()
+    source = _normalized(EMBED_AUTH)
 
     assert "const hostInitInFlight = ref(false);" in source
     assert "hostInitInFlight.value = true;" in source
@@ -86,16 +91,18 @@ def test_awaiting_state_covers_the_credential_exchange_window():
 
 def test_init_config_handler_always_releases_the_inflight_flag():
     """必须用 try/finally 释放：否则某条异常路径会让页面永远停在等待态。"""
-    source = _normalized()
+    source = _normalized(EMBED_AUTH)
 
     assert (
-        "hostInitInFlight.value = true; try { await applyHostInitConfig(data); } "
-        "finally { hostInitInFlight.value = false;"
+        "const requestSeq = ++hostInitRequestSeq; hostInitInFlight.value = true; "
+        "try { await applyHostInitConfig(data); } finally {"
     ) in source
+    # 并发 INIT_CONFIG：等待态只由最新一次请求关闭，旧请求晚退不能影响新请求。
+    assert "if (requestSeq === hostInitRequestSeq) { hostInitInFlight.value = false;" in source
     # 排队中的宿主门户提问必须在同一个 finally 里消费：异常路径若跳过它，
     # 问题会被滞留到下一次握手才意外发出（甚至打进另一轮初始化的会话）。
-    finally_at = source.index("finally { hostInitInFlight.value = false;")
-    flush_at = source.index("void flushPendingHostPortalQuestion();")
+    finally_at = source.index("} finally {", source.index("const requestSeq = ++hostInitRequestSeq"))
+    flush_at = source.index("if (!options.isEmbedUnmounted()) void options.flushPendingHostPortalQuestion();")
     assert finally_at < flush_at
     # 中间只允许有注释，不能再插入第二个 try/catch 把 flush 挪出脱手范围
     between = source[finally_at:flush_at]
@@ -111,19 +118,22 @@ def test_every_init_config_branch_settles_permission_before_releasing_inflight()
 
     这里用「逐 return 检查 + 精确计数」双重断言：逐 return 检查能发现某个分支完全没赋值，
     但它会把**同函数内更早的失败分支**留下的赋值误判为满足，因此必须再用计数锁住条数
-    （3 条成功路径 + 3 条失败路径）。新增/合并分支时应同步更新本契约。
+    （4 条成功路径 + 5 条失败路径）。新增/合并分支时应同步更新本契约。
     """
-    source = _normalized()
+    # 必须用原始源码按行扫描：归一化会把整段函数体折成一行，splitlines 只有一行，
+    # 原来的逐 return 检查会永远不执行，实际上只剩计数断言。
+    source = EMBED_AUTH.read_text(encoding="utf-8")
     body = source[source.index("const applyHostInitConfig = async") :]
-    # 归一化后没有换行可依，用紧随其后的下一个顶层声明作为边界
-    body = body[: body.index("const handlePostMessage")]
+    body = body[: body.index("const handleInitConfig")]
 
     assert body.count("hasPermission.value = true;") == 3, "成功路径必须各自显式置 true"
-    assert body.count("hasPermission.value = false;") == 3, "失败路径必须各自显式置 false"
+    assert body.count("hasPermission.value = false;") == 6, "失败路径必须各自显式置 false"
 
     settled = False
     for line in body.splitlines():
-        if "hasPermission.value =" in line:
+        # 调用 initChat 的分支会由 initChat 在返回前落定 hasPermission（成功或失败），
+        # 因此它和显式赋值一样满足「等待态关闭时权限已确定」。
+        if "hasPermission.value =" in line or "await options.initChat(" in line:
             settled = True
         if line.strip() == "return;":
             assert settled, f"分支在 return 前未设置 hasPermission：{line.strip()}"
@@ -138,7 +148,12 @@ def test_awaiting_placeholder_precedes_the_failure_overlay():
     注意断言必须把**条件与那个块绑定**（同一开标签内），否则只改 `v-if` 表达式
     （例如令其恒假）时，仅检查 `data-testid` 存在性的契约会漏检——已实测过该漏洞。
     """
-    source = _normalized()
+    embed_source = _normalized(EMBED_CHAT)
+    assert "<EmbedStateOverlays" in embed_source
+    assert ':is-awaiting-host-init-config="isAwaitingHostInitConfig"' in embed_source
+    assert ':has-permission="hasPermission"' in embed_source
+
+    source = _normalized(STATE_OVERLAYS)
 
     # 等待态的开标签必须同时带条件与 testid（`[^>]*` 限定在同一标签内）
     assert re.search(
@@ -156,7 +171,7 @@ def test_awaiting_placeholder_precedes_the_failure_overlay():
 
 def _awaiting_block() -> str:
     """等待态那一段源码（含骨架与遮罩）。"""
-    source = _normalized()
+    source = _normalized(STATE_OVERLAYS)
     awaiting = source[source.index('data-testid="embed-awaiting-init"') :]
     return awaiting[: awaiting.index("<!-- No Permission Overlay -->")]
 
@@ -176,12 +191,12 @@ def test_awaiting_copy_is_written_for_end_users():
         assert misleading not in awaiting
 
     # 但仍要传达"无需用户干预即可自动进入"——文案已抽到 computed，语义断言落在全文
-    assert "稍等片刻即可开始对话" in _normalized()
+    assert "稍等片刻即可开始对话" in _normalized(EMBED_AUTH)
 
 
 def test_awaiting_copy_tells_the_user_what_to_do_after_the_grace_period():
     """宽限期后必须给出可执行的下一步，而不是让用户继续等。"""
-    source = _normalized()
+    source = _normalized(EMBED_AUTH)
 
     assert "HOST_INIT_NOTICE_GRACE_MS" in source
     assert "const hostInitNoticeExpired = ref(false);" in source
@@ -192,7 +207,7 @@ def test_awaiting_copy_tells_the_user_what_to_do_after_the_grace_period():
 
 def test_awaiting_grace_timer_is_watched_and_cleaned_up():
     """定时器必须跟随等待态启停并在卸载时清理，否则会留下野定时器。"""
-    source = _normalized()
+    source = _normalized(EMBED_AUTH)
 
     assert "watch( isAwaitingHostInitConfig," in source
     # immediate 必须落在**这一个** watch 上：全局搜索会被文件里别处的 immediate 蒙混过关

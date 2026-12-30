@@ -146,11 +146,15 @@ def test_scope_bound_banner_exists_with_clear_copy(scope_banner_source):
 
 def test_banner_triggers_on_bound_only_mode(embed_chat_source):
     """只有 scope_gate=bound_only 才提示；off/inherit/on 都不该出现这条说明。"""
-    assert "scope_gate" in embed_chat_source
-    assert '=== "bound_only"' in embed_chat_source
+    routing_source = (
+        ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts"
+    ).read_text(encoding="utf-8")
+    assert "useEmbedRoutingAndAgents(" in embed_chat_source
+    assert "scope_gate" in routing_source
+    assert '=== "bound_only"' in routing_source
     assert "ScopeBoundBanner" in embed_chat_source
     # 判定依据必须是当前生效智能体（与发消息时的 agent_id 同源）
-    assert "effectiveChatAgent" in embed_chat_source
+    assert "effectiveChatAgent" in routing_source
 
 
 @pytest.mark.parametrize("page", [EMBED_CHAT, AGENT_DEBUG], ids=["embed_chat", "agent_debug"])
@@ -166,8 +170,15 @@ def test_banner_renders_above_chat_input(page):
 def test_banner_dismiss_is_per_agent(page):
     """按智能体记关闭状态：换一个智能体要重新提示，否则关过一次就再也看不到。"""
     source = page.read_text(encoding="utf-8")
+    if page == EMBED_CHAT:
+        assert "useEmbedRoutingAndAgents(" in source
+        logic_source = (
+            ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts"
+        ).read_text(encoding="utf-8")
+    else:
+        logic_source = source
     assert "scopeBoundDismissedAgentId" in source
-    assert "scopeBoundAgentId.value !== scopeBoundDismissedAgentId.value" in source
+    assert "scopeBoundAgentId.value !== scopeBoundDismissedAgentId.value" in logic_source
 
 
 def test_agent_debug_banner_skips_auto_router(agent_debug_source):

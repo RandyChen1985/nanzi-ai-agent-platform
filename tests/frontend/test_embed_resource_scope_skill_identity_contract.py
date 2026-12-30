@@ -6,10 +6,12 @@ pytestmark = __import__("pytest").mark.no_infrastructure
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+RESOURCE_SCOPE_COMPOSABLE = ROOT / "frontend/src/composables/embed/useEmbedResourceScope.ts"
 
 
 def test_embed_chat_scope_matching_uses_skill_scope_identity_key():
-    source = EMBED_CHAT.read_text(encoding="utf-8")
+    assert "useEmbedResourceScope" in EMBED_CHAT.read_text(encoding="utf-8")
+    source = RESOURCE_SCOPE_COMPOSABLE.read_text(encoding="utf-8")
 
     assert 'import { skillScopeIdentityKey } from "@/utils/skillFlowBadges"' in source
     assert "skillScopeIdentityKey(item?.scope" in source
@@ -24,7 +26,7 @@ def test_embed_chat_scope_matching_uses_skill_scope_identity_key():
 
 
 def test_remap_scope_selections_carries_matched_scope_back():
-    source = EMBED_CHAT.read_text(encoding="utf-8")
+    source = RESOURCE_SCOPE_COMPOSABLE.read_text(encoding="utf-8")
     start = source.index("const remapScopeSelections =")
     block = source[start : source.index("const syncResourceScopeDraftStrings", start)]
     assert "scope: matched.scope" in block
