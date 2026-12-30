@@ -2,6 +2,24 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-30 用户模式侧栏运行中标识反馈调整（移除顶部聚合条）
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 根据用户反馈「聚合的不要显示这个了，感觉两个有点不好看」：移除列表顶部聚合条及配套的摘要生成、点击直达、`aria-live` 数量播报和标题索引代码，只保留会话行内运行标识；行内继续使用固定 16px 状态槽（运行中 14px 蓝色转圈、疑似僵死琥珀静态点且不旋转），恢复会话列表标题行单独 sticky 的原始结构；保留运行态轮询、路由/聚焦/延迟补刷、隐藏与 401 停表、鉴权恢复及卸载清理；原型默认改为方案 A，并把方案 B 标记为「已移除」 | 前端：`frontend/src/components/layout/UserModeSidebar.vue`、`frontend/src/utils/userModeActiveRuns.ts`；测试：`tests/frontend/test_user_mode_active_runs_contract.py`、`tests/frontend/user_mode_active_runs_probe.cjs`；原型：`prototypes/2026-12-30-session-running-spinner.html`、`prototypes/index.html`（`python3 prototypes/build_index.py` 重建）、`tests/CHECKLIST.md` | 用户反馈聚合条与行内转圈同时出现显得重复、不够好看，要求不再显示聚合条 | 运行态新契约 **5 passed**；侧栏、运行态与轮询认证相关 13 个唯一前端契约文件 **231 passed**；`cd frontend && node --max-old-space-size=8192 ./node_modules/vue-tsc/bin/vue-tsc.js -b` **exit 0**；`node tests/frontend/compile_vue_templates.cjs` **444 SFC / 0 problems**；`git diff --check` 无告警；`python3 prototypes/build_index.py` 生成 **202 个原型**。**未跑**：后端测试（纯前端改动）、前端全量契约、`./dev.sh`；未执行 `git commit` | ⚠️ 调整完成未提交，待用户自行 `./dev.sh` 实机验收后决定提交 | 2026-12-30 |
+
+## 2026-12-30 用户模式侧栏会话运行中标识（方案 B 落地）
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 将已确认的方案 B 落地到平台各页面共用的用户模式侧栏：① **行内状态**：每个会话标题前固定 16px 状态槽，运行中显示 14px 蓝色转圈，疑似僵死显示琥珀静态点且绝不旋转，无状态时槽位留空避免标题横跳；② **顶部聚合**：列表顶部显示「N 个会话正在后台处理」或仅僵死时的「N 个任务疑似僵死」，active 优先于 stale，点击直达第一条对应会话，聚合条与列表标题一起 sticky，滚动后仍可见；③ **数据与刷新**：复用 `/api/v1/chat/active-runs` 与 `createActiveRunsController`，归一化未知 state、按会话去重、active 优先，挂载/路由切换/窗口聚焦立即刷新，会话轮次结束延迟补刷以等待运行锁释放，后台保持低频轮询；④ **生命周期**：页面隐藏停表、401 全局失效停表、鉴权恢复且页面可见时重建，同帧多触发单飞、卸载完整清理并取消未触发的延迟补刷；⑤ **可访问性**：行按钮读屏名称保留标题与时间并追加运行状态，聚合条提供 `role=status`/`aria-live` 数量播报，转圈在减少动态效果下停转，浅色/暗色副标题与僵死点按主题取达标对比度，混合聚合条把僵死数量前置避免窄栏截断；⑥ **测试**：先写失败契约，再补运行态纯函数探针与可注入 document/window/auth 的生命周期运行时探针，覆盖延迟补刷合并、在途请求重叠、卸载取消、真实 401 熔断与显式鉴权恢复 | 前端：`frontend/src/components/layout/UserModeSidebar.vue`、`frontend/src/utils/userModeActiveRuns.ts`（新增）、`frontend/src/utils/userModeActiveRunsRuntime.ts`（新增）；测试：`tests/frontend/test_user_mode_active_runs_contract.py`（新增）、`tests/frontend/user_mode_active_runs_probe.cjs`（新增）、`tests/frontend/user_mode_active_runs_runtime_probe.cjs`（新增）；原型：`prototypes/2026-12-30-session-running-spinner.html`（同步最终文案与对比度）、`prototypes/index.html`（`python3 prototypes/build_index.py` 重建）、`tests/CHECKLIST.md` | 用户确认原型方案 B 后要求落地；让停留在工作台、数据门户等页面的用户也能看到哪个会话仍在后台处理，并避免把疑似僵死伪装成仍在运行 | 运行态新契约 **5 passed**；侧栏、运行态与轮询认证相关 13 个唯一前端契约文件 **231 passed**（已含新增 5 条）；`cd frontend && node --max-old-space-size=8192 ./node_modules/vue-tsc/bin/vue-tsc.js -b` **exit 0**；`node tests/frontend/compile_vue_templates.cjs` **444 SFC / 0 problems**；`git diff --check` 无告警；`python3 prototypes/build_index.py` 生成 **202 个原型**。**未跑**：后端测试（纯前端改动）、前端全量契约、`./dev.sh`；未执行 `git commit` | 🔁 已按用户反馈调整：顶部聚合条移除，最终仅保留行内状态，见顶部最新记录 | 2026-12-30 |
+
+## 2026-12-30 会话运行中标识原型（全站侧栏转圈方案对比）
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 新增「会话运行中标识」原型：在用户模式侧栏的会话标题前加 14px 蓝色旋转环，提供方案 A 仅行内环、方案 B 行内环 + 列表顶部聚合条（推荐）、方案 C 再加折叠态转圈计数徽标；模拟运行中 / 已完成 / 疑似僵死三态，完成自动收起，疑似僵死用琥珀静态点且不旋转；支持深色 / 浅色、侧栏折叠、工作台 ↔ 会话跨页切换，聚合条可直达运行中的会话 | 原型：`prototypes/2026-12-30-session-running-spinner.html`（新增）、`prototypes/index.html`（`python prototypes/build_index.py` 重建）、`tests/CHECKLIST.md` | 用户贴出侧栏截图，问能否在这里加转圈效果，让其他页面也能知道某个会话有任务进行中，并要求先出原型看看 | 原型自检：内联脚本 `node --check` 通过；无头 Chrome 159（1440×1320 与 390×844 DPR 2）跑 15 条交互断言全过（B 初始态、A 隐藏聚合条、完成态收起、疑似僵死静态不转圈、C 折叠态转圈计数、徽标展开、聚合条直达、工作台→会话→工作台保留状态、浅色主题、桌面/移动无横向溢出、无 console error）；`python prototypes/build_index.py` 生成 **202 个原型**；仅出原型，未改业务实现，未跑 pytest / vue-tsc | 🔁 方案 B 曾确认并落地；后按反馈改为仅行内状态（方案 A 范围），见顶部最新记录 | 2026-12-30 |
+
 ## 2026-12-30 EmbedChat 深度 Review 后续剩余项修复（多实例模型清理、换身份残留状态与测试防线加固）
 
 |---|---|---|---|---|---|

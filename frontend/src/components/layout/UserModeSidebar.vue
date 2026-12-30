@@ -330,9 +330,23 @@
                         ? 'text-slate-700 hover:bg-[#f4f7fb] hover:text-slate-900'
                         : 'text-[#8b95a7] hover:bg-white/[0.06] hover:text-[#eef2f7]'
                   "
-                  :title="itemTitle(item)"
+                  :title="taskAccessibilityLabel(item)"
+                  :aria-label="taskAccessibilityLabel(item)"
                   @click="openConversation(item)"
                 >
+                  <!-- 状态槽位固定占 16px：有运行态时放转圈/琥珀点，没有时留空。
+                       这样会话落终态后标题不会突然向左横跳。 -->
+                  <span class="inline-grid h-4 w-4 flex-shrink-0 place-items-center" aria-hidden="true">
+                    <span
+                      v-if="isTaskRunning(item)"
+                      class="inline-block h-3.5 w-3.5 rounded-full border-[1.5px] border-primary border-t-transparent animate-spin motion-reduce:animate-none"
+                    ></span>
+                    <span
+                      v-else-if="isTaskStale(item)"
+                      class="h-2.5 w-2.5 rounded-full"
+                      :class="lightTheme ? 'bg-amber-700' : 'bg-amber-500'"
+                    ></span>
+                  </span>
                   <!-- 置顶项：常显小图钉，和普通会话区分开 -->
                   <svg
                     v-if="item.__pinned"
@@ -624,6 +638,11 @@ import {
   buildHistoryFilterParams,
   type ChatHistoryFilters,
 } from "@/composables/chat/useHistoryFilters"
+import {
+  buildUserModeActiveRunStates,
+  parseActiveRunsPayload,
+} from "@/utils/userModeActiveRuns"
+import { createUserModeActiveRunsRuntime } from "@/utils/userModeActiveRunsRuntime"
 import { agentApi } from "@/api/agent"
 import ConversationFilterPanel from "@/components/chat/ConversationFilterPanel.vue"
 import {
@@ -895,6 +914,27 @@ const pinnedApi = usePinnedConversations({ client: axios })
 const pinned = pinnedApi.pinned
 const isPinned = pinnedApi.isPinned
 
+/* ---------------- 会话运行态（列表标题前转圈 / 僵死静态点） ---------------- */
+/**
+ * 用户模式侧栏是平台各页面的常驻入口，运行态不能只靠 EmbedChat 内部的轮询。
+ * 这里复用与 EmbedChat 同一个 active-runs 接口和控制器：
+ * - 默认由控制器每 15 秒低频刷新；
+ * - 进入其他页面 / 窗口重新聚焦 / 会话轮次结束时主动补刷，避免用户刚切走就等半分钟；
+ * - 页面隐藏时停表，认证失效时停表，恢复后重建。
+ */
+const fetchActiveRuns = async () => {
+  const res = await axios.get("/api/v1/chat/active-runs")
+  return parseActiveRunsPayload(res?.data?.data || {})
+}
+
+const {
+  items: activeRunItems,
+  refreshWhenActive: refreshActiveRunsWhenActive,
+  scheduleRefreshWhenActive: scheduleActiveRunsRefresh,
+  install: installActiveRunsRuntime,
+  uninstall: uninstallActiveRunsRuntime,
+} = createUserModeActiveRunsRuntime(fetchActiveRuns)
+
 const taskKeyword = ref("")
 /** 会话列表筛选（来源 / 智能体 / 状态 / 时间）：与聊天页历史面板同一套条件 */
 const taskFilters = ref<ChatHistoryFilters>({ ...DEFAULT_HISTORY_FILTERS })
@@ -1135,6 +1175,19 @@ const taskKeyOf = (item: ChatHistoryItem): string =>
 const itemTitle = (item: ChatHistoryItem): string =>
   String(item.title || item.query || "未命名对话")
 
+const activeRunIds = computed(() => buildUserModeActiveRunStates(activeRunItems.value))
+const activeRunIdSets = computed(() => ({
+  running: new Set(activeRunIds.value.runningConversationIds),
+  stale: new Set(activeRunIds.value.staleConversationIds),
+}))
+
+const isTaskRunning = (item: ChatHistoryItem): boolean =>
+  Boolean(item?.conversation_id) && activeRunIdSets.value.running.has(String(item.conversation_id))
+
+/** 疑似僵死是「占着锁但续约已停」，视觉上必须与真正在跑区分，不能继续转圈。 */
+const isTaskStale = (item: ChatHistoryItem): boolean =>
+  Boolean(item?.conversation_id) && activeRunIdSets.value.stale.has(String(item.conversation_id))
+
 const parseTime = (value?: string): number | null => {
   if (!value) return null
   const parsed = new Date(value).getTime()
@@ -1160,6 +1213,15 @@ const formatTaskTime = (value?: string): string => {
     return `${date.getMonth() + 1}月${date.getDate()}日`
   }
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`
+}
+
+const taskAccessibilityLabel = (item: ChatHistoryItem): string => {
+  const title = itemTitle(item)
+  const time = formatTaskTime(item.created_at)
+  const base = time ? `${title}，${time}` : title
+  if (isTaskRunning(item)) return `${base}，任务正在后台运行`
+  if (isTaskStale(item)) return `${base}，任务疑似僵死`
+  return base
 }
 
 interface TaskSection {
@@ -1299,6 +1361,8 @@ const onConversationActive = (event: Event) => {
   const detail = (event as CustomEvent<{ conversationId?: string }>).detail
   const id = String(detail?.conversationId || "").trim()
   if (id) refreshTasksForConversation(id)
+  // 轮次结束事件可能早于后端运行锁释放；与 EmbedChat 一致延迟补刷，避免读到旧 active。
+  scheduleActiveRunsRefresh()
 }
 
 /* ---------------- 任务操作（置顶 / 分享 / 删除） ---------------- */
@@ -1440,6 +1504,7 @@ onMounted(() => {
   document.addEventListener("click", onDocumentClick)
   window.addEventListener("resize", handleResize)
   window.addEventListener("nanzi:conversation-active", onConversationActive)
+  installActiveRunsRuntime()
   void nextTick(updateMenuOverflow)
   if (typeof ResizeObserver !== "undefined" && menuScrollRef.value) {
     menuResizeObserver = new ResizeObserver(() => updateMenuOverflow())
@@ -1460,6 +1525,7 @@ onUnmounted(() => {
   document.removeEventListener("click", onDocumentClick)
   window.removeEventListener("resize", handleResize)
   window.removeEventListener("nanzi:conversation-active", onConversationActive)
+  uninstallActiveRunsRuntime()
   if (taskRefreshTimer) {
     clearTimeout(taskRefreshTimer)
     taskRefreshTimer = null
@@ -1481,5 +1547,7 @@ watch(() => route.path, (path) => {
   // 换页时浮层必须收起来：它挂在 body 上，不属于任何路由，留着会飘在新页面上
   if (filterPanelOpen.value) filterPanelOpen.value = false
   if (path === "/dashboard/chat") void loadTasks()
+  // 从聊天页切到工作台/数据门户时立刻拉一次，否则要等 15 秒低频轮询才会出现转圈。
+  refreshActiveRunsWhenActive()
 })
 </script>
