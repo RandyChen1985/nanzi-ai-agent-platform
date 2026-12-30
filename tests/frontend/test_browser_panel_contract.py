@@ -132,24 +132,27 @@ def test_browser_panel_exposes_human_handoff_refresh_and_captcha_state():
 
 def test_embed_chat_contains_browser_panel_toggle_and_session_binding():
     source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    browser_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
     send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
     assert "BrowserPanel" in source
+    assert "useEmbedBrowserPanel(" in source
     assert "useEmbedSendMessage(" in source
-    assert "/api/v1/chat/browser/sessions/open" in source
+    assert "/api/v1/chat/browser/sessions/open" in browser_source
     assert "browser_session_id" in send_source
     assert "browserViewerToken" in source
     assert "browser_session" in send_source
     assert "v-model:pinned=\"browserPinned\"" in source
     assert "v-model:panel-width=\"browserPanelWidthReactive\"" in source
-    assert 'const browserApprovalMode = ref<BrowserApprovalMode>("autopilot")' in source
+    assert 'const browserApprovalMode = ref<BrowserApprovalMode>("autopilot")' in browser_source
     assert '@close-session="closeBrowserSession"' in source
-    assert "const closeBrowserSession = async" in source
-    assert "axios.delete" in source
+    assert "const closeBrowserSession = async" in browser_source
+    assert "axios.delete" in browser_source
 
 
 def test_browser_panel_opens_immediately_with_loading_stages_and_reuses_viewer_session():
     panel = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    browser_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
 
     assert "loading" in panel
     assert "正在准备服务端浏览器" in panel
@@ -159,14 +162,16 @@ def test_browser_panel_opens_immediately_with_loading_stages_and_reuses_viewer_s
     assert "if (snapshotRequestInFlight.value) {" in panel
     assert "if (queueIfBusy) {" in panel
     assert "snapshotRequestPending = true;" in panel
+    assert "useEmbedBrowserPanel(" in embed
     assert "browserPanelOpening" in embed
-    assert "browserPanelVisible.value = true" in embed
-    assert "browserSessionId.value && browserViewerToken.value" in embed
+    assert "browserPanelVisible.value = true" in browser_source
+    assert "browserSessionId.value && browserViewerToken.value" in browser_source
 
 
 def test_browser_panel_keeps_open_and_exposes_environment_retry_after_open_failure():
     panel = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    browser_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
 
     assert "environmentError?: string | null" in panel
     assert "environmentError" in panel
@@ -188,9 +193,10 @@ def test_browser_panel_keeps_open_and_exposes_environment_retry_after_open_failu
     assert ":environment-error=\"browserEnvironmentError\"" in embed
     assert '@retry="openBrowserPanel"' in embed
     # 环境未就绪由后端的 X-Browser-Error 标记判定，不再仅凭 503 就展示安装引导
-    assert "environment_not_ready" in embed
-    assert "x-browser-error" in embed
-    assert "browserPanelVisible.value = true;" in embed.split("} catch", 1)[1].split("} finally", 1)[0]
+    assert "environment_not_ready" in browser_source
+    assert "x-browser-error" in browser_source
+    open_block = browser_source.split("const openBrowserPanel = async () => {", 1)[1]
+    assert "browserPanelVisible.value = true;" in open_block.split("} catch", 1)[1].split("} finally", 1)[0]
 
 
 def test_browser_panel_does_not_request_duplicate_initial_snapshot_and_reports_disconnect():
@@ -209,12 +215,14 @@ def test_browser_panel_does_not_request_duplicate_initial_snapshot_and_reports_d
 def test_browser_panel_ignores_stale_socket_events_and_token_attachment_respects_open_generation():
     panel = (ROOT / "frontend/src/components/embed/BrowserPanel.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    browser_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
     send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
 
     assert "if (socket.value !== client) return" in panel
-    assert "openingGeneration?: number" in embed
-    assert "openingGeneration !== undefined && openingGeneration !== browserOpenGeneration" in embed
-    assert "getBrowserOpenGeneration: () => browserOpenGeneration" in embed
+    assert "useEmbedBrowserPanel(" in embed
+    assert "openingGeneration?: number" in browser_source
+    assert "openingGeneration !== undefined && openingGeneration !== browserOpenGeneration" in browser_source
+    assert "getBrowserOpenGeneration," in embed
     assert "const openingGeneration = options.getBrowserOpenGeneration();" in send_source
     # session_id 现在在传入 attachBrowserSession 前先 trim 归一化。
     assert "String(data.session_id || \"\").trim()" in send_source
@@ -424,12 +432,19 @@ def test_browser_panel_install_logs_auto_scroll():
 
 
 def test_browser_panel_auth_credentials_contract():
-    chat_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    chat_source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedBrowserPanel(" in embed_source
     assert "const hasValidAuthCredentials = (): boolean =>" in chat_source
-    assert "Boolean(config.token || hasPermission.value || accountInfo.value || currentUser.value)" in chat_source
+    assert "return Boolean(" in chat_source
+    assert "options.config.token" in chat_source
+    assert "options.getHasPermission()" in chat_source
+    assert "options.getAccountInfo()" in chat_source
+    assert "options.getCurrentUser()" in chat_source
     assert "!hasValidAuthCredentials()" in chat_source
-    assert "browserEnvironmentError.value = detail ||" in chat_source
+    assert "browserEnvironmentError.value =" in chat_source
+    assert "detail ||" in chat_source
 
 
 
@@ -514,8 +529,10 @@ def test_browser_panel_hides_solving_hud_when_human_takes_over():
 
 def test_browser_panel_env_notice_requires_backend_flag():
     """只有后端明确标记"环境未就绪"时才展示安装引导；普通 503 必须按真实错误提示。"""
-    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedBrowserPanel(" in embed_source
     assert "environment_not_ready" in source
     assert "x-browser-error" in source
     # 不能再仅凭 503 就把任何错误当成"运行环境未就绪"
@@ -600,7 +617,9 @@ def test_browser_open_conflict_message_is_not_duplicated():
 
 def test_embed_chat_auto_retries_browser_open_on_conflict():
     """409 是「几秒后自愈」的忙碌冲突：前端应自动重开面板，而不是让用户手动再点一次。"""
-    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
+    assert "useEmbedBrowserPanel(" in embed_source
     assert "browserOpenConflictRetries" in source
     assert "status === 409" in source
 
@@ -772,9 +791,11 @@ def test_browser_panel_stops_probe_and_resumes_polling_after_captcha_resolves():
 
 def test_embed_chat_attach_browser_session_is_idempotent_for_same_open_session():
     """提前推送与工具结束兜底会发两次同会话 browser_session，前端必须复用现有连接不重申 token。"""
-    source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_source = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    source = (ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts").read_text(encoding="utf-8")
+    assert "useEmbedBrowserPanel(" in embed_source
 
-    attach_block = source.split("const attachBrowserSession = async (", 1)[1].split("const BROWSER_OPEN_CONFLICT_MAX_RETRIES", 1)[0]
+    attach_block = source.split("const attachBrowserSession = async (", 1)[1].split("const openBrowserPanel = async", 1)[0]
     assert "browserSessionId.value === sessionId" in attach_block
     assert "browserViewerToken.value" in attach_block
     assert "browserPanelVisible.value" in attach_block

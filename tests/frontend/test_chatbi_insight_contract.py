@@ -46,10 +46,12 @@ def test_shared_chatbi_insight_contract_is_wired_to_both_chat_surfaces():
     assert "rounded-xl border border-gray-200" not in panel_root
     embed_types = _source("frontend/src/types/embedChat.ts")
     embed_send = _source("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    embed_agent_msg = _source("frontend/src/components/embed/EmbedAgentMessage.vue")
     assert "useEmbedSendMessage(" in embed
+    assert "<EmbedAgentMessage" in embed
     assert "chatbiInsight?: ChatBIInsightMeta" in embed_types
     assert "applyChatBIInsightEvent" in embed_send
-    for source in (embed, debug):
+    for source in (embed_agent_msg, debug):
         assert "ChatBIInsightPanel" in source
         assert "ChatBIContinueAnalysis" in source
         assert ':citations="msg.citations"' in source

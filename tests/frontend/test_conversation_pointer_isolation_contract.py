@@ -47,8 +47,9 @@ def test_conversation_without_record_does_not_inherit_account_default():
     无记录的会话若回落账号默认，表现为「我改 A，B 刷新也跟着变」，
     与会话级的目标冲突，因此应显式按「智能委派」处理。
     """
-    source = _embed()
-    assert "if (!routing) {" in source
+    assert "useEmbedRoutingAndAgents(" in _embed()
+    routing = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
+    assert "if (!routing) {" in routing
 
 
 def test_adopting_shared_pointer_also_claims_it_for_the_tab():

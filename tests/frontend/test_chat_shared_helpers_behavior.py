@@ -280,7 +280,9 @@ def test_process_narration_handler_is_shared_across_chat_surfaces():
     assert "data.final === false" in handlers
     assert "msg.processNarrationPending" in handlers
     assert "msg.isThinking = false" in handlers
-    assert "<ChatExecutionTimeline" in embed
+    assert "<EmbedAgentMessage" in embed
+    embed_agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
+    assert "<ChatExecutionTimeline" in embed_agent_msg
     assert "<ChatExecutionTimeline" in debug
     assert "processTimeline" in handlers
     assert "syncProcessTimelineLog" in embed_send
@@ -297,7 +299,7 @@ def test_process_narration_handler_is_shared_across_chat_surfaces():
     ).read_text(encoding="utf-8")
     assert "useEmbedInteractiveActions(" in embed
     assert "process_narration_promote" in debug
-    assert ':skill-badges="getSkillFlowBadgesForMessage(msg, messages)"' in embed
+    assert ':skill-badges="getSkillFlowBadgesForMessage(msg, messages)"' in embed_agent_msg
     assert ':skill-badges="getSkillFlowBadgesForMessage(msg, messages)"' in debug
     assert "skillNoticeLabel" in timeline
     assert "深度思考" in timeline
@@ -325,13 +327,19 @@ def test_process_narration_handler_is_shared_across_chat_surfaces():
 
 def test_todo_card_follows_thought_timeline_on_both_chat_surfaces():
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
     debug = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
 
-    for source in (embed, debug):
-        timeline_at = source.find("<ChatExecutionTimeline")
-        todo_at = source.find("<ChatTodoCard")
-        assert timeline_at >= 0
-        assert todo_at > timeline_at
+    assert "<ChatExecutionTimeline" in embed_agent_msg
+    embed_msg_at = embed.find("<EmbedAgentMessage")
+    embed_todo_at = embed.find("<ChatTodoCard")
+    assert embed_msg_at >= 0
+    assert embed_todo_at > embed_msg_at
+
+    timeline_at = debug.find("<ChatExecutionTimeline")
+    todo_at = debug.find("<ChatTodoCard")
+    assert timeline_at >= 0
+    assert todo_at > timeline_at
 
 
 def test_todo_card_supports_collapse_close_and_auto_collapse_when_completed():
@@ -360,8 +368,10 @@ def test_execution_timeline_uses_readable_width_cap_instead_of_full_column():
     timeline = (ROOT / "frontend/src/components/chat/ChatExecutionTimeline.vue").read_text(encoding="utf-8")
     header = (ROOT / "frontend/src/components/chat/ChatThinkingHeader.vue").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
     debug = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
 
+    assert "<EmbedAgentMessage" in embed
     assert "max-w-[42rem]" in timeline
     assert "lg:max-w-[48rem]" in timeline
     assert "2xl:max-w-[52rem]" in timeline
@@ -369,14 +379,14 @@ def test_execution_timeline_uses_readable_width_cap_instead_of_full_column():
     assert "bg-gray-50/90" not in timeline
     assert "dark:bg-gray-800/80" not in timeline
     assert 'class="min-w-0 flex-1 truncate text-[10px] font-normal text-gray-400"' in header
-    assert "visibleStreamBody(msg) || msg.groundingBlocked || msg.businessConfirmation" in embed
-    assert "'min-h-0 bg-transparent'" in embed
+    assert "visibleStreamBody(msg) || msg.groundingBlocked || msg.businessConfirmation" in embed_agent_msg
+    assert "'min-h-0 bg-transparent'" in embed_agent_msg
     assert "msg.content || (msg.citations && msg.citations.length) || msg.chatbiInsight" in debug
     assert "'overflow-visible bg-transparent'" in debug
     # AI 消息列必须带宽度上限、不能满宽铺开。上限现在跟「隐藏聊天头像」开关联动
     # （藏头像时放开到满宽），所以断言这对绑定，而不是钉死某一串 class。
-    assert 'class="w-full min-w-0"' in embed
-    assert "config.hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'" in embed
+    assert 'class="w-full min-w-0"' in embed_agent_msg
+    assert "hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'" in embed_agent_msg
     assert "flex space-x-3 items-start max-w-[90%]" in debug
 
 

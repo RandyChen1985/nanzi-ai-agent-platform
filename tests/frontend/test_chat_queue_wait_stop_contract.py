@@ -28,12 +28,24 @@ def test_queue_wait_item_renders_stop_button():
 
 def test_parent_views_bind_timeline_stop_to_generation_stop():
     """时间线终止需要成功提示（排队时原本毫无反馈），输入框停止则保持静默成功。"""
-    for path in (EMBED_CHAT, AGENT_DEBUG):
-        source = path.read_text(encoding="utf-8")
-        assert re.search(
-            r'<ChatExecutionTimeline[\s\S]{0,1600}?@stop="stopGeneration\(\{ notifySuccess: true \}\)"',
-            source,
-        ), f"{path.name} 未给 ChatExecutionTimeline 绑定带成功提示的 @stop"
+    embed_source = EMBED_CHAT.read_text(encoding="utf-8")
+    embed_agent_msg = (
+        Path(__file__).parents[2] / "frontend/src/components/embed/EmbedAgentMessage.vue"
+    ).read_text(encoding="utf-8")
+    assert re.search(
+        r'<EmbedAgentMessage[\s\S]{0,2000}?@stop-generation="stopGeneration\(\{ notifySuccess: true \}\)"',
+        embed_source,
+    ), "EmbedChat.vue 未将 EmbedAgentMessage 的 @stop-generation 绑定到带成功提示的 stopGeneration"
+    assert re.search(
+        r'<ChatExecutionTimeline[\s\S]{0,1600}?@stop="emit\(\'stop-generation\'\)"',
+        embed_agent_msg,
+    ), "EmbedAgentMessage.vue 未将 ChatExecutionTimeline 的 @stop 透传为 stop-generation"
+
+    debug_source = AGENT_DEBUG.read_text(encoding="utf-8")
+    assert re.search(
+        r'<ChatExecutionTimeline[\s\S]{0,1600}?@stop="stopGeneration\(\{ notifySuccess: true \}\)"',
+        debug_source,
+    ), "AgentDebug.vue 未给 ChatExecutionTimeline 绑定带成功提示的 @stop"
 
 
 def test_stop_generation_notifies_success_only_when_requested():

@@ -18,7 +18,7 @@ def _assert_embed_portal_contract(source: str) -> None:
     assert "const datasetMenuLoading = ref(false);" in source
     assert "DATASET_PORTAL_SLASH_COMMAND" in source
     assert "isDatasetPortalSlashCommand" in source
-    assert "await openPortalDrawer();" in source
+    assert "await openPortalDrawer();" in source or "await options.openPortalDrawer();" in source
     assert "DatasetCapabilityMenu" in source
     assert "datasetNavigation?: DatasetNavigationPayload;" in source
     assert "findUniqueDataQueryAgent" in source
@@ -33,7 +33,7 @@ def _assert_embed_portal_contract(source: str) -> None:
     assert "recordDatasetMenuQuestionClick" in source
     assert "dataset_menu_hash" in source
     # 数据门户快捷指令标签已按 d1fd032d 去除多余 Emoji，改为纯文本「数据门户」
-    assert 'command: DATASET_PORTAL_SLASH_COMMAND, label: "数据门户"' in source
+    assert 'command: DATASET_PORTAL_SLASH_COMMAND,' in source and 'label: "数据门户"' in source
     assert "embed_portal_keep_open" in source
     assert "onPortalLoadingChange" in source
     assert "applyPortalViewportLayout" in _source("frontend/src/composables/useDatasetPortal.ts")
@@ -46,7 +46,7 @@ def _assert_agent_debug_portal_contract(source: str) -> None:
     assert "DatasetPortalDrawer" in source
     assert "DATASET_PORTAL_SLASH_COMMAND" in source
     assert "isDatasetPortalSlashCommand" in source
-    assert "await openPortalDrawer();" in source
+    assert "await openPortalDrawer();" in source or "await options.openPortalDrawer();" in source
     assert "DatasetCapabilityMenu" in source
     assert "datasetNavigation?: DatasetNavigationPayload;" in source
     assert "findUniqueDataQueryAgent" in source
@@ -60,7 +60,17 @@ def _assert_agent_debug_portal_contract(source: str) -> None:
 
 
 def test_embed_chat_locks_input_while_dataset_menu_loads():
-    embed_with_types = f"{_source('frontend/src/views/EmbedChat.vue')}\n{_source('frontend/src/types/embedChat.ts')}"
+    embed_src = _source("frontend/src/views/EmbedChat.vue")
+    assert "<EmbedAgentMessage" in embed_src
+    assert "useEmbedRoutingAndAgents(" in embed_src
+    assert "useEmbedSlashCommands(" in embed_src
+    embed_with_types = (
+        f"{embed_src}\n"
+        f"{_source('frontend/src/components/embed/EmbedAgentMessage.vue')}\n"
+        f"{_source('frontend/src/composables/embed/useEmbedRoutingAndAgents.ts')}\n"
+        f"{_source('frontend/src/composables/embed/useEmbedSlashCommands.ts')}\n"
+        f"{_source('frontend/src/types/embedChat.ts')}"
+    )
     _assert_embed_portal_contract(embed_with_types)
 
 
@@ -235,13 +245,16 @@ def test_saved_report_parameterized_execution_contract():
 
 def test_row_permission_notice_renders_above_chatbi_results():
     embed_source = _source("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _source("frontend/src/components/embed/EmbedAgentMessage.vue")
     embed_combined = (
         f"{embed_source}\n"
+        f"{embed_agent_msg}\n"
         f"{_source('frontend/src/types/embedChat.ts')}\n"
         f"{_source('frontend/src/composables/embed/useEmbedSavedReport.ts')}\n"
         f"{_source('frontend/src/composables/embed/useEmbedSendMessage.ts')}"
     )
     assert "useEmbedSendMessage(" in embed_source
+    assert "<EmbedAgentMessage" in embed_source
     debug_source = _source("frontend/src/views/AgentDebug.vue")
     react_stream_source = _source("app/services/ai/runners/chatbi/react_stream.py")
     data_api_source = _source("app/services/ai/tools/data_api.py")
@@ -256,7 +269,7 @@ def test_row_permission_notice_renders_above_chatbi_results():
 
     assert '"type": "meta", "permission_notice": notice' in react_stream_source
     assert '"row_filter_applied": True' in react_stream_source or 'log_payload["row_filter_applied"] = True' in react_stream_source
-    assert "msg.permissionNotice?.row_filter_applied" in embed_source
+    assert "msg.permissionNotice?.row_filter_applied" in embed_agent_msg
     assert "msg.permissionNotice?.row_filter_applied" in debug_source
     assert "resolve_executed_sql_for_tool_log" in _source("app/services/ai/runners/chatbi/tool_result_handlers.py")
     assert "attach_permission_notice_to_json_result" in data_api_source

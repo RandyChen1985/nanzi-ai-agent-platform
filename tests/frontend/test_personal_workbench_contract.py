@@ -315,6 +315,7 @@ def test_task_center_accepts_workbench_task_target():
 def test_chat_host_forwards_workbench_conversation_and_agent_targets():
     chat = _read("frontend/src/views/Chat.vue")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_routing = _read("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
 
     assert "route.query.conversation_id" in chat
     assert "route.query.agent_id" in chat
@@ -322,7 +323,9 @@ def test_chat_host_forwards_workbench_conversation_and_agent_targets():
     assert "sendInitConfig()" in chat
     assert "requestedConversationId" in embed
     assert "data.conversation_id" in embed
-    assert "switchToExpert(agentId)" in embed
+    assert "useEmbedRoutingAndAgents(" in embed
+    assert "applyIntegrationAgentLock(agentId)" in embed
+    assert "switchToExpert" in embed_routing
     assert "if (data.agent_id)" in embed
 
 

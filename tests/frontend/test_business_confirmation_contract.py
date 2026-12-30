@@ -105,6 +105,7 @@ def test_business_confirmation_frontend_wiring_contract():
     card = (ROOT / "frontend/src/components/BusinessConfirmationCard.vue").read_text(encoding="utf-8")
     handlers = (ROOT / "frontend/src/utils/agentscopeSseHandlers.ts").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
     embed_actions = (ROOT / "frontend/src/composables/embed/useEmbedInteractiveActions.ts").read_text(encoding="utf-8")
     debug = (ROOT / "frontend/src/views/AgentDebug.vue").read_text(encoding="utf-8")
     util = (ROOT / "frontend/src/utils/businessConfirmation.ts").read_text(encoding="utf-8")
@@ -116,15 +117,19 @@ def test_business_confirmation_frontend_wiring_contract():
     assert "shouldSuppressBusinessConfirmation" in handlers
     assert "已拦截业务确认卡" in handlers
     assert "shouldSuppressBusinessConfirmation" in util
-    assert "BusinessConfirmationCard" in embed
+    assert "<EmbedAgentMessage" in embed
+    assert "BusinessConfirmationCard" in embed_agent_msg
+    assert '@submit-business-confirmation="(payload) => submitBusinessConfirmation(msg, payload)"' in embed
+    assert '@submit="(payload) => emit(\'submit-business-confirmation\', payload)"' in embed_agent_msg
     assert "useEmbedInteractiveActions(" in embed
     assert "submitBusinessConfirmation" in embed
     assert "submitBusinessConfirmation" in embed_actions
-    assert embed.index("MessageRenderer") < embed.index("<BusinessConfirmationCard") or embed.rfind("BusinessConfirmationCard") > embed.find('v-if="msg.content && !msg.groundingBlocked"')
+    assert embed_agent_msg.index("MessageRenderer") < embed_agent_msg.index("<BusinessConfirmationCard")
     # 确认卡应出现在主正文区块之后（避免排在 AI 消息前面）
-    content_marker = 'v-if="msg.content && !msg.groundingBlocked"'
-    assert embed.find(content_marker) < embed.find("<BusinessConfirmationCard")
-    assert debug.find(content_marker) < debug.find("<BusinessConfirmationCard")
+    embed_content_marker = 'v-if="visibleStreamBody(msg) && !msg.groundingBlocked"'
+    debug_content_marker = 'v-if="msg.content && !msg.groundingBlocked"'
+    assert embed_agent_msg.index(embed_content_marker) < embed_agent_msg.index("<BusinessConfirmationCard")
+    assert debug.find(debug_content_marker) < debug.find("<BusinessConfirmationCard")
     assert "buildBusinessConfirmationUserMessage" in embed_actions
     assert "BusinessConfirmationCard" in debug
     assert "submitBusinessConfirmation" in debug
@@ -134,7 +139,7 @@ def test_business_confirmation_frontend_wiring_contract():
     normalized_send = " ".join(embed_send.split())
     assert "dispatchAgentscopeStreamEvent( agentMsg.value, data, addEmbedLogFromStream, options.messages.value, options.handleBashEnvEvent" in normalized_send or "dispatchAgentscopeStreamEvent(agentMsg.value, data, addEmbedLogFromStream, options.messages.value, options.handleBashEnvEvent" in normalized_send
     assert "dispatchAgentscopeStreamEvent(agentMsg.value, data, addRealLog, messages.value)" in debug
-    assert 'hide-quick-buttons="!!msg.businessConfirmation || !!msg.userQuestion"' in embed
+    assert 'hide-quick-buttons="!!msg.businessConfirmation || !!msg.userQuestion"' in embed_agent_msg
     assert 'hide-quick-buttons="!!msg.businessConfirmation || !!msg.userQuestion"' in debug
     assert "hideQuickButtons" in (ROOT / "frontend/src/components/MessageRenderer.vue").read_text(encoding="utf-8")
     assert "stripQuickButtons" in (ROOT / "frontend/src/utils/quickButtons.ts").read_text(encoding="utf-8")

@@ -59,9 +59,11 @@ def test_frontend_accumulates_per_message():
 def test_usage_is_not_folded_into_total_tokens():
     """总 token 的口径不能变：它驱动月度配额，混进图片就两套算法了。"""
     embed = _read(EMBED_CHAT)
+    agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     helpers = _read(EMBED_MESSAGE_HELPERS)
-    assert "getMessageTokenAmount" in embed
-    assert "getMessageTokenTooltip" in embed
+    assert "<EmbedAgentMessage" in embed
+    assert "getMessageTokenAmount" in agent_msg
+    assert "getMessageTokenTooltip" in agent_msg
     # 按钮上的数字仍只认 LLM token 三项
     assert (
         "const total = msg?.total_tokens ?? ((msg?.prompt_tokens || 0) + (msg?.completion_tokens || 0));"

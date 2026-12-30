@@ -111,11 +111,7 @@ def test_identity_change_resets_the_previous_users_session_view():
     for statement in (
         "historyList.value = [];",
         "historyKeyword.value = \"\";",
-        "browserPanelVisible.value = false;",
-        "browserSessionId.value = null;",
-        "browserViewerToken.value = null;",
-        "webPreviewVisible.value = false;",
-        "webPreviewUrl.value = null;",
+        "resetBrowserPanelForIdentityChange();",
         'userInput.value = "";',
         "clearActiveMetadataDatasets(chatInputRef.value);",
         "resetTraceModalState();",
@@ -126,6 +122,24 @@ def test_identity_change_resets_the_previous_users_session_view():
         # stopRemoteRunPolling / streamReplayPrimed 已随会话级状态收进统一入口（见上）。
     ):
         assert statement in reset_body, f"身份切换重置缺少：{statement}"
+
+    # 浏览器/网页预览面板的复位已收拢至 useEmbedBrowserPanel，验证其内部完整清空并作废在途打开请求。
+    browser_composable = (
+        ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts"
+    ).read_text(encoding="utf-8")
+    browser_reset_start = browser_composable.index("const resetBrowserPanelForIdentityChange = () => {")
+    browser_reset_body = browser_composable[
+        browser_reset_start : browser_composable.index("\n  };", browser_reset_start)
+    ]
+    for statement in (
+        "browserOpenGeneration += 1;",
+        "browserPanelVisible.value = false;",
+        "browserSessionId.value = null;",
+        "browserViewerToken.value = null;",
+        "webPreviewVisible.value = false;",
+        "webPreviewUrl.value = null;",
+    ):
+        assert statement in browser_reset_body, f"resetBrowserPanelForIdentityChange 缺少：{statement}"
 
     # 回溯弹窗状态与资源范围状态的复位已收拢至对应 composable，验证其内部完整清空。
     trace_composable = (
@@ -151,8 +165,6 @@ def test_identity_change_resets_the_previous_users_session_view():
     ]
     assert "resetResourceScopeForSessionSwitch();" in conversation_reset_body
     assert "resourceScope.value = emptyResourceScopeState();" in resource_composable
-    # 浏览器面板的在途打开请求也要作废，否则旧请求回来会把面板重新挂上对方的会话。
-    assert "browserOpenGeneration += 1;" in reset_body
 
     # 身份变化必须真的触发重置（挂在鉴权成功后、采用的会话 ID 之前）。
     #
@@ -266,7 +278,7 @@ def test_validate_token_never_trades_a_rejected_explicit_credential_for_a_stored
 def test_first_page_history_always_overwrites_messages_even_when_empty():
     source = _source()
     fetch_body = source[
-        source.index("const fetchConversationHistory = async"):source.index("const showQuotaStatusInChat")
+        source.index("const fetchConversationHistory = async"):source.index("// UI Settings Actions")
     ]
 
     assert "if (newHistoryBatch.length === 0 && !isLoadMore) {" in fetch_body

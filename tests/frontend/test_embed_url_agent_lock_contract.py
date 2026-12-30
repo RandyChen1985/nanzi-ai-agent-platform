@@ -17,9 +17,11 @@ def test_embed_access_api_endpoint_exists():
 
 def test_embed_chat_url_agent_lock_and_status_label():
     embed_text = EMBED.read_text(encoding="utf-8")
+    routing_text = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
     header_text = (ROOT / "frontend/src/components/embed/EmbedChatHeader.vue").read_text(encoding="utf-8")
     overlays_text = (ROOT / "frontend/src/components/embed/EmbedStateOverlays.vue").read_text(encoding="utf-8")
-    text = f"{embed_text}\n{header_text}\n{overlays_text}"
+    text = f"{embed_text}\n{routing_text}\n{header_text}\n{overlays_text}"
+    assert "useEmbedRoutingAndAgents(" in embed_text
     assert "<EmbedChatHeader" in embed_text
     assert "<EmbedStateOverlays" in embed_text
     assert "isUrlAgentPinned" in text

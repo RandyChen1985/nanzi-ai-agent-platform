@@ -93,8 +93,9 @@ def test_message_renderer_verifies_workspace_paths_before_rendering_open_links()
     ):
         host_source = _source(host)
         assert ":conversation-id=" in host_source, host
+    assert "<EmbedAgentMessage" in _source("frontend/src/views/EmbedChat.vue")
     for stream_host in (
-        "frontend/src/views/EmbedChat.vue",
+        "frontend/src/components/embed/EmbedAgentMessage.vue",
         "frontend/src/views/AgentDebug.vue",
     ):
         assert ":is-streaming=" in _source(stream_host), stream_host

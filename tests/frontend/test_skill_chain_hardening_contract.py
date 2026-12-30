@@ -102,10 +102,13 @@ def test_forbidden_skills_cannot_be_newly_selected_in_agent_editors():
 
 
 def test_embed_agent_switch_invalidates_inflight_resource_options():
-    source = _source("frontend/src/views/EmbedChat.vue")
-    start = source.index("watch(effectiveEmbedChatAgentId")
-    body = source[start : source.index("watch(() => config.expertAgentId", start)]
-    assert "invalidateResourceOptionsOnAgentChange()" in body
+    embed = _source("frontend/src/views/EmbedChat.vue")
+    routing = _source("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    assert "useEmbedRoutingAndAgents(" in embed
+    assert "bindRoutingAgentWatchers();" in embed
+    start = routing.index("watch(\n      effectiveEmbedChatAgentId")
+    body = routing[start : routing.index("watch(\n      () => config.expertAgentId", start)]
+    assert "options.invalidateResourceOptionsOnAgentChange()" in body
 
     composable = _source("frontend/src/composables/embed/useEmbedResourceScope.ts")
     fn_start = composable.index("const invalidateResourceOptionsOnAgentChange")

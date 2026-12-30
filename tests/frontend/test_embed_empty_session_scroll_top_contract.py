@@ -74,11 +74,13 @@ def test_emptying_messages_triggers_scroll_reset():
 def test_clearing_paths_reset_scroll_even_when_already_empty():
     """/project 与批量删除当前会话不走 initChat，需自己触发空会话回顶。"""
     source = _embed()
+    slash_source = (ROOT / "frontend/src/composables/embed/useEmbedSlashCommands.ts").read_text(encoding="utf-8")
     history_source = (ROOT / "frontend/src/composables/embed/useEmbedHistory.ts").read_text(encoding="utf-8")
 
-    project = source.split('case "/project":', 1)[1].split("return true;", 1)[0]
-    assert "messages.value = [];" in project
-    assert "settleInitialScroll();" in project
+    assert "useEmbedSlashCommands(" in source
+    project = slash_source.split('case "/project":', 1)[1].split("return true;", 1)[0]
+    assert "options.messages.value = [];" in project
+    assert "options.settleInitialScroll();" in project
 
     assert "useEmbedHistory(" in source
     delete_group = history_source.split("const confirmDeleteGroup", 1)[1]

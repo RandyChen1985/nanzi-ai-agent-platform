@@ -51,7 +51,8 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   line-height: 1.6;
 }
-.dark :deep(.markdown-body pre) {
+.dark :deep(.markdown-body pre),
+.dark [class*="markdown-theme-"] :deep(.markdown-body pre) {
   background-color: #0f172a;
   color: #f1f5f9;
   border-color: #1e293b;
@@ -347,10 +348,12 @@
    `--md-table-text` 抬成 #e5e7eb；若斑马纹仍沿用亮色的 #fafbfd，偶数行就成了
    「白底 + 浅色字」——用户截图里那几行数字几乎看不见，正是这条导致的。
    这里改用半透明白叠加，斑马纹在深底上自然浮起一层，且与任意气泡底色都能相容。 */
-.dark :deep(.markdown-body tbody tr:nth-child(even)) {
+.dark :deep(.markdown-body tbody tr:nth-child(even)),
+.dark [class*="markdown-theme-"] :deep(.markdown-body tbody tr:nth-child(even)) {
   background-color: rgba(255, 255, 255, 0.04);
 }
-.dark :deep(.markdown-body tbody tr:hover) {
+.dark :deep(.markdown-body tbody tr:hover),
+.dark [class*="markdown-theme-"] :deep(.markdown-body tbody tr:hover) {
   background-color: rgba(255, 255, 255, 0.09);
 }
 :deep(.markdown-body tbody tr:last-child td) {

@@ -69,12 +69,18 @@ def test_chat_surface_refactor_keeps_existing_shared_feature_entrypoints():
 
 def test_chat_surfaces_keep_permission_and_external_execution_panels():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     debug = _read("frontend/src/views/AgentDebug.vue")
     timeline = _read("frontend/src/components/chat/ChatExecutionTimeline.vue")
 
     assert 'v-if="msg.pendingPermission"' not in timeline
     assert "confirmPendingPermission" not in timeline
-    for source in (embed, debug):
+    assert "<EmbedAgentMessage" in embed
+    assert '@confirm-permission="(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)"' in embed
+    assert '@revoke-permission="revokeSessionPermission(msg)"' in embed
+    assert '@submit-external-execution="submitPendingExternalExecution(msg)"' in embed
+
+    for source, is_embed_child in ((embed_agent_msg, True), (debug, False)):
         timeline_at = source.find("<ChatExecutionTimeline")
         permission_at = source.find('v-if="msg.pendingPermission"')
         external_at = source.find('v-if="msg.pendingExternalExecution"')
@@ -84,9 +90,14 @@ def test_chat_surfaces_keep_permission_and_external_execution_panels():
         # 权限卡已抽成 ToolPermissionCard，允许/拒绝通过 submit(true/false, scope) 回传。
         assert '<ToolPermissionCard' in source
         assert source.find("<ToolPermissionCard") < permission_at
-        assert '@submit="(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)"' in source
-        assert '@revoke="revokeSessionPermission(msg)"' in source
-        assert '@click="submitPendingExternalExecution(msg)"' in source
+        if is_embed_child:
+            assert '@submit="(confirmed, scope) => emit(\'confirm-permission\', confirmed, scope)"' in source
+            assert '@revoke="emit(\'revoke-permission\')"' in source
+            assert '@click="emit(\'submit-external-execution\')"' in source
+        else:
+            assert '@submit="(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)"' in source
+            assert '@revoke="revokeSessionPermission(msg)"' in source
+            assert '@click="submitPendingExternalExecution(msg)"' in source
 
     # 允许/拒绝按钮文案与提交语义保留在共享权限卡组件内。
     permission_card = _read("frontend/src/components/chat/ToolPermissionCard.vue")
@@ -128,8 +139,11 @@ def test_stop_generation_cancels_backend_run_before_aborting_sse():
 def test_both_chat_surfaces_use_shared_workspace_canvas_lifecycle():
     shared = _read("frontend/src/composables/chat/useWorkspaceCanvas.ts")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_citations = _read("frontend/src/composables/embed/useEmbedCitationsAndPreview.ts")
+    embed_combined = f"{embed}\n{embed_citations}"
     debug = _read("frontend/src/views/AgentDebug.vue")
 
+    assert "useEmbedCitationsAndPreview(" in embed
     for name in (
         "canvasVisible",
         "canvasFromWorkspace",
@@ -140,10 +154,10 @@ def test_both_chat_surfaces_use_shared_workspace_canvas_lifecycle():
         "revokeActiveBlobUrl",
     ):
         assert name in shared
-        assert name in embed
+        assert name in embed_combined
         assert name in debug
 
-    for source in (embed, debug):
+    for source in (embed_combined, debug):
         assert "useWorkspaceCanvas" in source
         assert "const canvasVisible = ref" not in source
         assert "const handleWorkspaceFilePreview =" not in source
@@ -207,8 +221,10 @@ def test_both_chat_surfaces_use_shared_thinking_header_component():
     assert "<ChatThinkingHeader" in timeline
     assert 'v-model:expanded="expanded"' in timeline
     embed_send = _read("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     assert "useEmbedSendMessage(" in embed
-    for source in (embed, debug):
+    assert "<EmbedAgentMessage" in embed
+    for source in (embed_agent_msg, debug):
         assert "<ChatThinkingHeader" not in source
         assert "<ChatExecutionTimeline" in source
         assert 'v-model="msg.isThoughtExpanded"' in source
@@ -235,8 +251,8 @@ def test_both_chat_surfaces_use_shared_thinking_header_component():
     assert "headerSkillSummary" in timeline
     # AI 消息列必须带宽度上限、不能满宽铺开。上限现在跟「隐藏聊天头像」开关联动
     # （藏头像时放开到满宽），所以断言这对绑定，而不是钉死某一串 class。
-    assert 'class="w-full min-w-0"' in embed
-    assert "config.hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'" in embed
+    assert 'class="w-full min-w-0"' in embed_agent_msg
+    assert "hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'" in embed_agent_msg
 
 
 def test_both_chat_surfaces_share_stream_trace_and_citation_normalization():
@@ -291,17 +307,20 @@ def test_embed_chat_keeps_ltm_state_outside_workspace_canvas_extraction():
 
 def test_agent_message_actions_wait_until_stream_finishes():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
-    assert 'v-if="!(isProcessing && msg.id === lastAgentMessage?.id)"' in embed
+    assert "<EmbedAgentMessage" in embed
+    assert ':is-last-agent-message="msg.id === lastAgentMessage?.id"' in embed
+    assert 'v-if="!(isProcessing && isLastAgentMessage)"' in embed_agent_msg
     # 操作栏容器新增 sm:overflow-x-visible（桌面端不再滚动），用稳定前缀匹配。
     actions_row_class = "flex min-w-0 max-w-full flex-nowrap items-center space-x-2 overflow-x-auto"
-    assert actions_row_class in embed
-    assert embed.index('v-if="!(isProcessing && msg.id === lastAgentMessage?.id)"') < embed.index(
+    assert actions_row_class in embed_agent_msg
+    assert embed_agent_msg.index('v-if="!(isProcessing && isLastAgentMessage)"') < embed_agent_msg.index(
         actions_row_class
     )
     # 原生 title 已按 c790b226 全量移除，改用 aria-label + 自定义 Tooltip。
-    assert 'aria-label="复制"' in embed
+    assert 'aria-label="复制"' in embed_agent_msg
     assert 'aria-label="复制"' in debug
 
 

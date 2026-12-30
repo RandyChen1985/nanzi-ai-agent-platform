@@ -40,7 +40,9 @@ def test_embed_capability_panels_default_pinned_on_desktop():
     dataset = (ROOT / "frontend/src/composables/useDatasetPortal.ts").read_text(encoding="utf-8")
     knowledge = (ROOT / "frontend/src/composables/useKnowledgePortal.ts").read_text(encoding="utf-8")
     embed = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    embed_panels = (ROOT / "frontend/src/composables/embed/useEmbedSandboxPanels.ts").read_text(encoding="utf-8")
 
+    assert "useEmbedSandboxPanels(" in embed
     assert "readStoredBoolean(pinStorageKey, true)" in dataset
     assert 'readStoredBoolean("knowledge_portal_pinned", true)' in knowledge
-    assert 'readStoredBoolean("embed_workspace_pinned", true)' in embed
+    assert 'readStoredBoolean("embed_workspace_pinned", true)' in embed_panels

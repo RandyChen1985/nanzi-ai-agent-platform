@@ -35,13 +35,21 @@ def test_expert_selector_uses_smart_delegation_copy():
 def test_embed_auto_mode_hints_use_smart_delegation_copy():
     capsule = _read("frontend/src/components/embed/ExpertCapsule.vue")
     embed_chat = _read("frontend/src/views/EmbedChat.vue")
+    routing = _read("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    slash = _read("frontend/src/composables/embed/useEmbedSlashCommands.ts")
+    combined = f"{routing}\n{slash}"
 
+    assert "useEmbedRoutingAndAgents(" in embed_chat
+    assert "useEmbedSlashCommands(" in embed_chat
     assert "已切换为智能委派模式" in capsule
     assert "已切换为自动路由模式" not in capsule
-    assert "已切换为智能委派模式" in embed_chat
-    assert "无法切换到智能委派" in embed_chat
-    assert "已切换为自动路由模式" not in embed_chat
-    assert "无法切换到自动路由" not in embed_chat
+    assert "已切换为智能委派模式" in combined
+    assert "无法切换到智能委派" in combined
+    assert "已切换为智能委派模式" in routing
+    assert "无法切换到智能委派" in routing
+    assert "无法切换到智能委派" in slash
+    assert "已切换为自动路由模式" not in combined
+    assert "无法切换到自动路由" not in combined
 
 
 def test_agent_debug_auto_mode_uses_smart_delegation_copy():

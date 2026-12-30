@@ -33,7 +33,9 @@ def test_chat_surfaces_normalize_switch_text_before_system_command_handling():
     assert 'normalizedCmd.startsWith("/switch_agent_expert?agent_id=")' in debug_source
 
     embed_source = _source("frontend/src/views/EmbedChat.vue")
-    assert "normalizeAgentSwitchCommand" in embed_source
-    assert "const normalizedCmd = normalizeAgentSwitchCommand(cmd, allowedAgents.value);" in embed_source
-    assert 'cmd.startsWith("/switch_agent_expert?agent_id=")' not in embed_source
-    assert 'normalizedCmd.startsWith("/switch_agent_expert?agent_id=")' in embed_source
+    embed_slash = _source("frontend/src/composables/embed/useEmbedSlashCommands.ts")
+    assert "useEmbedSlashCommands(" in embed_source
+    assert "normalizeAgentSwitchCommand" in embed_slash
+    assert "const normalizedCmd = normalizeAgentSwitchCommand(cmd, options.allowedAgents.value);" in embed_slash
+    assert 'cmd.startsWith("/switch_agent_expert?agent_id=")' not in embed_slash
+    assert 'normalizedCmd.startsWith("/switch_agent_expert?agent_id=")' in embed_slash

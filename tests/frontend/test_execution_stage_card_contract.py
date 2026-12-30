@@ -184,23 +184,34 @@ def test_tool_permission_card_aligns_with_thinking_timeline_width():
 def test_permission_timeline_row_can_be_suppressed_when_detail_card_is_visible():
     timeline = _read("frontend/src/components/chat/ChatExecutionTimeline.vue")
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
     assert "suppressPermissionLogs" in timeline
     assert "category === \"permission\"" in timeline
-    for source in (embed, debug):
+    assert "<EmbedAgentMessage" in embed
+    for source in (embed_agent_msg, debug):
         assert ':suppress-permission-logs="Boolean(msg.pendingPermission)"' in source
 
 
 def test_both_chat_surfaces_use_the_shared_tool_permission_card():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     debug = _read("frontend/src/views/AgentDebug.vue")
 
-    for source in (embed, debug):
+    assert "<EmbedAgentMessage" in embed
+    assert "@confirm-permission=\"(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)\"" in embed
+    assert '@revoke-permission="revokeSessionPermission(msg)"' in embed
+
+    for source, is_embed_child in ((embed_agent_msg, True), (debug, False)):
         assert "import ToolPermissionCard from \"@/components/chat/ToolPermissionCard.vue\"" in source
         assert "<ToolPermissionCard" in source
-        assert "@submit=\"(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)\"" in source
-        assert '@revoke="revokeSessionPermission(msg)"' in source
+        if is_embed_child:
+            assert "@submit=\"(confirmed, scope) => emit('confirm-permission', confirmed, scope)\"" in source
+            assert "@revoke=\"emit('revoke-permission')\"" in source
+        else:
+            assert "@submit=\"(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)\"" in source
+            assert '@revoke="revokeSessionPermission(msg)"' in source
         assert "<!-- Tool Permission Confirmation -->" not in source
 
 

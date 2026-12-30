@@ -68,7 +68,7 @@ def test_embed_clears_pins_on_identity_change_and_cleans_up_deleted_sessions():
     reset = _block(
         source,
         "const resetSessionForIdentityChange = (",
-        "type RoutingPreference = {",
+        "const generateNewConversation = (",
     )
 
     assert "pinnedConversations.value = [];" in reset

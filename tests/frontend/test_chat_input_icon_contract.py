@@ -44,8 +44,12 @@ def test_smart_delegation_uses_group_icon() -> None:
 def test_system_shortcuts_render_icons_separately_from_labels() -> None:
     chat_input = CHAT_INPUT.read_text(encoding="utf-8")
     embed_chat = EMBED_CHAT.read_text(encoding="utf-8")
+    embed_slash = (
+        Path(__file__).parents[2] / "frontend/src/composables/embed/useEmbedSlashCommands.ts"
+    ).read_text(encoding="utf-8")
     agent_debug = AGENT_DEBUG.read_text(encoding="utf-8")
-    system_commands = embed_chat.split("const SYSTEM_SLASH_COMMANDS = [", 1)[1].split("];", 1)[0]
+    assert "useEmbedSlashCommands(" in embed_chat
+    system_commands = embed_slash.split("export const SYSTEM_SLASH_COMMANDS = [", 1)[1].split("];", 1)[0]
     agent_debug_commands = agent_debug.split("const SYSTEM_SLASH_COMMANDS = [", 1)[1].split("];", 1)[0]
 
     assert "const getSystemCommandIcon" in chat_input
@@ -149,11 +153,13 @@ def test_multimodal_model_badges_use_svg_icons() -> None:
 def test_ai_message_actions_have_larger_desktop_hit_areas() -> None:
     source = MESSAGE_ACTION_MENUS.read_text(encoding="utf-8")
     embed_chat = EMBED_CHAT.read_text(encoding="utf-8")
+    embed_agent_msg = (Path(__file__).parents[2] / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
 
+    assert "<EmbedAgentMessage" in embed_chat
     assert "class=\"flex shrink-0 items-center gap-1.5\"" in source
     assert "min-h-8" in source
     assert "text-[11px]" in source
-    assert "class=\"w-3.5 h-3.5\"" in embed_chat
+    assert "class=\"w-3.5 h-3.5\"" in embed_agent_msg
     # AI 操作按钮已抽到 MessageActionMenus，命中区从 p-2 改为统一的 28x28（h-7 w-7）图标按钮。
     assert "flex h-7 w-7 shrink-0 items-center justify-center rounded-md" in source
 

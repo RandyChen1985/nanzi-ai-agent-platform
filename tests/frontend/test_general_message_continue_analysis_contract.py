@@ -43,37 +43,56 @@ def test_generic_continue_analysis_contains_asset_prompts_and_emits_queries():
 
 def test_generic_continue_analysis_is_wired_to_non_chatbi_agent_messages():
     embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    embed_routing = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
+    embed_agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
     for source_path in (EMBED, DEBUG):
         source = source_path.read_text(encoding="utf-8")
-        combined = f"{source}\n{embed_send}" if source_path == EMBED else source
-        if source_path == EMBED:
+        is_embed = source_path == EMBED
+        combined = f"{source}\n{embed_send}\n{embed_routing}" if is_embed else source
+        msg_surface = embed_agent_msg if is_embed else source
+        if is_embed:
             assert "useEmbedSendMessage(" in source
-        assert 'import MessageContinueAnalysis from "@/components/chat/MessageContinueAnalysis.vue"' in source
-        assert "<MessageContinueAnalysis" in source
-        assert ":is-mobile=" in source
-        assert "@select=\"(query) => handleQuickQuestion(query, 'send', visibleStreamBody(msg))\"" in source
-        assert "msg.agentType === 'GENERAL'" in source or 'msg.agentType === "GENERAL"' in source
+            assert "useEmbedRoutingAndAgents(" in source
+            assert "<EmbedAgentMessage" in source
+            assert ':is-general-agent="isGeneralAgentMessage(msg)"' in source
+            assert '@quick-question="(content, action, sourceContent) => handleQuickQuestion(content, action, sourceContent)"' in source
+        assert 'import MessageContinueAnalysis from "@/components/chat/MessageContinueAnalysis.vue"' in msg_surface
+        assert "<MessageContinueAnalysis" in msg_surface
+        assert ":is-mobile=" in msg_surface
+        if is_embed:
+            assert "@select=\"(query) => emit('quick-question', query, 'send', visibleStreamBody(msg))\"" in msg_surface
+        else:
+            assert "@select=\"(query) => handleQuickQuestion(query, 'send', visibleStreamBody(msg))\"" in msg_surface
+        assert "msg.agentType === 'GENERAL'" in combined or 'msg.agentType === "GENERAL"' in combined
         assert "isGeneralAgentMessage(msg)" in source
-        assert "!msg.chatbiInsight?.actions?.length" in source
+        assert "!msg.chatbiInsight?.actions?.length" in msg_surface
         assert "if (data.agent_type)" in combined
-        assert "!msg.isThinking" in source
+        assert "!msg.isThinking" in msg_surface
 
 
 def test_saved_report_execute_attaches_chatbi_continue_analysis():
     embed_saved = (ROOT / "frontend/src/composables/embed/useEmbedSavedReport.ts").read_text(encoding="utf-8")
     embed_send = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    embed_agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
     for source_path in (EMBED, DEBUG):
         source = source_path.read_text(encoding="utf-8")
-        combined = f"{source}\n{embed_saved}\n{embed_send}" if source_path == EMBED else source
-        if source_path == EMBED:
+        is_embed = source_path == EMBED
+        combined = f"{source}\n{embed_saved}\n{embed_send}" if is_embed else source
+        msg_surface = embed_agent_msg if is_embed else source
+        if is_embed:
             assert "useEmbedSavedReport(" in source
             assert "useEmbedSendMessage(" in source
+            assert "<EmbedAgentMessage" in source
+            assert '@chatbi-continue-select="handleChatBIContinueSelect"' in source
         assert "chatbi_insight" in combined
         assert "agentMsg.value.chatbiInsight = execResult.chatbi_insight" in combined
-        assert "<ChatBIContinueAnalysis" in source
-        assert "msg.chatbiInsight?.actions?.length" in source
+        assert "<ChatBIContinueAnalysis" in msg_surface
+        assert "msg.chatbiInsight?.actions?.length" in msg_surface
         # 黄金报表「继续分析」须强制走查数智能体，并保证会话 ID 以写入 last_data_result
-        assert "@select=\"handleChatBIContinueSelect\"" in source
+        if is_embed:
+            assert "@select=\"(query) => emit('chatbi-continue-select', query)\"" in msg_surface
+        else:
+            assert "@select=\"handleChatBIContinueSelect\"" in msg_surface
         assert "forceDataQueryAgentOnce" in source
         assert "armDataQueryAgentForFollowup" in source
         assert "forcedDataAgentIdForTurn" in combined

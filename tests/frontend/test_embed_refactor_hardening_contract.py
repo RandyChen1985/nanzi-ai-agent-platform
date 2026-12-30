@@ -606,10 +606,12 @@ def test_fetch_user_info_cannot_overwrite_a_new_identity():
 
 def test_quota_and_compact_recheck_conversation_after_awaits():
     view = _read(EMBED_CHAT)
-    quota_body = _body(view, "const showQuotaStatusInChat = async () => {")
-    assert "const targetConversationId = conversationId.value;" in quota_body
+    slash = _read("frontend/src/composables/embed/useEmbedSlashCommands.ts")
+    assert "useEmbedSlashCommands(" in view
+    quota_body = _body(slash, "const showQuotaStatusInChat = async () => {")
+    assert "const targetConversationId = options.getConversationId();" in quota_body
     quota_normalized = " ".join(quota_body.split())
-    assert "await refreshQuota(); if (!isStillCurrent()) return;" in quota_normalized
+    assert "await options.refreshQuota(); if (!isStillCurrent()) return;" in quota_normalized
     compact_body = _body(view, "const manualCompactEmbedContext = async (")
     assert "const targetConversationId = conversationId.value;" in compact_body
     assert "conversationId: targetConversationId" in compact_body
@@ -1011,7 +1013,7 @@ def test_dataset_menu_refresh_lock_fast_switch_history_and_history_filter_edge_c
     history = _read(HISTORY)
     scroll = _read("frontend/src/composables/embed/useEmbedAutoScroll.ts")
 
-    assert "let datasetMenuRefreshSeq = 0; // @conversation-scoped: resetConversationScopedState" in view
+    assert "let datasetMenuRefreshSeq = 0; // @conversation-scoped: datasetMenuRefreshSeq" in view
     refresh_body = _body(view, "const refreshDatasetMenuNavigation = async (msg: Message) => {")
     assert "const refreshSeq = ++datasetMenuRefreshSeq;" in refresh_body
     assert "cancelPendingHistorySync();" in refresh_body
@@ -1036,3 +1038,210 @@ def test_dataset_menu_refresh_lock_fast_switch_history_and_history_filter_edge_c
     assert "if (suppressHistoryFilterWatchSeq > 0) return;" in history
     assert "invalidateHistoryFetch();" in _body(history, "const handleDeleteSingleHistory = async (item: any) => {")
     assert "cancelAnimationFrame(scrollToBottomFrame);" in scroll
+
+
+def test_phase2_review_fixes_quick_question_action_dark_css_and_seq_guards():
+    """Phase 2（Batch 7-9）双路审查收口防线：
+    1) EmbedAgentMessage 中 DatasetCapabilityMenu 的 @quick-question 必须透传第 2 参数 action；
+    2) embedChatMarkdown.css 暗色规则兼容子组件 scoped 挂载（.dark [class*="markdown-theme-"] :deep(...)）；
+    3) useEmbedSandboxPanels 的可复用结果与产物计数拉取带请求序号并卸载作废；
+    4) useEmbedRoutingAndAgents 手动切路由递增序号防旧 loadConversationRouting 回滚；
+    5) useEmbedBrowserPanel 的空闲计时响应校验会话与可见性；
+    6) bindRoutingAgentWatchers 在 restoreHistorySidebarPreference 之后调用，消除潜伏 TDZ。
+    """
+    agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    assert "@quick-question=\"(payload, action) => emit('quick-question', payload, action)\"" in agent_msg
+    assert '(e: "show-citation", payload: { id: string; anchor?: HTMLElement }): void;' in agent_msg
+
+    md_css = _read("frontend/src/styles/embedChatMarkdown.css")
+    assert '.dark [class*="markdown-theme-"] :deep(.markdown-body pre)' in md_css
+    assert '.dark [class*="markdown-theme-"] :deep(.markdown-body tbody tr:nth-child(even))' in md_css
+    assert '.dark [class*="markdown-theme-"] :deep(.markdown-body tbody tr:hover)' in md_css
+
+    panels = _read("frontend/src/composables/embed/useEmbedSandboxPanels.ts")
+    assert "let reusableLoadSeq = 0;" in panels
+    assert "let artifactLoadSeq = 0;" in panels
+    assert "if (seq !== reusableLoadSeq || options.conversationId.value !== cid) return;" in panels
+    assert "if (seq !== artifactLoadSeq || options.conversationId.value !== cid) return;" in panels
+    assert "onUnmounted(() => {" in panels
+
+    routing = _read("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    assert "conversationRoutingLoadSequence += 1;" in _body(routing, "const switchToAuto = () => {")
+    assert "conversationRoutingLoadSequence += 1;" in _body(routing, "const switchToExpert = (agentId: string) => {")
+    assert "conversationRoutingLoadSequence += 1;" in _body(routing, "const applyIntegrationAgentLock = (agentId: string) => {")
+
+    browser = _read("frontend/src/composables/embed/useEmbedBrowserPanel.ts")
+    assert "if (browserSessionId.value !== sessionId || !browserPanelVisible.value) return;" in browser
+
+    view = _read(EMBED_CHAT)
+    assert view.index("const restoreHistorySidebarPreference = () => {") < view.index("bindRoutingAgentWatchers();")
+
+
+def test_regenerate_button_uses_reference_identity_not_message_id():
+    """重新生成按钮只挂在真正的最后一条 agent 消息上，不能被同 id 的旧消息误命中。"""
+    agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    view = _read(EMBED_CHAT)
+
+    assert "isRegenerateTarget: boolean;" in agent_msg
+    assert 'v-if="isRegenerateTarget && !isProcessing"' in agent_msg
+    assert 'v-if="isLastAgentMessage && !isProcessing"' not in agent_msg
+    assert ':is-regenerate-target="msg === lastAgentMessage"' in view
+
+
+def test_identity_switch_invalidates_inflight_agent_directory_and_slash_requests():
+    """换身份/卸载必须在 await 后按代次丢弃旧用户的智能体列表、账号偏好与快捷指令响应。"""
+    routing = _read("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    slash = _read("frontend/src/composables/embed/useEmbedSlashCommands.ts")
+    view = _read(EMBED_CHAT)
+
+    assert "let allowedAgentsRequestSeq = 0;" in routing
+    assert "let userPortalPreferencesRequestSeq = 0;" in routing
+    agents_body = _body(routing, "const fetchAllowedAgents = async (force = false) => {")
+    assert "const requestSeq = ++allowedAgentsRequestSeq;" in agents_body
+    assert "if (requestSeq !== allowedAgentsRequestSeq) return;" in agents_body
+    assert "if (requestSeq === allowedAgentsRequestSeq) isLoadingAgents.value = false;" in agents_body
+    prefs_body = _body(routing, "const fetchUserPortalPreferences = async () => {")
+    assert "const requestSeq = ++userPortalPreferencesRequestSeq;" in prefs_body
+    assert "if (requestSeq !== userPortalPreferencesRequestSeq) return;" in prefs_body
+    invalidate_body = _body(routing, "const invalidateAgentDirectoryRequests = () => {")
+    assert "allowedAgentsRequestSeq += 1;" in invalidate_body
+    assert "userPortalPreferencesRequestSeq += 1;" in invalidate_body
+    assert "isLoadingAgents.value = false;" in invalidate_body
+    assert "invalidateAgentDirectoryRequests," in routing
+    routing_unmount = _body(routing, "onUnmounted(() => {")
+    assert "allowedAgentsRequestSeq += 1;" in routing_unmount
+    assert "userPortalPreferencesRequestSeq += 1;" in routing_unmount
+
+    assert "let slashCommandsRequestSeq = 0;" in slash
+    slash_body = _body(slash, "const fetchSlashCommands = async () => {")
+    assert "const requestSeq = ++slashCommandsRequestSeq;" in slash_body
+    assert "if (requestSeq !== slashCommandsRequestSeq) return;" in slash_body
+    assert "invalidateSlashCommandsRequests," in slash
+    slash_unmount = _body(slash, "onUnmounted(() => {")
+    assert "slashCommandsRequestSeq += 1;" in slash_unmount
+    assert "slashCommandsRequestSeq += 1;" in _body(
+        slash, "const invalidateSlashCommandsRequests = () => {"
+    )
+
+    reset_body = _body(view, ") => {\n  const previousId = conversationId.value;")
+    assert "invalidateAgentDirectoryRequests();" in reset_body
+    assert "invalidateSlashCommandsRequests();" in reset_body
+
+
+def test_browser_panel_async_actions_recheck_session_generation():
+    """浏览器面板的保持活跃/结束会话/切换动作模式在 await 后必须校验会话归属。"""
+    browser = _read("frontend/src/composables/embed/useEmbedBrowserPanel.ts")
+
+    assert "const isBrowserSessionCurrent = (sessionId: string) => browserSessionId.value === sessionId;" in browser
+    for signature, minimum_guards in (
+        ("const keepBrowserActive = async () => {", 2),
+        ("const closeBrowserSession = async (destroyProfile: boolean = false) => {", 2),
+        ("const updateBrowserApprovalMode = async (mode: BrowserApprovalMode) => {", 1),
+    ):
+        body = _body(browser, signature)
+        assert body.count("if (!isBrowserSessionCurrent(sessionId)) return;") >= minimum_guards
+    assert _body(browser, "const keepBrowserActive = async () => {").count(
+        "if (!browserPanelVisible.value) return;"
+    ) >= 2
+    for signature in (
+        "const closeBrowserPanel = () => {",
+        "const closeBrowserSession = async (destroyProfile: boolean = false) => {",
+    ):
+        assert "browserOpenConflictRetries = 0;" in _body(browser, signature)
+
+
+def test_identity_switch_resets_citation_tool_output_and_rag_preview_state():
+    """换身份时前一位用户的工具输出/引用/原文预览与画布内容必须立即关闭并作废在途读取。"""
+    citations = _read("frontend/src/composables/embed/useEmbedCitationsAndPreview.ts")
+    view = _read(EMBED_CHAT)
+
+    assert "resetEmbedCitationsForIdentityChange," in citations
+    reset_body = _body(citations, "const resetEmbedCitationsForIdentityChange = () => {")
+    assert "toolOutputRequestSeq += 1;" in reset_body
+    assert "toolOutputDrawer.value = {" in reset_body
+    assert "closeCitationPopover();" in reset_body
+    assert "ragPreviewVisible.value = false;" in reset_body
+    assert 'ragPreviewDatasetId.value = "";' in reset_body
+    assert 'ragPreviewDocId.value = "";' in reset_body
+    assert 'ragPreviewContent.value = "";' in reset_body
+    assert 'embedTraceId.value = "";' in reset_body
+    assert "showEmbedTrace.value = false;" in reset_body
+    assert "closeCanvas();" in reset_body
+
+    assert "resetEmbedCitationsForIdentityChange," in view
+    identity_body = _body(view, ") => {\n  const previousId = conversationId.value;")
+    assert "resetEmbedCitationsForIdentityChange();" in identity_body
+
+
+def test_clear_local_model_override_clears_instance_scoped_key():
+    """多实例嵌入页清理模型覆盖时必须清掉实例键，并阻止读侧回退命中全局旧键。"""
+    routing = _read("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    body = _body(routing, "const clearLocalModelOverride = () => {")
+
+    assert 'configStorageKey("yovole_override_model")' in body
+    assert 'if (scopedKey === "yovole_override_model") {' in body
+    assert 'localStorage.removeItem("yovole_override_model");' in body
+    assert 'writeConfigValue("yovole_override_model", "");' in body
+    assert "try {" in body
+
+
+def test_identity_switch_resets_models_workspace_root_and_sandbox_panels():
+    """换身份必须清掉模型列表、工作区根路径与沙箱/统计抽屉，不能沿用上一用户现场。"""
+    routing = _read("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    citations = _read("frontend/src/composables/embed/useEmbedCitationsAndPreview.ts")
+    panels = _read("frontend/src/composables/embed/useEmbedSandboxPanels.ts")
+    view = _read(EMBED_CHAT)
+
+    invalidate_body = _body(routing, "const invalidateAgentDirectoryRequests = () => {")
+    assert "conversationRoutingLoadSequence += 1;" in invalidate_body
+    assert "fetchModelsSeq += 1;" in invalidate_body
+    assert "chatScopedModels.value = [];" in invalidate_body
+    assert "availableModels.value = [];" in invalidate_body
+    assert "chatModelsLoaded.value = false;" in invalidate_body
+
+    root_body = _body(citations, "const ensureUserWorkspaceRoot = async () => {")
+    assert "const requestSeq = ++userWorkspaceRootRequestSeq;" in root_body
+    assert "if (requestSeq !== userWorkspaceRootRequestSeq) return;" in root_body
+    assert "if (requestSeq === userWorkspaceRootRequestSeq) userWorkspaceRootLoading = false;" in root_body
+    citation_reset_body = _body(citations, "const resetEmbedCitationsForIdentityChange = () => {")
+    assert 'userWorkspaceRoot.value = "";' in citation_reset_body
+    assert "userWorkspaceRootRequestSeq += 1;" in citation_reset_body
+    assert "userWorkspaceRootLoading = false;" in citation_reset_body
+
+    assert "resetSandboxPanelsForIdentityChange," in panels
+    panel_reset_body = _body(panels, "const resetSandboxPanelsForIdentityChange = () => {")
+    for statement in (
+        "reusableLoadSeq += 1;",
+        "artifactLoadSeq += 1;",
+        "showWorkspaceDrawer.value = false;",
+        "showMyArtifactsDrawer.value = false;",
+        "showMemoryDrawer.value = false;",
+        "showStatsModal.value = false;",
+        "showMySandboxes.value = false;",
+        "currentStats.value = [];",
+        "currentImageUsage.value = null;",
+        "expandedStats.value = {};",
+        "knownEmptyConversationIds.clear();",
+        "resetMySandboxes();",
+    ):
+        assert statement in panel_reset_body, statement
+
+    assert "resetSandboxPanelsForIdentityChange," in view
+    identity_body = _body(view, ") => {\n  const previousId = conversationId.value;")
+    assert "resetSandboxPanelsForIdentityChange();" in identity_body
+
+
+def test_embed_agent_message_uses_shared_markdown_theme_type_and_clean_imports():
+    """markdownTheme 与 ChatSettings 的 9 套主题保持一致，并清理重构遗留的导入/注解。"""
+    agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
+    view = _read(EMBED_CHAT)
+    routing = _read("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+
+    assert 'import type { MarkdownTheme } from "@/types/markdownTheme";' in agent_msg
+    assert "markdownTheme: MarkdownTheme;" in agent_msg
+    assert 'import type { MarkdownTheme } from "@/types/markdownTheme";' in view
+    assert 'markdownTheme: "default" as MarkdownTheme,' in view
+    assert 'import type { MarkdownTheme } from "@/types/markdownTheme";' in routing
+    assert "markdownTheme: MarkdownTheme;" in routing
+    assert "ChatSendOverrides" not in view
+    assert "// @conversation-scoped: datasetMenuRefreshSeq" in view

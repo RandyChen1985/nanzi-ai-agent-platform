@@ -44,7 +44,9 @@ def test_skills_workbench_prioritizes_enabled_skills_before_disabled():
 
 
 def test_chat_mount_includes_skill_scope():
-    for path in (EMBED, DEBUG, CHAT_INPUT):
+    embed_panels = ROOT / "frontend" / "src" / "composables" / "embed" / "useEmbedSandboxPanels.ts"
+    assert "useEmbedSandboxPanels(" in EMBED.read_text(encoding="utf-8")
+    for path in (embed_panels, DEBUG, CHAT_INPUT):
         text = path.read_text(encoding="utf-8")
         assert "scope," in text or "scope:" in text
         assert 'scope === "personal"' in text or "scope === 'personal'" in text

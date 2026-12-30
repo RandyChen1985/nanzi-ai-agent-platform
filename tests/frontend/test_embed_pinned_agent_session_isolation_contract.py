@@ -21,11 +21,14 @@ def _between(source: str, start_marker: str, end_marker: str) -> str:
 
 def test_pinned_agent_scope_is_derived_from_integration_lock():
     """指定智能体的判定必须复用集成锁，而不是「用户切专家」也会改的状态。"""
-    source = _source()
+    assert "useEmbedRoutingAndAgents(" in _source()
+    routing_source = (
+        ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts"
+    ).read_text(encoding="utf-8")
 
-    assert 'const AGENT_SCOPED_STORAGE_SEGMENT = "a";' in source
-    assert "const pinnedAgentScope = (): string => {" in source
-    scope_fn = _between(source, "const pinnedAgentScope", "const normalizeEmbedInstanceId")
+    assert 'const AGENT_SCOPED_STORAGE_SEGMENT = "a";' in routing_source
+    assert "const pinnedAgentScope = (): string => {" in routing_source
+    scope_fn = _between(routing_source, "const pinnedAgentScope", "const allowedAgents")
     assert "integrationAgentLockId.value" in scope_fn
 
 

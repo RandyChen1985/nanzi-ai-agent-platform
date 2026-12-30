@@ -321,7 +321,8 @@ def test_reasoning_panel_only_renders_after_reasoning_content_arrives():
     timeline = (ROOT / "frontend/src/components/chat/ChatExecutionTimeline.vue").read_text(encoding="utf-8")
     assert "reasoningContent" in timeline
     assert "item.textKind === 'reasoning'" in timeline
-    for path in (EMBED_CHAT, AGENT_DEBUG):
+    assert "<EmbedAgentMessage" in EMBED_CHAT.read_text(encoding="utf-8")
+    for path in (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue", AGENT_DEBUG):
         source = path.read_text(encoding="utf-8")
         assert "<ChatExecutionTimeline" in source
         assert ':reasoning-content="msg.reasoningContent"' in source
@@ -334,7 +335,8 @@ def test_reasoning_panel_is_collapsible_and_uses_light_quote_style():
     assert "text-violet-600" not in timeline
     assert "<blockquote" in timeline
     assert "border-l-2 border-gray-200" in timeline
-    for path in (EMBED_CHAT, AGENT_DEBUG):
+    assert "<EmbedAgentMessage" in EMBED_CHAT.read_text(encoding="utf-8")
+    for path in (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue", AGENT_DEBUG):
         source = path.read_text(encoding="utf-8")
         assert 'v-model="msg.isThoughtExpanded"' in source
 
@@ -409,12 +411,14 @@ def test_chat_input_and_embedchat_temperature_override_contract():
 
     # EmbedChat 声明了 temperatureOverride 并绑定至 ChatInput 和 execution_options
     embed_send_source = (ROOT / "frontend/src/composables/embed/useEmbedSendMessage.ts").read_text(encoding="utf-8")
+    embed_routing_source = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
     assert "useEmbedSendMessage(" in embed_chat_source
-    assert "const temperatureOverride = ref<number | null>(null);" in embed_chat_source
+    assert "useEmbedRoutingAndAgents(" in embed_chat_source
+    assert "const temperatureOverride = ref<number | null>(null);" in embed_routing_source
     assert ':temperature-override="temperatureOverride"' in embed_chat_source
     assert '@update:temperature-override="temperatureOverride = $event"' in embed_chat_source
     assert "(body.execution_options as Record<string, unknown>).temperature = options.temperatureOverride.value;" in " ".join(embed_send_source.split())
-    assert "temperatureOverride.value = null;" in embed_chat_source
+    assert "temperatureOverride.value = null;" in embed_routing_source
 
     # 温度大于 1 时的警示提示与高亮样式
     assert "effectiveTemperature > 1" in chat_input_source

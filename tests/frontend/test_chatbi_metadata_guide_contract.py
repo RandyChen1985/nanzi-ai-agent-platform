@@ -21,8 +21,10 @@ def test_metadata_guide_shared_reducer_and_both_chat_surfaces():
     assert "guide.suggestions" in component
     assert "emit('select', item.query)" in component
     embed_send = _source("frontend/src/composables/embed/useEmbedSendMessage.ts")
+    embed_agent_msg = _source("frontend/src/components/embed/EmbedAgentMessage.vue")
     assert "useEmbedSendMessage(" in embed
+    assert "<EmbedAgentMessage" in embed
     assert "applyChatBIMetadataGuideEvent" in embed_send
-    assert "<ChatBIMetadataGuide" in embed
+    assert "<ChatBIMetadataGuide" in embed_agent_msg
     assert "applyChatBIMetadataGuideEvent" in debug
     assert "<ChatBIMetadataGuide" in debug

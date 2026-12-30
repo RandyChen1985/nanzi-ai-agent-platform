@@ -7,13 +7,17 @@ EMBED = ROOT / "frontend" / "src" / "views" / "EmbedChat.vue"
 
 
 def test_project_session_clears_messages_like_new_session():
-    text = EMBED.read_text(encoding="utf-8")
+    embed_text = EMBED.read_text(encoding="utf-8")
+    assert "useEmbedSlashCommands(" in embed_text
+    text = (
+        ROOT / "frontend" / "src" / "composables" / "embed" / "useEmbedSlashCommands.ts"
+    ).read_text(encoding="utf-8")
     assert 'case "/project":' in text
     # 必须清空消息，不能只换 conversation_id
     idx = text.find('case "/project":')
     assert idx > 0
-    chunk = text[idx : idx + 600]
-    assert "messages.value = []" in chunk
-    assert "generateNewConversation()" in chunk
-    assert "openResourceScopeModal()" in chunk
+    chunk = text[idx : idx + 700]
+    assert "options.messages.value = []" in chunk
+    assert "options.generateNewConversation()" in chunk
+    assert "options.openResourceScopeModal()" in chunk
     assert "CONVERSATION_CHANGED" in chunk

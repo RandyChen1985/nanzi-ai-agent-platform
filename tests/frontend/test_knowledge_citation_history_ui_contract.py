@@ -11,6 +11,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 EMBED = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_CITATIONS = ROOT / "frontend/src/composables/embed/useEmbedCitationsAndPreview.ts"
 DEBUG = ROOT / "frontend/src/views/AgentDebug.vue"
 RENDERER = ROOT / "frontend/src/components/MessageRenderer.vue"
 RAG_PREVIEW = ROOT / "frontend/src/components/RagPreviewDrawer.vue"
@@ -47,7 +48,8 @@ def test_agent_debug_history_maps_citations():
 
 def test_both_chat_views_prompt_when_citation_detail_unavailable():
     """两处 handleShowCitation 都必须按状态提示，而不是静默返回。"""
-    for path in (EMBED, DEBUG):
+    assert "useEmbedCitationsAndPreview(" in _read(EMBED)
+    for path in (EMBED_CITATIONS, DEBUG):
         source = _read(path)
 
         assert "引用详情已过期" in source, f"{path.name} 缺少过期提示"
@@ -57,7 +59,8 @@ def test_both_chat_views_prompt_when_citation_detail_unavailable():
 
 def test_figure_reference_is_not_treated_as_citation_badge():
     """Fig. n 只是渲染器的兼容匹配面，不是知识库引用，不能据此弹「已过期」。"""
-    source = _read(EMBED)
+    assert "useEmbedCitationsAndPreview(" in _read(EMBED)
+    source = _read(EMBED_CITATIONS)
 
     match = re.search(r"const isKnowledgeCitationBadge = \(text: string\) =>\s*(.+);", source)
     assert match, "必须存在引用标记形态校验函数"
@@ -68,7 +71,8 @@ def test_figure_reference_is_not_treated_as_citation_badge():
 
 def test_prompt_distinguishes_history_from_in_flight():
     """历史消息提示已过期，流式进行中提示加载中，两者不可混为一谈。"""
-    source = _read(EMBED)
+    assert "useEmbedCitationsAndPreview(" in _read(EMBED)
+    source = _read(EMBED_CITATIONS)
 
     assert 'msg.isHistory ? "引用详情已过期' in source
     assert '"引用详情加载中' in source

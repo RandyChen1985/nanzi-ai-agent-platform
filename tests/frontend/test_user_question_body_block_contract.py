@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[2]
 pytestmark = pytest.mark.no_infrastructure
 
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_AGENT_MSG = ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue"
 BLOCK = ROOT / "frontend/src/components/chat/UserQuestionBodyBlock.vue"
 CARD = ROOT / "frontend/src/components/UserQuestionCard.vue"
 SSR_PROBE = ROOT / "tests/frontend/user_question_body_block_ssr.cjs"
@@ -24,7 +25,8 @@ SSR_PROBE = ROOT / "tests/frontend/user_question_body_block_ssr.cjs"
 
 @pytest.fixture(scope="module")
 def embed_chat_source() -> str:
-    return EMBED_CHAT.read_text(encoding="utf-8")
+    assert "<EmbedAgentMessage" in EMBED_CHAT.read_text(encoding="utf-8")
+    return EMBED_AGENT_MSG.read_text(encoding="utf-8")
 
 
 @pytest.fixture(scope="module")

@@ -56,8 +56,12 @@ def test_reset_session_goes_through_the_single_entry():
 
 def test_project_conversation_path_uses_the_same_reset():
     """/project 自己内联了 messages=[] + generateNewConversation()，同样要停流。"""
-    project_case = _source().split('case "/project":')[1].split("case ")[0]
-    assert f"{ENTRY}()" in project_case, "项目会话路径漏了停流，输入框会留锁"
+    assert "useEmbedSlashCommands(" in _source()
+    slash_source = (
+        ROOT / "frontend" / "src" / "composables" / "embed" / "useEmbedSlashCommands.ts"
+    ).read_text(encoding="utf-8")
+    project_case = slash_source.split('case "/project":')[1].split("case ")[0]
+    assert f"options.{ENTRY}()" in project_case, "项目会话路径漏了停流，输入框会留锁"
 
 
 def test_deleting_current_conversation_uses_the_same_reset():

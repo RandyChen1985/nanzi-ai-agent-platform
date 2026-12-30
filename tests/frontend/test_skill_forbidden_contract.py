@@ -191,9 +191,11 @@ def test_three_mount_entries_request_the_agent_scoped_forbidden_flag():
         "EmbedChat 必须用与发消息同源的 agent id，否则「看到的禁用态」与「实际生效的禁用」不同作用域"
     )
     # 取值必须早于使用，否则运行时拿到 undefined
-    assert embed.index("effectiveEmbedChatAgentId = computed") < embed.index(
+    routing_source = _source(ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts")
+    assert "effectiveEmbedChatAgentId = computed(" in routing_source
+    assert embed.index("useEmbedRoutingAndAgents({") < embed.index(
         "useEmbedResourceScope({"
-    ), "effectiveEmbedChatAgentId 必须先定义"
+    ), "useEmbedRoutingAndAgents 必须先于 useEmbedResourceScope 初始化"
 
 
 def test_management_pages_keep_requesting_the_global_catalog():

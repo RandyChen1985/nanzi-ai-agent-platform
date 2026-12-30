@@ -11,6 +11,7 @@ LIST = ROOT / "frontend/src/components/embed/ReusableResultList.vue"
 STATUS = ROOT / "frontend/src/components/chat/ReusableResultStatus.vue"
 NOTICE = ROOT / "frontend/src/components/chat/ReusableResultNotice.vue"
 EMBED = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_PANELS = ROOT / "frontend/src/composables/embed/useEmbedSandboxPanels.ts"
 ACTION_MENU = ROOT / "frontend/src/components/chat/MessageActionMenus.vue"
 
 
@@ -66,14 +67,16 @@ def test_reusable_result_components_expose_selection_and_status_entry():
 def test_reusable_result_status_uses_user_facing_copy_with_parenthesized_session_count():
     status_source = STATUS.read_text(encoding="utf-8")
     embed_source = EMBED.read_text(encoding="utf-8")
+    panels_source = EMBED_PANELS.read_text(encoding="utf-8")
 
+    assert "useEmbedSandboxPanels(" in embed_source
     assert "count?: number | null" in status_source
     assert "可复用数据" in status_source
     assert "· {{ count }}" not in status_source
     assert "({{ count }})" in status_source
     assert "· 查看可复用结果" not in status_source
-    assert "reusableResultCountByTrace" in embed_source
-    assert "traceResultCount" in embed_source
+    assert "reusableResultCountByTrace" in panels_source
+    assert "traceResultCount" in panels_source
     assert ":reusable-count=" in embed_source
     assert "本次复用" in LIST.read_text(encoding="utf-8")
     assert ":reused-result-id=\"props.reusedResultId\"" in DRAWER.read_text(encoding="utf-8")
@@ -113,9 +116,11 @@ def test_message_action_menus_group_data_file_and_low_frequency_actions():
     assert "本会话暂无数据或文件" in source
     assert "@click=\"hasDataFile && toggle('data')\"" in source
     embed_source = EMBED.read_text(encoding="utf-8")
-    assert "const currentMessageReusableCount = (msg: Message): number =>" in embed_source
-    assert "return Math.max(traceResultCount," in embed_source
-    assert "msg.hasDataOutput" in embed_source
+    panels_source = EMBED_PANELS.read_text(encoding="utf-8")
+    assert "useEmbedSandboxPanels(" in embed_source
+    assert "const currentMessageReusableCount = (msg: Message): number =>" in panels_source
+    assert "return Math.max(traceResultCount," in panels_source
+    assert "msg.hasDataOutput" in panels_source
     assert "const hasDesktopMore = computed(() => Boolean(" in source
     assert "'sm:hidden': showDataOnMobile && !hasDesktopMore" in source
     assert "props.showDataOnMobile && (hasDataFile.value || props.canExport)" in source
@@ -131,14 +136,20 @@ def test_message_action_menu_hides_desktop_export_entry_on_mobile():
 def test_message_action_menu_shows_conversation_totals_inside_resource_menu():
     menu_source = ACTION_MENU.read_text(encoding="utf-8")
     embed_source = EMBED.read_text(encoding="utf-8")
+    agent_msg_source = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
+    panels_source = EMBED_PANELS.read_text(encoding="utf-8")
 
+    assert "useEmbedSandboxPanels(" in embed_source
+    assert "<EmbedAgentMessage" in embed_source
     assert "conversationReusableCount?: number" in menu_source
     assert "conversationArtifactCount?: number" in menu_source
     assert "{{ conversationReusableCount }} 条" in menu_source
     assert "{{ conversationArtifactCount }} 个" in menu_source
-    assert "const conversationArtifactCount = computed(() =>" in embed_source
-    assert ":conversation-reusable-count=" in embed_source
-    assert ":conversation-artifact-count=" in embed_source
+    assert "const conversationArtifactCount = computed(() =>" in panels_source
+    assert ":conversation-reusable-count=" in agent_msg_source
+    assert ":conversation-artifact-count=" in agent_msg_source
+    assert ':conversation-reusable-result-count="conversationReusableResultCount"' in embed_source
+    assert ':conversation-artifact-count="conversationArtifactCount"' in embed_source
 
 
 def test_continue_analysis_buttons_use_neutral_visual_treatment():
@@ -182,48 +193,55 @@ def test_reusable_result_notice_explains_reused_previous_result():
 
 def test_embed_chat_wires_status_event_selection_and_one_shot_request_id():
     source = EMBED.read_text(encoding="utf-8")
+    agent_msg = (ROOT / "frontend/src/components/embed/EmbedAgentMessage.vue").read_text(encoding="utf-8")
+    panels_source = EMBED_PANELS.read_text(encoding="utf-8")
 
-    assert 'import MessageActionMenus from "@/components/chat/MessageActionMenus.vue"' in source
-    assert 'import ReusableResultNotice from "@/components/chat/ReusableResultNotice.vue"' in source
+    assert "useEmbedSandboxPanels(" in source
+    assert "<EmbedAgentMessage" in source
+    assert 'import MessageActionMenus from "@/components/chat/MessageActionMenus.vue"' in agent_msg
+    assert 'import ReusableResultNotice from "@/components/chat/ReusableResultNotice.vue"' in agent_msg
     assert 'import ReusableResultList from "@/components/embed/ReusableResultList.vue"' not in source
     assert "reusableResultStatus" in source
     assert "selectedReusableResultId" in source
     assert "focusedReusableResultId" in source
     assert "reusable_result_id" in source
     assert "reusable_result_status" in source
-    assert 'mode="data"' in source
-    assert 'mode="more"' in source
-    more_component = source[source.index('mode="more"'):]
+    assert 'mode="data"' in agent_msg
+    assert 'mode="more"' in agent_msg
+    more_component = agent_msg[agent_msg.index('mode="more"'):]
     assert ':can-export="Boolean(msg.trace_id)"' in more_component
     assert ':show-data-on-mobile="true"' in more_component
     assert ':reusable-result-id="msg.reusableResultStatus?.resultId"' in more_component
-    assert ':reusable-count="currentMessageReusableCount(msg)"' in more_component
+    assert ':reusable-count="reusableCount"' in more_component
+    assert ':reusable-count="currentMessageReusableCount(msg)"' in source
     assert ':has-conversation-data-file="hasConversationDataFile"' in more_component
     assert ':trace-id="focusedOutputTraceId"' in source
     assert 'openReusableResults(msg.reusableResultStatus?.resultId, msg.trace_id, msg.reusableResultStatus?.status)' in source
     assert '@open-artifacts="openMessageArtifacts(msg.trace_id)"' in source
-    assert "const openMessageArtifacts = (traceId?: string | null) =>" in source
+    assert "const openMessageArtifacts = (traceId?: string | null) =>" in panels_source
     assert "MessageArtifactsDrawer" not in source
-    assert "const hasConversationDataFile = computed(() =>" in source
-    assert "Object.values(artifactCountByTrace.value).some" in source
+    assert "MessageArtifactsDrawer" not in agent_msg
+    assert "MessageArtifactsDrawer" not in panels_source
+    assert "const hasConversationDataFile = computed(() =>" in panels_source
+    assert "Object.values(artifactCountByTrace.value).some" in panels_source
     assert "hasDataOutput: Boolean(item.has_data_output)" in source
     assert "reusable_result_id" in source
     assert "reusable_result_status" in source
     assert "conversationReusableResultCount" in source
-    assert '<div class="hidden sm:block' in source
-    action_source = source[source.index("<!-- Agent Message Actions"):]
+    assert '<div class="hidden sm:block' in agent_msg
+    action_source = agent_msg[agent_msg.index("<!-- Agent Message Actions"):]
     more_pos = action_source.index('mode="more"')
-    regenerate_pos = action_source.index('@click="regenerate"')
+    regenerate_pos = action_source.index("@click=\"emit('regenerate')\"")
     data_pos = action_source.index('mode="data"')
-    copy_pos = action_source.index('@click="copyMessage')
+    copy_pos = action_source.index("@click=\"emit('copy-message'")
     assert copy_pos < regenerate_pos < data_pos
     assert regenerate_pos < action_source.index("<ChatBIContinueAnalysis") < more_pos
     assert regenerate_pos < action_source.index("<MessageContinueAnalysis") < more_pos
     assert action_source.index("<!-- Time -->") < copy_pos
     assert "@select-reusable-result" in source
     assert "openReusableResults(" in source
-    assert "<ReusableResultNotice" in source
-    assert "msg.reusableResultStatus?.status === 'reused'" in source
+    assert "<ReusableResultNotice" in agent_msg
+    assert "msg.reusableResultStatus?.status === 'reused'" in agent_msg
 
 
 def test_reusable_result_details_are_limited_to_the_current_message_round():
@@ -271,7 +289,8 @@ def test_output_lists_show_source_trace_for_conversation_scope():
 
 
 def test_history_reload_restores_reusable_result_count_by_trace():
-    source = EMBED.read_text(encoding="utf-8")
+    assert "useEmbedSandboxPanels(" in EMBED.read_text(encoding="utf-8")
+    source = EMBED_PANELS.read_text(encoding="utf-8")
 
     assert "reusableResultCountByTrace" in source
     assert "traceResultCount" in source
@@ -280,12 +299,14 @@ def test_history_reload_restores_reusable_result_count_by_trace():
 
 
 def test_output_availability_failures_clear_stale_session_counts():
-    source = EMBED.read_text(encoding="utf-8")
+    assert "useEmbedSandboxPanels(" in EMBED.read_text(encoding="utf-8")
+    source = EMBED_PANELS.read_text(encoding="utf-8")
 
     assert "conversationReusableResultCount.value = 0" in source
     assert "reusableResultCountByTrace.value = {}" in source
     assert "artifactCountByTrace.value = {}" in source
-    assert "if (conversationId.value === cid)" in source
+    assert "if (seq === reusableLoadSeq && options.conversationId.value === cid)" in source
+    assert "if (seq === artifactLoadSeq && options.conversationId.value === cid)" in source
 
 
 def test_embed_chat_clears_selection_after_request_snapshot_is_captured():
@@ -312,12 +333,14 @@ def test_embed_chat_keeps_reused_notice_when_followup_result_is_saved():
 def test_new_empty_conversation_skips_reusable_and_artifact_queries_and_passes_instance_id():
     """新建空会话时可复用结果与产物数量必然为 0，必须跳过无效查询，避免与活跃会话登记竞态报 404。"""
     embed_source = EMBED.read_text(encoding="utf-8")
+    panels_source = EMBED_PANELS.read_text(encoding="utf-8")
     drawer_source = DRAWER.read_text(encoding="utf-8")
     list_source = LIST.read_text(encoding="utf-8")
 
-    assert "const knownEmptyConversationIds = reactive(new Set<string>());" in embed_source
-    assert "const isKnownEmptyConversation =" in embed_source
-    assert "if (!cid || isKnownEmptyConversation(cid))" in embed_source
+    assert "useEmbedSandboxPanels(" in embed_source
+    assert "const knownEmptyConversationIds = reactive(new Set<string>());" in panels_source
+    assert "const isKnownEmptyConversation =" in panels_source
+    assert "if (!cid || isKnownEmptyConversation(cid))" in panels_source
     # generateNewConversation 必须先标空会话再赋值 conversationId，确保 watch 命中跳过
     gen_block = embed_source[embed_source.index("const generateNewConversation ="):]
     gen_block = gen_block[: gen_block.index("loadResourceScope();")]

@@ -50,14 +50,18 @@ def test_permission_payload_carries_session_grant_support():
 
 def test_chat_pages_send_scope_and_revoke_grants():
     embed = _read("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _read("frontend/src/components/embed/EmbedAgentMessage.vue")
     embed_actions = _read("frontend/src/composables/embed/useEmbedInteractiveActions.ts")
     debug = _read("frontend/src/views/AgentDebug.vue")
     assert "useEmbedInteractiveActions(" in embed
+    assert "<EmbedAgentMessage" in embed
+    assert "@revoke-permission=\"revokeSessionPermission(msg)\"" in embed
+    assert "@revoke=\"emit('revoke-permission')\"" in embed_agent_msg
+    assert "@revoke=\"revokeSessionPermission(msg)\"" in debug
 
-    for page_source, actions_source in ((debug, debug), (embed, embed_actions)):
+    for actions_source in (debug, embed_actions):
         assert "scope: \"once\" | \"session\" = \"once\"" in actions_source
         assert "JSON.stringify({ confirmed, scope })" in actions_source
-        assert "@revoke=\"revokeSessionPermission(msg)\"" in page_source
         assert "/api/v1/chat/permissions/grants/" in actions_source
         assert 'method: "DELETE"' in actions_source
 

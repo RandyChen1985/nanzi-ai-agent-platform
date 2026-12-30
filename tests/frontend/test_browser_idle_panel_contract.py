@@ -19,6 +19,7 @@ pytestmark = pytest.mark.no_infrastructure
 ROOT = Path(__file__).resolve().parents[2]
 PANEL = ROOT / "frontend/src/components/embed/BrowserPanel.vue"
 EMBED_CHAT = ROOT / "frontend/src/views/EmbedChat.vue"
+EMBED_BROWSER = ROOT / "frontend/src/composables/embed/useEmbedBrowserPanel.ts"
 IDLE_UTIL = ROOT / "frontend/src/utils/sandboxIdle.ts"
 
 
@@ -84,7 +85,9 @@ def test_countdown_ticks_locally_and_cleans_up():
 
 
 def test_host_fetches_and_refreshes_snapshot():
-    src = _read(EMBED_CHAT)
+    embed_src = _read(EMBED_CHAT)
+    src = _read(EMBED_BROWSER)
+    assert "useEmbedBrowserPanel(" in embed_src
     assert "const browserIdleSnapshot = ref<Record<string, unknown> | null>(null);" in src
     assert "const refreshBrowserIdle = async () => {" in src
     assert "const keepBrowserActive = async () => {" in src
@@ -109,7 +112,9 @@ def test_snapshot_refetch_covers_every_open_path():
     AI 调 browser_open 自动弹面板时，visible 先变、sessionId 后到；只盯 visible 会漏掉
     这一路。现在必须同时盯两者，且「会话已存在直接显示面板」的捷径也要补一次拉取。
     """
-    src = _read(EMBED_CHAT)
+    embed_src = _read(EMBED_CHAT)
+    src = _read(EMBED_BROWSER)
+    assert "useEmbedBrowserPanel(" in embed_src
     assert "() => [browserPanelVisible.value, browserSessionId.value] as const" in src
     assert "if (!visible || !sessionId) {" in src
     # 捷径分支必须自己拉一次，别指望 watch（visible 已经是 true 时它不会再触发）
@@ -118,7 +123,7 @@ def test_snapshot_refetch_covers_every_open_path():
     assert "void refreshBrowserIdle();" in shortcut
     # 失败不能再静默：留痕 + 面板可点重试
     assert "console.debug?.('[browser] 空闲计时拉取失败'" in src
-    assert '@refresh-idle="refreshBrowserIdle"' in src
+    assert '@refresh-idle="refreshBrowserIdle"' in embed_src
 
 
 def test_panel_offers_retry_when_idle_unavailable():
@@ -132,7 +137,8 @@ def test_panel_offers_retry_when_idle_unavailable():
 
 def test_touch_uses_dedicated_endpoint_not_a_page_action():
     """「保持活跃」只打 touch 接口：不许顺手 reload 或重新 open（会把页面状态洗掉）。"""
-    src = _read(EMBED_CHAT)
+    assert "useEmbedBrowserPanel(" in _read(EMBED_CHAT)
+    src = _read(EMBED_BROWSER)
     block = src[src.index("const keepBrowserActive = async () => {"):]
     block = block[: block.index("const BROWSER_IDLE_REFRESH_INTERVAL_MS")] if (
         "const BROWSER_IDLE_REFRESH_INTERVAL_MS" in block

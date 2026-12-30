@@ -92,22 +92,24 @@ def test_confirmation_is_two_step_and_hides_file_deletion():
 
 def test_embed_chat_wires_modal_and_delegates_current_actions():
     src = EMBED_CHAT.read_text(encoding="utf-8")
+    panels = (ROOT / "frontend/src/composables/embed/useEmbedSandboxPanels.ts").read_text(encoding="utf-8")
     assert 'import MySandboxesModal from "@/components/chat/MySandboxesModal.vue"' in src
-    assert "useMySandboxes" in src
+    assert "useEmbedSandboxPanels(" in src
+    assert "useMySandboxes" in panels
     assert ":my-sandbox-count=\"mySandboxCount\"" in src
     assert '@open-my-sandboxes="showMySandboxes = true"' in src
     assert '@refresh-my-sandboxes="refreshMySandboxCount"' in src
     assert ":show=\"showMySandboxes\"" in src
     # 当前会话那台的动作复用既有链路，不重复实现
-    assert 'if (action === "terminal") openDockerTerminal();' in src
-    assert 'else if (action === "health") sendSandboxHealthReport();' in src
-    assert "else restartSandboxWorkspace();" in src
+    assert 'if (action === "terminal") options.openDockerTerminal();' in panels
+    assert 'else if (action === "health") options.sendSandboxHealthReport();' in panels
+    assert "else options.restartSandboxWorkspace();" in panels
     # 换会话就等于换了「当前那台」→ reset；沙箱状态变化只强制重拉台数（reset 会把
     # 台数清成 0，而入口要 ≥2 台才渲染，面板开着时等于入口凭空消失）
-    convo_watch = src.index("// 换会话就等于换了「当前那台」")
-    assert "resetMySandboxes();" in src[convo_watch : convo_watch + 400]
-    status_watch = src.index("watch(sandboxWorkspaceStatus, (status) => {")
-    status_block = src[status_watch : status_watch + 700]
+    convo_watch = panels.index("// 换会话就等于换了「当前那台」")
+    assert "resetMySandboxes();" in panels[convo_watch : convo_watch + 400]
+    status_watch = panels.index("watch(options.sandboxWorkspaceStatus, (status) => {")
+    status_block = panels[status_watch : status_watch + 700]
     assert "resetMySandboxes()" not in status_block
     assert "force: true" in status_block
     assert "if (!mySandboxesSnapshot.value) return;" in status_block

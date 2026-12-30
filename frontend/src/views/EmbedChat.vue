@@ -310,615 +310,71 @@
           </div>
         </div>
         <!-- Agent Message -->
-        <div v-if="!msg.isTimeLabel && checkRole(msg, 'agent')" class="flex justify-start items-start group/msg"
-             :class="{ 'space-x-2': !config.hideChatAvatar }">
-          <!-- Agent Avatar (Clickable for Settings) -->
-          <div v-if="!config.hideChatAvatar" class="relative group">
-            <div
-              class="relative w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 text-white shadow-sm overflow-hidden cursor-pointer hover:ring-2 hover:ring-primary/30 active:scale-95 transition-all duration-150"
-              :class="msg.isThinking ? 'ring-2 ring-primary/35' : ''"
-              @click.stop="showSettings = true; fetchAllowedAgents()"
-              title="点击配置主题"
-            >
-              <img
-                :src="msgAvatarSrc(msg) || agentAvatarUrl"
-                class="w-full h-full object-cover"
-                alt="NanZi AI agent"
-                @error="handleAgentAvatarError"
-              />
-            </div>
-          </div>
-          <div class="w-full min-w-0" :class="config.hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'">
-            <!-- Agent Name (Smart Status Capsule) -->
-            <div class="mb-1 flex items-center" :class="config.hideChatAvatar ? 'ml-0' : 'ml-1'">
-              <div
-                class="flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium transition-all duration-300 ease-out border"
-                :class="msg.agentName || msg.agentDisplayName
-                  ? 'bg-gray-50/90 dark:bg-gray-800/80 border-gray-200/70 dark:border-gray-700/70 text-gray-700 dark:text-gray-300 shadow-[0_1px_2px_rgba(0,0,0,0.02)] opacity-100 translate-y-0'
-                  : msg.isThinking
-                    ? 'bg-gray-50/70 border-gray-200/50 text-gray-400 dark:bg-gray-800/50 dark:border-gray-700/50 dark:text-gray-500 opacity-100 translate-y-0'
-                  : 'opacity-0 translate-y-1 bg-transparent border-transparent'"
-              >
-                <!-- Text：调度占位（三点跳动）→ 智能体名（淡入轻微上滑） -->
-                <Transition name="slide-fade" mode="out-in">
-                  <span
-                    v-if="msg.agentDisplayName || msg.agentName"
-                    :key="`agent-${msg.agentDisplayName || msg.agentName}`"
-                    class="inline-flex items-center space-x-1.5"
-                  >
-                    <span class="w-1.5 h-1.5 rounded-full bg-primary/70 shrink-0"></span>
-                    <span class="text-gray-800 dark:text-gray-200 font-medium">{{ msg.agentDisplayName || msg.agentName }}</span>
-                    <span v-if="msg.agentName" class="text-gray-400 dark:text-gray-500 font-normal">{{ String(msg.agentName || '').startsWith('sys_') ? '· 系统指令' : '· 为您服务' }}</span>
-                  </span>
-                  <span v-else key="dispatch-placeholder" class="inline-flex items-center text-gray-400 dark:text-gray-500">
-                    <span class="w-1.5 h-1.5 rounded-full bg-gray-300 dark:bg-gray-600 animate-pulse shrink-0 mr-1.5"></span>
-                    智能体正在分配调度中
-                    <span class="inline-flex ml-0.5" aria-hidden="true">
-                      <span class="animate-bounce-dot font-bold" style="animation-delay: 0s">.</span>
-                      <span class="animate-bounce-dot font-bold" style="animation-delay: 0.15s">.</span>
-                      <span class="animate-bounce-dot font-bold" style="animation-delay: 0.3s">.</span>
-                    </span>
-                  </span>
-                </Transition>
-              </div>
-            </div>
-            <div
-              class="text-sm leading-relaxed transition-all duration-300 relative group/bubble"
-              :class="[
-                `markdown-theme-${config.markdownTheme || 'default'}`,
-                { 'message-borderless': config.hideMessageBorder },
-                visibleStreamBody(msg) || msg.groundingBlocked || msg.businessConfirmation || msg.userQuestion || (msg.processTimeline && msg.processTimeline.length > 0)
-                  ? [
-                      'px-4 py-3 rounded-2xl rounded-tl-sm shadow-none border border-gray-100 dark:border-gray-700 border-l-4 border-l-primary/60 dark:border-l-primary/40 min-h-[46px]',
-                      msg.isThinking
-                        ? 'bg-slate-50/80 dark:bg-slate-800/80'
-                        : 'bg-white dark:bg-gray-800',
-                    ]
-                  : 'min-h-0 bg-transparent',
-              ]"
-            >
-              <ReusableResultNotice
-                v-if="msg.reusableResultStatus?.status === 'reused'"
-                :origin-name="msg.reusableResultStatus.originName"
-              />
-              <ChatExecutionTimeline
-                v-model="msg.isThoughtExpanded"
-                :timeline="msg.processTimeline"
-                :logs="msg.logs"
-                :reasoning-content="msg.reasoningContent"
-                :process-narration="msg.processNarration"
-                :process-narration-pending="msg.processNarrationPending"
-                :is-thinking="msg.isThinking"
-                :has-answer="Boolean(visibleStreamBody(msg))"
-                :expand-thoughts="config.expandThoughts"
-                :reasoning-density="config.reasoningDensity"
-                :thinking-text="msg.thinkingText"
-                :duration="msg.thoughtDuration"
-                :prompt-tokens="msg.prompt_tokens"
-                :completion-tokens="msg.completion_tokens"
-                :skill-summary="getSkillFlowSummaryForMessage(msg, messages)"
-                :skill-badges="getSkillFlowBadgesForMessage(msg, messages)"
-                :suppress-permission-logs="Boolean(msg.pendingPermission)"
-                :tool-timeout-seconds="msg.agentMaxToolcallTimeoutSeconds"
-                full-output-enabled
-                dark-mode
-                @stop="stopGeneration({ notifySuccess: true })"
-                @view-tool-output="openToolOutputDrawer(msg, $event)"
-              />
-              <!-- 生图/改图进行中的占位：图落地后这里自动消失（工具项不再是 pending）。
-                   放在时间线下方、正文上方，与最终图片的位置一致，所以不会来回跳。 -->
-              <ImageGenerationPlaceholder :spec="imagePlaceholderFor(msg)" />
-              <ToolPermissionCard
-                v-if="msg.pendingPermission"
-                :payload="msg.pendingPermission"
-                @submit="(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)"
-                @revoke="revokeSessionPermission(msg)"
-                @discard="discardPendingPermission(msg)"
-                @expire="expirePendingPermission(msg)"
-              />
-              <!-- External Tool Execution -->
-              <div
-                v-if="msg.pendingExternalExecution"
-                class="mt-3 rounded-lg border border-sky-200 dark:border-primary-dark/50 bg-sky-50/80 dark:bg-primary-dark/20 p-3 text-xs transition-all"
-              >
-                <div class="flex items-start gap-2">
-                  <div class="mt-0.5 flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md bg-sky-100 dark:bg-primary-dark/40 text-primary-dark dark:text-sky-300">
-                    <svg class="h-3.5 w-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 6H6a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4M14 4h6m0 0v6m0-6L10 14" />
-                    </svg>
-                  </div>
-                  <div class="min-w-0 flex-1">
-                    <!-- Card Header with Toggle -->
-                    <div
-                      class="flex items-center justify-between gap-2 cursor-pointer select-none group"
-                      :title="(msg.pendingExternalExecution.expanded ?? (msg.pendingExternalExecution.status === 'pending')) ? '点击收起' : '点击展开'"
-                      @click="msg.pendingExternalExecution.expanded = !(msg.pendingExternalExecution.expanded ?? (msg.pendingExternalExecution.status === 'pending'))"
-                    >
-                      <div class="flex min-w-0 flex-1 items-center gap-2">
-                        <div class="font-bold text-primary-dark dark:text-sky-100 shrink-0">
-                          {{ msg.pendingExternalExecution.title || '外部工具执行' }}
-                        </div>
-                        <!-- Collapsed summary preview -->
-                        <span
-                          v-if="!(msg.pendingExternalExecution.expanded ?? (msg.pendingExternalExecution.status === 'pending')) && (msg.pendingExternalExecution.tool_call?.name || msg.pendingExternalExecution.details)"
-                          class="min-w-0 flex-1 truncate text-[11px] text-primary-dark/70 dark:text-sky-200/70 font-normal"
-                        >
-                          {{ msg.pendingExternalExecution.tool_call?.name ? `${msg.pendingExternalExecution.tool_call.name}${msg.pendingExternalExecution.tool_call.args ? ': ' + JSON.stringify(msg.pendingExternalExecution.tool_call.args) : ''}` : msg.pendingExternalExecution.details }}
-                        </span>
-                      </div>
-                      <div class="flex items-center gap-1.5 shrink-0">
-                        <span class="rounded-full px-2 py-0.5 text-[10px] font-bold uppercase bg-sky-100 text-primary-dark dark:bg-primary-dark/40 dark:text-sky-300">
-                          {{ formatExternalExecutionStatus(msg.pendingExternalExecution.status) }}
-                        </span>
-                        <!-- Fold/Unfold Arrow -->
-                        <button
-                          type="button"
-                          class="flex h-5 w-5 items-center justify-center rounded text-primary hover:text-primary-dark dark:text-primary dark:hover:text-sky-200 transition-colors"
-                          :aria-label="(msg.pendingExternalExecution.expanded ?? (msg.pendingExternalExecution.status === 'pending')) ? '收起执行' : '展开执行'"
-                          @click.stop="msg.pendingExternalExecution.expanded = !(msg.pendingExternalExecution.expanded ?? (msg.pendingExternalExecution.status === 'pending'))"
-                        >
-                          <svg
-                            class="h-3.5 w-3.5 transition-transform duration-200"
-                            :class="{ 'rotate-180': !(msg.pendingExternalExecution.expanded ?? (msg.pendingExternalExecution.status === 'pending')) }"
-                            fill="none"
-                            stroke="currentColor"
-                            viewBox="0 0 24 24"
-                          >
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m19 15-7-7-7 7" />
-                          </svg>
-                        </button>
-                      </div>
-                    </div>
-
-                    <!-- Expanded Content -->
-                    <div v-show="msg.pendingExternalExecution.expanded ?? (msg.pendingExternalExecution.status === 'pending')" class="mt-2">
-                      <div class="text-primary-dark/80 dark:text-sky-200/80 break-words">
-                        {{ msg.pendingExternalExecution.details }}
-                      </div>
-                      <div
-                        v-if="msg.pendingExternalExecution.tool_call?.name"
-                        class="mt-2 rounded-md bg-white/70 dark:bg-gray-950/30 border border-sky-100 dark:border-primary-dark/40 p-2 font-mono text-[10px] text-gray-600 dark:text-gray-300 overflow-x-auto max-h-56 overflow-y-auto"
-                      >
-                        <div class="font-semibold text-primary-dark dark:text-sky-200 mb-0.5">{{ msg.pendingExternalExecution.tool_call.name }}</div>
-                        <pre v-if="msg.pendingExternalExecution.tool_call.args" class="whitespace-pre-wrap break-all font-mono">{{ JSON.stringify(msg.pendingExternalExecution.tool_call.args, null, 2) }}</pre>
-                      </div>
-                      <div v-if="msg.pendingExternalExecution.status === 'pending'" class="mt-3 space-y-2">
-                        <textarea
-                          v-model="msg.pendingExternalExecution.outputDraft"
-                          rows="4"
-                          placeholder="在此粘贴客户端执行该工具后的输出结果..."
-                          class="w-full rounded-md border border-sky-200 dark:border-primary-dark bg-white/90 dark:bg-gray-950/40 px-3 py-2 text-xs text-gray-700 dark:text-gray-200"
-                        />
-                        <button
-                          @click="submitPendingExternalExecution(msg)"
-                          :disabled="msg.pendingExternalExecution.isSubmitting"
-                          class="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-bold text-white shadow-sm hover:bg-primary-dark disabled:cursor-not-allowed disabled:opacity-60"
-                        >
-                          提交结果并继续
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <GroundingBlockedCard
-                v-if="msg.groundingBlocked"
-                class="mt-2"
-                :payload="msg.groundingBlocked"
-                :disabled="isProcessing"
-                @action="(action) => handleGroundingAction(msg.groundingBlocked, action)"
-              />
-              <!-- Main Content -->
-              <div v-if="visibleStreamBody(msg) && !msg.groundingBlocked" class="relative group/content mt-2">
-                <!-- Floating Copy Button (Moved here to avoid overlap) -->
-                <button
-                  v-if="!msg.datasetNavigation?.groups?.length"
-                  @click="copyMessage(visibleStreamBody(msg))"
-                  class="absolute -top-1 -right-1 p-1.5 text-gray-400 bg-white/90 dark:bg-gray-700/90 hover:bg-gray-100 dark:hover:bg-gray-600 hover:text-primary rounded-md opacity-0 group-hover/content:opacity-100 transition-all z-10 shadow-sm border border-gray-100 dark:border-gray-600"
-                  title="复制内容"
-                  aria-label="复制这条回复"
-                >
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"></path></svg>
-                </button>
-                                                                <AgentHandoffNotice v-if="msg.agentHandoff" :handoff="msg.agentHandoff" />
-                                                                <div
-                                                                  v-if="msg.omittedColumns?.length"
-                                                                  class="mb-2 inline-flex max-w-full items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] font-medium leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300"
-                                                                >
-                                                                  <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-                                                                  </svg>
-                                                                  <span>
-                                                                    以下字段你没有查看权限，结果中已省略：
-                                                                    <b class="font-mono">{{ msg.omittedColumns.join('、') }}</b>
-                                                                  </span>
-                                                                </div>
-                                                                <div
-                                                                  v-if="msg.metadataScopeNotice"
-                                                                  class="mb-2 inline-flex max-w-full items-start gap-1.5 rounded-lg border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-[11px] font-medium leading-relaxed text-amber-800 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-300"
-                                                                >
-                                                                  <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 9v2m0 4h.01M4.515 19h14.97a1 1 0 00.864-1.503l-7.485-12.97a1 1 0 00-1.728 0L3.651 17.497A1 1 0 004.515 19z" />
-                                                                  </svg>
-                                                                  <span>
-                                                                    {{ msg.metadataScopeNotice.message || '你选择的数据集已被该智能体绑定的数据集覆盖，本次查询使用的是绑定范围。' }}
-                                                                  </span>
-                                                                </div>
-                                                                <div
-                                                                  v-if="msg.permissionNotice?.row_filter_applied && !msg.chatbiInsight"
-                                                                  class="mb-2 inline-flex max-w-full items-start gap-1.5 rounded-lg border border-emerald-100 bg-emerald-50/70 px-2.5 py-1.5 text-[11px] font-medium leading-relaxed text-emerald-700 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-300"
-                                                                >
-                                                                  <svg class="mt-0.5 h-3.5 w-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" />
-                                                                  </svg>
-                                                                  <span>{{ msg.permissionNotice.message || '已按你的数据权限自动过滤结果' }}</span>
-                                                                </div>
-                                                                <!-- 提问轮补全正文：拆成「任务进度 / 待你确认」两个小节，默认展开、可收起 -->
-                                                                <template
-                                                                  v-if="questionBodyParts(msg) && !msg.groundingBlocked && !msg.datasetNavigation?.groups?.length"
-                                                                >
-                                                                  <UserQuestionBodyBlock
-                                                                    v-if="questionBodyParts(msg)?.progress"
-                                                                    label="任务进度"
-                                                                    tone="progress"
-                                                                    :text="questionBodyParts(msg)?.progress || ''"
-                                                                    :collapsed="msg.userQuestionProgressCollapsed === true"
-                                                                    @toggle="toggleUserQuestionBodyBlock(msg, 'progress')"
-                                                                  />
-                                                                  <UserQuestionBodyBlock
-                                                                    label="待你确认"
-                                                                    tone="pending"
-                                                                    :text="questionBodyParts(msg)?.question || ''"
-                                                                    :collapsed="msg.userQuestionPendingCollapsed === true"
-                                                                    @toggle="toggleUserQuestionBodyBlock(msg, 'pending')"
-                                                                  />
-                                                                </template>
-                                                                <MessageRenderer
-                                                                  v-else-if="!msg.groundingBlocked && !msg.datasetNavigation?.groups?.length"
-                                                                  :content="visibleStreamBody(msg)"
-                                                                  :theme="config.markdownTheme"
-                                                                  :conversation-id="conversationId"
-                                                                  :is-streaming="isProcessing && msg.id === lastAgentMessage?.id"
-                                                                  :enable-browser-open="true"
-                                                                  :quick-context="quickContextForMessage(msg)"
-                                                                  :hide-quick-buttons="!!msg.businessConfirmation || !!msg.userQuestion"
-                                                                  @quick-question="handleQuickQuestion"
-                                                                  @show-citation="(payload) => handleShowCitation(msg, payload.id, payload.anchor)"
-                                                                  @open-canvas="handleOpenCanvas"
-                                                                  @preview-generated-file="previewGeneratedFileInCanvas"
-                                                                  @open-browser-url="handleOpenWebPreviewUrl"
-                                                                />
-                                                                <ErrorDetailCard
-                                                                  v-if="msg.errorDetail?.rawError"
-                                                                  :raw-error="msg.errorDetail.rawError"
-                                                                  :ai-status="msg.errorDetail.aiStatus"
-                                                                />
-                                                                <DatasetCapabilityMenu
-                                                                  v-if="msg.datasetNavigation"
-                                                                  :payload="msg.datasetNavigation"
-                                                                  @quick-question="handleQuickQuestion"
-                                                                  @record-question-click="(payload) => recordDatasetMenuQuestionClick(msg.datasetNavigation, payload)"
-                                                                  @clear-question-click="(payload) => clearDatasetMenuQuestionClick(msg.datasetNavigation, payload)"
-                                                                  @refresh="refreshDatasetMenuNavigation(msg)"
-                                                                  @execute-saved-report="handleExecuteSavedReport"
-                                                                />
-                                <!-- Typewriter Cursor -->
-                                <span
-                                  v-if="isProcessing && msg.id === lastAgentMessage?.id && !msg.isThinking"
-                                  class="inline-block w-1.5 h-4 ml-1 bg-primary/60 animate-pulse-fast align-middle rounded-sm"
-                                  :style="{ backgroundColor: 'var(--primary-color, #1677ff)' }"
-                                                                ></span>
-                                                              </div>
-
-              <BusinessConfirmationCard
-                v-if="msg.businessConfirmation"
-                :payload="msg.businessConfirmation"
-                :disabled="isProcessing"
-                @submit="(payload) => submitBusinessConfirmation(msg, payload)"
-              />
-
-              <UserQuestionCard
-                v-if="msg.userQuestion"
-                :payload="msg.userQuestion"
-                :disabled="isProcessing"
-                :summary-rendered="Boolean(questionBodyParts(msg))"
-                @submit="(payload) => submitUserQuestion(msg, payload)"
-                @option-action="handleUserQuestionOptionAction"
-              />
-
-                                <!-- AI Stalled Thinking Prompt (Moved out to be sibling to msg.content) -->
-                                <div
-                                  v-if="isProcessing && msg.id === lastAgentMessage?.id && showStalledPrompt"
-                                  class="mt-2"
-                                >
-                                  <span
-                                    class="inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full bg-primary/20 dark:bg-primary-dark/55 border border-primary/20 dark:border-primary-dark/50 text-[11px] text-primary dark:text-primary-hover select-none animate-fade-in align-middle backdrop-blur-sm shadow-sm"
-                                  >
-                                    <svg class="w-3 h-3 text-primary animate-spin flex-shrink-0" fill="none" viewBox="0 0 24 24">
-                                      <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="3"></circle>
-                                      <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                                    </svg>
-                                    <span>AI 还在思考，请稍后</span>
-                                    <span class="inline-flex space-x-0.5 ml-0.5">
-                                      <span class="animate-bounce-dot text-primary font-bold" style="animation-delay: 0s">.</span>
-                                      <span class="animate-bounce-dot text-primary font-bold" style="animation-delay: 0.15s">.</span>
-                                      <span class="animate-bounce-dot text-primary font-bold" style="animation-delay: 0.3s">.</span>
-                                    </span>
-                                  </span>
-                                </div>
-                                                            </div>
-            <!-- Agent Message Actions (Overlay/Bottom) -->
-            <ChatBIInsightPanel
-              v-if="msg.chatbiInsight || (msg.citations && msg.citations.length)"
-              :meta="msg.chatbiInsight"
-              :citations="msg.citations"
-              @open-citation="({ citation, event }) => openCitationPopover(citation, event)"
-            />
-            <ChatBIMetadataGuide v-if="msg.chatbiMetadataGuide" :guide="msg.chatbiMetadataGuide" @select="handleQuickQuestion" />
-            <div
-              v-if="!(isProcessing && msg.id === lastAgentMessage?.id)"
-              class="flex min-w-0 max-w-full flex-nowrap items-center space-x-2 overflow-x-auto sm:overflow-x-visible overflow-y-hidden sm:overflow-y-visible mt-1 scrollbar-hide"
-            >
-              <!-- Time -->
-              <span v-if="msg.timestamp" class="text-[10px] text-gray-400 dark:text-gray-500 select-none mr-1 whitespace-nowrap shrink-0">{{ formatBubbleTime(msg.timestamp) }}</span>
-              <!-- 复制 (纯图标 + 自定义 Tooltip) -->
-              <div class="group relative inline-flex items-center justify-center">
-                <button
-                  @click="copyMessage(visibleStreamBody(msg))"
-                  class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-400 hover:text-primary transition-colors hover:bg-gray-100 dark:hover:bg-gray-800 dark:text-gray-400 dark:hover:text-primary-active"
-                  aria-label="复制"
-                >
-                  <svg
-                    class="w-3.5 h-3.5"
-                    fill="none"
-                    stroke="currentColor"
-                    stroke-width="1.75"
-                    viewBox="0 0 24 24"
-                  >
-                    <path
-                      stroke-linecap="round"
-                      stroke-linejoin="round"
-                      d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z"
-                    />
-                  </svg>
-                </button>
-                <div class="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 hidden sm:flex flex-col items-center z-50 transform -translate-y-0.5 group-hover:translate-y-0">
-                  <div class="w-1.5 h-1.5 bg-gray-900/90 dark:bg-gray-800/95 rotate-45 -mb-0.5"></div>
-                  <div class="rounded-md bg-gray-900/90 dark:bg-gray-800/95 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg backdrop-blur-sm whitespace-nowrap">
-                    复制
-                  </div>
-                </div>
-              </div>
-
-              <!-- 重新生成 (纯图标 + 自定义 Tooltip) -->
-              <div
-                v-if="msg === lastAgentMessage && !isProcessing"
-                class="group relative inline-flex items-center justify-center"
-              >
-                <button
-                  @click="regenerate"
-                  class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-400 hover:text-primary transition-colors hover:bg-gray-100 dark:hover:bg-gray-800 dark:text-gray-400 dark:hover:text-primary-active"
-                  aria-label="重新生成"
-                >
-                  <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                  </svg>
-                </button>
-                <div class="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 hidden sm:flex flex-col items-center z-50 transform -translate-y-0.5 group-hover:translate-y-0">
-                  <div class="w-1.5 h-1.5 bg-gray-900/90 dark:bg-gray-800/95 rotate-45 -mb-0.5"></div>
-                  <div class="rounded-md bg-gray-900/90 dark:bg-gray-800/95 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg backdrop-blur-sm whitespace-nowrap">
-                    重新生成
-                  </div>
-                </div>
-              </div>
-
-              <!-- 点赞点踩移到重新生成后面 (纯图标 + 自定义 Tooltip) -->
-              <template v-if="!hideEmbedLikeDislike">
-                <!-- 点赞 -->
-                <div class="group relative inline-flex items-center justify-center">
-                  <button
-                    @click="handleFeedback(msg, 'up')"
-                    class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-green-50 dark:hover:bg-green-900/20 text-gray-400 hover:text-green-500"
-                    :class="msg.feedback === 'up' ? 'text-green-500 bg-green-50 dark:bg-green-900/20' : ''"
-                    aria-label="很有帮助"
-                  >
-                    <svg
-                      class="w-3.5 h-3.5"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.75"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        d="M14 10h4.708C19.712 10 20.5 10.743 20.5 11.658c0 .354-.05.7-.145 1.03l-1.921 6.641C18.232 20.141 17.514 21 16.5 21H8.5c-1.105 0-2-.895-2-2v-8c0-.55.224-1.05.586-1.414l5-5c.381-.381 1-.381 1.381 0L14 5v5z"
-                      />
-                    </svg>
-                  </button>
-                  <div class="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 hidden sm:flex flex-col items-center z-50 transform -translate-y-0.5 group-hover:translate-y-0">
-                    <div class="w-1.5 h-1.5 bg-gray-900/90 dark:bg-gray-800/95 rotate-45 -mb-0.5"></div>
-                    <div class="rounded-md bg-gray-900/90 dark:bg-gray-800/95 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg backdrop-blur-sm whitespace-nowrap">
-                      很有帮助
-                    </div>
-                  </div>
-                </div>
-
-                <!-- 点踩 -->
-                <div class="group relative inline-flex items-center justify-center">
-                  <button
-                    @click="handleFeedback(msg, 'down')"
-                    class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-red-50 dark:hover:bg-red-900/20 text-gray-400 hover:text-red-500"
-                    :class="msg.feedback === 'down' ? 'text-red-500 bg-red-50 dark:bg-red-900/20' : ''"
-                    aria-label="回答不准确"
-                  >
-                    <svg
-                      class="w-3.5 h-3.5"
-                      fill="none"
-                      stroke="currentColor"
-                      stroke-width="1.75"
-                      viewBox="0 0 24 24"
-                    >
-                      <path
-                        stroke-linecap="round"
-                        stroke-linejoin="round"
-                        d="M10 14H5.292C4.288 14 3.5 13.257 3.5 12.342c0-.354.05-.7.145-1.03l1.921-6.641C5.768 3.859 6.486 3 7.5 3h8c1.105 0 2 .895 2 2v8c0 .55-.224 1.05-.586 1.414l-5 5c-.381.381-1 .381-1.381 0L10 19v-5z"
-                      />
-                    </svg>
-                  </button>
-                  <div class="pointer-events-none absolute top-full left-1/2 -translate-x-1/2 mt-1.5 opacity-0 group-hover:opacity-100 transition-all duration-150 hidden sm:flex flex-col items-center z-50 transform -translate-y-0.5 group-hover:translate-y-0">
-                    <div class="w-1.5 h-1.5 bg-gray-900/90 dark:bg-gray-800/95 rotate-45 -mb-0.5"></div>
-                    <div class="rounded-md bg-gray-900/90 dark:bg-gray-800/95 px-2 py-0.5 text-[10px] font-medium text-white shadow-lg backdrop-blur-sm whitespace-nowrap">
-                      回答不准确
-                    </div>
-                  </div>
-                </div>
-              </template>
-
-              <!-- 数据 / 文件 -->
-              <div class="hidden sm:block shrink-0">
-                <MessageActionMenus
-                  mode="data"
-                  :has-conversation-data-file="hasConversationDataFile"
-                  :reusable-result-id="msg.reusableResultStatus?.resultId"
-                  :has-conversation-reusable-result="hasConversationReusableResult"
-                  :has-conversation-artifact="hasConversationArtifact"
-                  :conversation-reusable-count="conversationReusableResultCount"
-                  :conversation-artifact-count="conversationArtifactCount"
-                  :reusable-count="currentMessageReusableCount(msg)"
-                  :artifact-count="msg.trace_id ? artifactCount(msg.trace_id) : 0"
-                  @open-reusable-results="openReusableResults(msg.reusableResultStatus?.resultId, msg.trace_id, msg.reusableResultStatus?.status)"
-                  @open-artifacts="openMessageArtifacts(msg.trace_id)"
-                />
-              </div>
-              <!-- 数据 / 文件（移动端）：有徽标进抽屉看数据；没有徽标但能看调用统计则退回「查看调用详情」；两者都没有则仍进抽屉 -->
-              <button
-                v-if="hasConversationDataFile"
-                type="button"
-                class="sm:hidden flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium text-gray-500 transition-colors hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
-                :aria-label="mobileDataAriaLabel(msg)"
-                @click="handleMobileDataClick(msg)"
-              >
-                <span aria-hidden="true">▤</span>
-                <span v-if="currentMessageReusableCount(msg) > 0" class="rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-semibold leading-none text-white">数据 {{ currentMessageReusableCount(msg) }}</span>
-                <span v-if="msg.trace_id && artifactCount(msg.trace_id) > 0" class="rounded-full bg-primary px-1.5 py-0.5 text-[9px] font-semibold leading-none text-white">文件 {{ artifactCount(msg.trace_id) }}</span>
-              </button>
-              <!-- Token 消耗（移动端）：操作栏右侧还有空位，直接给出「圆柱图标 + 数据」，
-                   不重复「用量」二字（空间紧，图标已表意）；点击与桌面一致打开调用明细。 -->
-              <button
-                v-if="hasMessageTokenStats(msg)"
-                type="button"
-                class="sm:hidden flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1 py-1 text-[11px] font-medium text-gray-500 transition-colors hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
-                :aria-label="`查看本次调用 Token 用量：${getMessageTokenAmount(msg)}`"
-                @click="openModelCallStats(msg)"
-              >
-                <svg class="w-3.5 h-3.5 shrink-0 text-gray-400 dark:text-gray-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                  <ellipse cx="12" cy="5" rx="9" ry="3" />
-                  <path d="M3 5v14a9 3 0 0 0 18 0V5" />
-                  <path d="M3 12a9 3 0 0 0 18 0" />
-                </svg>
-                <span>{{ getMessageTokenAmount(msg) }}</span>
-              </button>
-              <!-- Token 消耗（桌面）：移动端不占操作栏这段位置，能力见上方移动端按钮与操作抽屉 -->
-              <button
-                v-if="msg.prompt_tokens !== undefined || msg.completion_tokens !== undefined || msg.total_tokens !== undefined"
-                @click="openModelCallStats(msg)"
-                class="hidden sm:flex shrink-0 items-center space-x-1 text-[11px] text-gray-500 dark:text-gray-400 hover:text-primary dark:hover:text-primary-active hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors rounded px-1.5 py-1 select-none cursor-pointer"
-                :title="getMessageTokenTooltip(msg)"
-              >
-                <svg class="w-3.5 h-3.5 shrink-0 text-gray-400 dark:text-gray-500" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
-                  <ellipse cx="12" cy="5" rx="9" ry="3" />
-                  <path d="M3 5v14a9 3 0 0 0 18 0V5" />
-                  <path d="M3 12a9 3 0 0 0 18 0" />
-                </svg>
-                <span>用量 {{ getMessageTokenAmount(msg) }}</span>
-              </button>
-              <!-- 业务扩展与更多操作（桌面：保持完整宽度，随操作栏滚动；移动端改由操作抽屉承载）
-                   下面两个继续分析组件在本页恒传 is-mobile=false：它们的触发按钮已被 hidden sm:flex
-                   隐藏，移动端形态不可达，没必要为每条消息多挂一个打不开的抽屉壳。
-                   （调试页 AgentDebug 没有统一操作抽屉，仍按真实宽度传值。） -->
-              <div class="hidden sm:flex shrink-0 items-center space-x-1">
-                <ChatBIContinueAnalysis
-                  v-if="msg.chatbiInsight?.actions?.length && checkRole(msg, 'agent') && !msg.isThinking"
-                  :actions="msg.chatbiInsight.actions"
-                  :is-mobile="false"
-                  :result-id="msg.chatbiInsight.result_id"
-                  @select="handleChatBIContinueSelect"
-                  @action="(action) => handleChatBIResultAction(action, msg)"
-                />
-                <MessageContinueAnalysis
-                  v-if="checkRole(msg, 'agent') && isGeneralAgentMessage(msg) && !msg.chatbiInsight?.actions?.length && !msg.isThinking && visibleStreamBody(msg)"
-                  :is-mobile="false"
-                  @select="(query) => handleQuickQuestion(query, 'send', visibleStreamBody(msg))"
-                />
-                <MessageActionMenus
-                  mode="more"
-                  :show-data-on-mobile="true"
-                  :has-conversation-data-file="hasConversationDataFile"
-                  :reusable-result-id="msg.reusableResultStatus?.resultId"
-                  :has-conversation-reusable-result="hasConversationReusableResult"
-                  :has-conversation-artifact="hasConversationArtifact"
-                  :conversation-reusable-count="conversationReusableResultCount"
-                  :conversation-artifact-count="conversationArtifactCount"
-                  :can-export="Boolean(msg.trace_id)"
-                  :has-trace="Boolean(msg.trace_id)"
-                  :reusable-count="currentMessageReusableCount(msg)"
-                  :artifact-count="msg.trace_id ? artifactCount(msg.trace_id) : 0"
-                  :has-token-stats="msg.prompt_tokens !== undefined || msg.completion_tokens !== undefined"
-                  :can-save-report="canSaveGoldenReportFromMessage(msg) && checkRole(msg, 'agent') && !msg.isThinking"
-                  @export-data="msg.trace_id && exportData(msg.trace_id, 'xlsx')"
-                  @open-reusable-results="openReusableResults(msg.reusableResultStatus?.resultId, msg.trace_id, msg.reusableResultStatus?.status)"
-                  @open-artifacts="openMessageArtifacts(msg.trace_id)"
-                  @open-trace="msg.trace_id && openEmbedTrace(msg.trace_id)"
-                  @open-stats="openModelCallStats(msg)"
-                  @save-report="handleSaveReportFromMessage(msg)"
-                />
-              </div>
-              <!-- 移动端：⋯ 更多（打开底部操作抽屉） -->
-              <button
-                v-if="hasMobileSheetContent(msg)"
-                type="button"
-                class="sm:hidden flex min-h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium text-gray-500 transition-colors hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800"
-                aria-haspopup="dialog"
-                :aria-expanded="mobileActionsMessageId === msg.id"
-                @click="openMobileActions(msg, null)"
-              >⋯ 更多</button>
-            </div>
-            <!-- 移动端操作抽屉（Teleport 到 body，不参与操作栏布局） -->
-            <MobileActionSheet
-              :open="mobileActionsMessageId === msg.id"
-              title="更多操作"
-              @close="closeMobileActions"
-            >
-              <MobileMessageActionsSheet
-                :focus="mobileActionsFocus"
-                :has-conversation-data-file="hasConversationDataFile"
-                :reusable-count="currentMessageReusableCount(msg)"
-                :artifact-count="msg.trace_id ? artifactCount(msg.trace_id) : 0"
-                :has-reusable-result-entry="hasConversationReusableResult"
-                :has-artifact-entry="hasConversationArtifact"
-                :conversation-reusable-count="conversationReusableResultCount"
-                :conversation-artifact-count="conversationArtifactCount"
-                :can-export="Boolean(msg.trace_id)"
-                :has-trace="Boolean(msg.trace_id)"
-                :has-token-stats="msg.prompt_tokens !== undefined || msg.completion_tokens !== undefined"
-                :token-label="getMessageTokenAmount(msg)"
-                :can-save-report="canSaveGoldenReportFromMessage(msg) && checkRole(msg, 'agent') && !msg.isThinking"
-                :chatbi-actions="msg.chatbiInsight?.actions || []"
-                :show-generic-continue="checkRole(msg, 'agent') && isGeneralAgentMessage(msg) && !msg.chatbiInsight?.actions?.length && !msg.isThinking && Boolean(visibleStreamBody(msg))"
-                @export-data="msg.trace_id && exportData(msg.trace_id, 'xlsx')"
-                @open-reusable-results="openReusableResults(msg.reusableResultStatus?.resultId, msg.trace_id, msg.reusableResultStatus?.status)"
-                @open-artifacts="openMessageArtifacts(msg.trace_id)"
-                @open-trace="msg.trace_id && openEmbedTrace(msg.trace_id)"
-                @open-stats="openModelCallStats(msg)"
-                @save-report="handleSaveReportFromMessage(msg)"
-                @continue-analysis="(query) => handleQuickQuestion(query, 'send', visibleStreamBody(msg))"
-                @chatbi-action="(action) => handleSheetChatbiAction(action, msg)"
-                @close="closeMobileActions"
-              />
-            </MobileActionSheet>
-            </div>
-        </div>
+        <EmbedAgentMessage
+          v-if="!msg.isTimeLabel && checkRole(msg, 'agent')"
+          :msg="msg"
+          :messages="messages"
+          :is-last-agent-message="msg.id === lastAgentMessage?.id"
+          :is-regenerate-target="msg === lastAgentMessage"
+          :is-processing="isProcessing"
+          :show-stalled-prompt="showStalledPrompt"
+          :conversation-id="conversationId"
+          :hide-chat-avatar="config.hideChatAvatar"
+          :hide-message-border="config.hideMessageBorder"
+          :hide-embed-like-dislike="hideEmbedLikeDislike"
+          :markdown-theme="config.markdownTheme"
+          :expand-thoughts="config.expandThoughts"
+          :reasoning-density="config.reasoningDensity"
+          :avatar-src="msgAvatarSrc(msg) || agentAvatarUrl"
+          :has-conversation-data-file="hasConversationDataFile"
+          :has-conversation-reusable-result="hasConversationReusableResult"
+          :has-conversation-artifact="hasConversationArtifact"
+          :conversation-reusable-result-count="conversationReusableResultCount"
+          :conversation-artifact-count="conversationArtifactCount"
+          :reusable-count="currentMessageReusableCount(msg)"
+          :artifact-count="msg.trace_id ? artifactCount(msg.trace_id) : 0"
+          :is-general-agent="isGeneralAgentMessage(msg)"
+          :quick-context="quickContextForMessage(msg)"
+          :mobile-actions-open="mobileActionsMessageId === msg.id"
+          :mobile-actions-focus="mobileActionsFocus"
+          @open-settings="showSettings = true; fetchAllowedAgents()"
+          @avatar-error="handleAgentAvatarError"
+          @stop-generation="stopGeneration({ notifySuccess: true })"
+          @view-tool-output="openToolOutputDrawer(msg, $event)"
+          @confirm-permission="(confirmed, scope) => confirmPendingPermission(msg, confirmed, scope)"
+          @revoke-permission="revokeSessionPermission(msg)"
+          @discard-permission="discardPendingPermission(msg)"
+          @expire-permission="expirePendingPermission(msg)"
+          @submit-external-execution="submitPendingExternalExecution(msg)"
+          @grounding-action="(payload, action) => handleGroundingAction(payload, action)"
+          @copy-message="copyMessage"
+          @quick-question="(content, action, sourceContent) => handleQuickQuestion(content, action, sourceContent)"
+          @show-citation="(payload) => handleShowCitation(msg, payload.id, payload.anchor)"
+          @open-canvas="handleOpenCanvas"
+          @preview-generated-file="previewGeneratedFileInCanvas"
+          @open-browser-url="handleOpenWebPreviewUrl"
+          @record-dataset-question-click="(nav, payload) => recordDatasetMenuQuestionClick(nav, payload)"
+          @clear-dataset-question-click="(nav, payload) => clearDatasetMenuQuestionClick(nav, payload)"
+          @refresh-dataset-menu="refreshDatasetMenuNavigation(msg)"
+          @execute-saved-report="handleExecuteSavedReport"
+          @submit-business-confirmation="(payload) => submitBusinessConfirmation(msg, payload)"
+          @submit-user-question="(payload) => submitUserQuestion(msg, payload)"
+          @user-question-option-action="handleUserQuestionOptionAction"
+          @open-citation-popover="({ citation, event }) => openCitationPopover(citation, event)"
+          @regenerate="regenerate"
+          @feedback="(type) => handleFeedback(msg, type)"
+          @open-reusable-results="openReusableResults(msg.reusableResultStatus?.resultId, msg.trace_id, msg.reusableResultStatus?.status)"
+          @open-artifacts="openMessageArtifacts(msg.trace_id)"
+          @open-stats="openModelCallStats(msg)"
+          @chatbi-continue-select="handleChatBIContinueSelect"
+          @chatbi-result-action="(action) => handleChatBIResultAction(action, msg)"
+          @export-data="(format) => msg.trace_id && exportData(msg.trace_id, format as 'csv' | 'xlsx')"
+          @open-trace="msg.trace_id && openEmbedTrace(msg.trace_id)"
+          @save-report="handleSaveReportFromMessage(msg)"
+          @open-mobile-actions="(focus) => openMobileActions(msg, focus)"
+          @close-mobile-actions="closeMobileActions"
+          @sheet-chatbi-action="(action) => handleSheetChatbiAction(action, msg)"
+        />
       </div>
     </div>
     <!-- Floating Scroll Down Button (Refined) -->
@@ -1581,12 +1037,12 @@ import { ref, reactive, onMounted, onUnmounted, nextTick, watch, computed } from
 import { useRouter } from "vue-router";
 import axios from "@/utils/axios";
 import {
-  isAuthError,
   isAuthExpired,
   onAuthExpired,
   onAuthRestored,
   resetAuthExpired,
 } from "@/utils/authSessionEvents";
+import { resolveGeneratedFileHref } from "@/utils/generatedFileUrl";
 import { finalizeConversation } from "@/utils/conversationFinalize";
 import ActiveRunsPopover from "@/components/chat/ActiveRunsPopover.vue";
 import ChatTour from "@/components/embed/ChatTour.vue";
@@ -1604,33 +1060,11 @@ import { useTokenQuota } from "../composables/useTokenQuota";
 import { useContextUsage } from "@/composables/useContextUsage";
 import { useContextCompactions } from "@/composables/useContextCompactions";
 import { useSandboxWorkspace } from "@/composables/chat/useSandboxWorkspace";
-import { buildQuotaStatusMarkdown } from "@/utils/quotaDisplay";
 import { useDatasetPortal } from "@/composables/useDatasetPortal";
 import { useDatasetMount } from "@/composables/useDatasetMount";
-import {
-  DATASET_PORTAL_SLASH_COMMAND,
-  DATASET_PORTAL_SYSTEM_COMMAND_ID,
-  isDatasetPortalSlashCommand,
-  KNOWLEDGE_PORTAL_SLASH_COMMAND,
-  KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID,
-  isKnowledgePortalSlashCommand,
-} from "@/constants/datasetPortalCommand";
-import {
-  WORKSPACE_SLASH_COMMAND,
-  WORKSPACE_SYSTEM_COMMAND_ID,
-  isWorkspaceSlashCommand,
-} from "@/constants/workspaceCommand";
-import {
-  MY_ARTIFACTS_SLASH_COMMAND,
-  MY_ARTIFACTS_SYSTEM_COMMAND_ID,
-  isMyArtifactsSlashCommand,
-} from "@/constants/artifactsCommand";
+import { DATASET_PORTAL_SLASH_COMMAND } from "@/constants/datasetPortalCommand";
 
 import { useBranding } from "@/composables/useBranding";
-import {
-  buildAgentAvatarIndex,
-  resolveChatAgentAvatar,
-} from "@/utils/agentAvatar";
 import agentAvatarUrl from "@/assets/nanzi-agent-avatar.svg";
 
 // 已加载失败的候选头像地址，避免「全局形象也坏了」时在两层兜底之间来回触发 error 死循环。
@@ -1712,24 +1146,8 @@ const handleShareRevoked = (_shareId: string) => {
   // 弹窗内作废已有分享后，同步刷新侧栏「我分享的」列表状态
   historySidebarRef.value?.reloadShares?.();
 };
-import MessageRenderer from "@/components/MessageRenderer.vue";
-import ImageGenerationPlaceholder from "@/components/chat/ImageGenerationPlaceholder.vue";
-import ToolPermissionCard from "@/components/chat/ToolPermissionCard.vue";
-import GroundingBlockedCard from "@/components/GroundingBlockedCard.vue";
-import BusinessConfirmationCard from "@/components/BusinessConfirmationCard.vue";
-import UserQuestionCard from "@/components/UserQuestionCard.vue";
-import UserQuestionBodyBlock from "@/components/chat/UserQuestionBodyBlock.vue";
-import DatasetCapabilityMenu from "@/components/chatbi/DatasetCapabilityMenu.vue";
 import DatasetPortalDrawer from "@/components/chatbi/DatasetPortalDrawer.vue";
-import ChatBIInsightPanel from "@/components/chatbi/ChatBIInsightPanel.vue";
-import ChatBIContinueAnalysis from "@/components/chatbi/ChatBIContinueAnalysis.vue";
-import MobileActionSheet from "@/components/chat/MobileActionSheet.vue";
-import MobileMessageActionsSheet from "@/components/chat/MobileMessageActionsSheet.vue";
 import type { ChatBIInsightAction } from "@/types/chatbiInsight";
-import MessageContinueAnalysis from "@/components/chat/MessageContinueAnalysis.vue";
-import MessageActionMenus from "@/components/chat/MessageActionMenus.vue";
-import ReusableResultNotice from "@/components/chat/ReusableResultNotice.vue";
-import ErrorDetailCard from "@/components/chat/ErrorDetailCard.vue";
 import ChatBIMonitorDialog from "@/components/chatbi/ChatBIMonitorDialog.vue";
 import BrowserPanel from "@/components/embed/BrowserPanel.vue";
 import WebPreviewPanel from "@/components/embed/WebPreviewPanel.vue";
@@ -1739,6 +1157,7 @@ import EmbedStateOverlays from "@/components/embed/EmbedStateOverlays.vue";
 import EmbedTraceModal from "@/components/embed/EmbedTraceModal.vue";
 import EmbedChatHeader from "@/components/embed/EmbedChatHeader.vue";
 import EmbedUserMessage from "@/components/embed/EmbedUserMessage.vue";
+import EmbedAgentMessage from "@/components/embed/EmbedAgentMessage.vue";
 import { useEmbedTraceModal } from "@/composables/embed/useEmbedTraceModal";
 import { useEmbedSavedReport } from "@/composables/embed/useEmbedSavedReport";
 import { useEmbedResourceScope } from "@/composables/embed/useEmbedResourceScope";
@@ -1752,15 +1171,19 @@ import { useEmbedHostBridge } from "@/composables/embed/useEmbedHostBridge";
 import { useEmbedAuth } from "@/composables/embed/useEmbedAuth";
 import { useEmbedSendMessage } from "@/composables/embed/useEmbedSendMessage";
 import { useEmbedStreamRecovery } from "@/composables/embed/useEmbedStreamRecovery";
-import { isBrowserOpenableUrl } from "@/utils/messageBrowserLinks";
-import ChatBIMetadataGuide from "@/components/chatbi/ChatBIMetadataGuide.vue";
-import AgentHandoffNotice from "@/components/chat/AgentHandoffNotice.vue";
+import { useEmbedBrowserPanel } from "@/composables/embed/useEmbedBrowserPanel";
+import { useEmbedCitationsAndPreview } from "@/composables/embed/useEmbedCitationsAndPreview";
+import { useEmbedSandboxPanels } from "@/composables/embed/useEmbedSandboxPanels";
+import {
+  useEmbedRoutingAndAgents,
+  type RoutingMode,
+} from "@/composables/embed/useEmbedRoutingAndAgents";
+import { useEmbedSlashCommands } from "@/composables/embed/useEmbedSlashCommands";
 import type { ChatBIInsightMeta } from "@/types/chatbiInsight";
 import KnowledgePortalDrawer from "@/components/knowledge/KnowledgePortalDrawer.vue";
 import { useKnowledgePortal } from "@/composables/useKnowledgePortal";
 import CitationPopover from "@/components/CitationPopover.vue";
 import { copyToClipboard as copyTextSecure } from "@/utils/clipboard";
-import type { MessageImageUsage } from "@/utils/tokenFormat";
 import { normalizeReasoningDensity } from "@/utils/reasoningDensity";
 import RagPreviewDrawer from "@/components/RagPreviewDrawer.vue";
 import ChatHistorySidebar from "@/components/ChatHistorySidebar.vue";
@@ -1768,7 +1191,6 @@ import ShareConversationDialog from "@/components/ShareConversationDialog.vue";
 import ConfirmModal from "@/components/ConfirmModal.vue";
 import ChatSettings from "@/components/embed/ChatSettings.vue";
 import ChatCanvas from "@/components/embed/ChatCanvas.vue";
-import ChatExecutionTimeline from "@/components/chat/ChatExecutionTimeline.vue";
 import ToolOutputDrawer from "@/components/chat/ToolOutputDrawer.vue";
 import ChatScrollAnchors from "@/components/chat/ChatScrollAnchors.vue";
 import ChatTodoCard from "@/components/chat/ChatTodoCard.vue";
@@ -1779,7 +1201,6 @@ import TeamLeadBanner from "@/components/chat/TeamLeadBanner.vue";
 import DatasetScopeBanner from "@/components/chat/DatasetScopeBanner.vue";
 import DockerTerminalModal from "@/components/chat/DockerTerminalModal.vue";
 import MySandboxesModal from "@/components/chat/MySandboxesModal.vue";
-import { useMySandboxes } from "@/composables/chat/useMySandboxes";
 import K8sTerminalModal from "@/components/chat/K8sTerminalModal.vue";
 import ChatInput from "@/components/embed/ChatInput.vue";
 import WelcomeDashboard from "@/components/embed/WelcomeDashboard.vue";
@@ -1788,8 +1209,6 @@ import PortalNotificationBell from "@/components/PortalNotificationBell.vue";
 import WorkspaceBrowserDrawer from "@/components/embed/WorkspaceBrowserDrawer.vue";
 import MyArtifactsDrawer from "@/components/embed/MyArtifactsDrawer.vue";
 import MemoryBrowserDrawer from "@/components/embed/MemoryBrowserDrawer.vue";
-import { resolveGeneratedFileHref } from "@/utils/generatedFileUrl";
-import { artifactApi } from "@/api/artifact";
 import SkillCreatedBanner from "@/components/chat/SkillCreatedBanner.vue";
 import {
   createSkillNotifyGate,
@@ -1798,7 +1217,6 @@ import {
 } from "@/utils/skillCreated";
 import SessionResourceScopeBar from "@/components/embed/SessionResourceScopeBar.vue";
 import ResourceScopeModal from "@/components/embed/ResourceScopeModal.vue";
-import { isDirectRenderableUrl, resolvePublicUploadsPreviewUrl } from "@/utils/workspaceFilePreview";
 import TraceLogViewer from "@/components/TraceLogViewer.vue";
 import ChatModelCallStatsModal from "@/components/chat/ChatModelCallStatsModal.vue";
 import DataPortalReportCreateModal from "@/components/data-portal/DataPortalReportCreateModal.vue";
@@ -1806,14 +1224,9 @@ import SavedReportRunModal from "@/components/chat/SavedReportRunModal.vue";
 import {
   stripInternalContextBlocks,
 } from "@/utils/streamContentSanitize";
-import { normalizeAgentSwitchCommand } from "@/utils/agentSwitchCommands";
-import { modelApi, type AIModel, type ReasoningEffort } from "@/api/model";
-import { resolveChatModelSwitch } from "@/utils/modelSelect";
 import {
-  canSaveGoldenReportFromMessage,
   resolveSavableSqlFromMessage,
 } from "@/utils/toolLogDisplay";
-import { useWorkspaceCanvas } from "@/composables/chat/useWorkspaceCanvas";
 import { createChatSendGate } from "@/composables/chat/useChatSendGate";
 import { useConversationRunStatus } from "@/composables/chat/useConversationRunStatus";
 import {
@@ -1830,7 +1243,6 @@ import {
 } from "@/composables/chat/useChatAttachments";
 import {
   accumulateImageUsage,
-  formatExternalExecutionStatus,
   markStalePendingStreamLogs,
   type GroundingBlockedAction,
   type GroundingBlockedPayload,
@@ -1839,7 +1251,6 @@ import {
   hydrateHistoryProcessTimeline,
   resolveBannerTodoTimeline,
 } from "@/utils/processTimeline";
-import { resolveImagePlaceholder } from "@/utils/imageGenerationPlaceholder";
 import {
   businessConfirmationStatesFromTimeline,
 } from "@/utils/businessConfirmation";
@@ -1850,25 +1261,16 @@ import {
   type UserQuestionReceipt,
 } from "@/utils/userQuestion";
 import type {
-  ChatSendOverrides,
   Message,
   QuickQuestionContext,
   QuickQuestionPayload,
-  UrlAgentAccessErrorView,
 } from "@/types/embedChat";
+import type { MarkdownTheme } from "@/types/markdownTheme";
 import {
   bumpSkillFlowBadgeVersion,
   checkRole,
-  formatBubbleTime,
   getCachedTimeLabelNode,
-  getMessageTokenAmount,
-  getMessageTokenTooltip,
-  getSkillFlowBadgesForMessage,
-  getSkillFlowSummaryForMessage,
-  questionBodyParts,
   resolveMessageTimeMeta,
-  toggleUserQuestionBodyBlock,
-  visibleStreamBody,
 } from "@/utils/embed/messageHelpers";
 import { applyLocalChartOptionPatch } from "@/utils/embed/chartLocalPatch";
 import {
@@ -1878,32 +1280,11 @@ import {
   relaunchMiniappChat,
 } from "@/utils/embed/miniprogramHost";
 
-const reusableResultCountByTrace = ref<Record<string, number>>({});
-const currentMessageReusableCount = (msg: Message): number => {
-  const status = msg.reusableResultStatus?.status;
-  const traceResultCount = msg.trace_id ? reusableResultCountByTrace.value[msg.trace_id] || 0 : 0;
-  return Math.max(traceResultCount, msg.hasDataOutput || (
-    Boolean(msg.reusableResultStatus?.resultId)
-    && (status === "saved" || status === "reused")
-  ) ? 1 : 0);
-};
 // --- State ---
 const messages = ref<Message[]>([]);
 const lastAgentMessage = computed(() => {
     return [...messages.value].reverse().find(m => m.role === 'agent' && !m.isTimeLabel);
 });
-/**
- * 这条消息此刻是否还在出图：在就返回占位参数，否则 null（组件自己 v-if 掉）。
- *
- * 纯派生、不含计时——秒表由占位组件内部走。放在渲染期调用，工具项状态一翻
- * （从 pending 变成完成/失败）就自动重算，占位随之撤掉，不需要额外的收尾逻辑。
- */
-const imagePlaceholderFor = (msg: Message) => {
-  // 等用户批准权限时工具还没真正开始跑：这里写「正在绘制」就是假话，
-  // 用户真正该看的是下面那张权限卡。
-  if (msg.pendingPermission) return null;
-  return resolveImagePlaceholder(msg.processTimeline);
-};
 
 const displayMessages = computed(() => {
   const raw = messages.value;
@@ -1939,174 +1320,6 @@ const displayMessages = computed(() => {
   }
   return result;
 });
-const currentExpertAgent = computed(() => {
-  if (config.routingMode === 'expert' && config.expertAgentId) {
-    return (
-      allowedAgents.value.find(a => a.id === config.expertAgentId)
-      || (pinnedAgentId.value === config.expertAgentId ? pinnedAgent.value : null)
-      || null
-    );
-  }
-  return null;
-});
-/** 与发消息时 agent_id 一致；用于判断是否托管引擎（RAGFlow / OpenClaw）以隐藏点赞踩 */
-const effectiveEmbedChatAgentId = computed(() => {
-  if (config.routingMode === "expert" && config.expertAgentId) {
-    return config.expertAgentId;
-  }
-  return config.overrideAgentId || config.agentId || "";
-});
-const hideEmbedLikeDislike = computed(() => {
-  const id = effectiveEmbedChatAgentId.value;
-  if (!id) return false;
-  const ag = allowedAgents.value.find((a) => a.id === id);
-  const t = ag?.engine_type;
-  return t === "RAGFLOW" || t === "OPENCLAW";
-});
-/**
- * 当前生效智能体对象：模型切换开关与「已发布版本编排模型名」共用同一次查找，
- * 避免两处选中不同智能体（pinnedAgent 是 URL 深链锁定时的兜底来源）。
- */
-const effectiveChatAgent = computed(() => {
-  const id = String(effectiveEmbedChatAgentId.value || "");
-  if (!id) return null;
-  return allowedAgents.value.find((item: any) => String(item.id) === id)
-    || (pinnedAgent.value && String(pinnedAgent.value.id) === id ? pinnedAgent.value : null);
-});
-
-const handleManageModelIssue = (issue: { code?: string } | null | undefined) => {
-  const targetPath = issue?.code === "missing" ? "/dashboard/agent-management" : "/dashboard/system";
-  if (typeof window !== "undefined" && window.self !== window.top) {
-    window.open(targetPath, "_blank", "noopener");
-    return;
-  }
-  void router.push({ path: targetPath });
-};
-/**
- * 当前智能体是否把检索范围钉死在绑定库上。
- *
- * 这时用户在输入框里选别的库、挂别的库附件都不会改变检索范围，
- * 需要在输入框上方常驻说明，否则用户会以为是功能坏了。
- */
-const scopeBoundOnlyAgent = computed(() => {
-  const agent: any = effectiveChatAgent.value;
-  if (!agent) return null;
-  const mode = String(agent?.engine_config?.scope_gate || "").trim().toLowerCase();
-  return mode === "bound_only" ? agent : null;
-});
-const scopeBoundAgentId = computed(() => String((scopeBoundOnlyAgent.value as any)?.id || ""));
-const scopeBoundAgentName = computed(() => {
-  const agent: any = scopeBoundOnlyAgent.value;
-  return String(agent?.display_name || agent?.name || "");
-});
-const scopeBoundBoundCount = computed(() => {
-  const agent: any = scopeBoundOnlyAgent.value;
-  if (!agent) return 0;
-  const ids = agent?.agent_dataset_ids || agent?.engine_config?.dataset_ids || [];
-  return Array.isArray(ids) ? ids.length : 0;
-});
-// 关闭状态按智能体记：换一个智能体重新提示，避免「关过一次就再也看不到」。
-const scopeBoundDismissedAgentId = ref<string>("");
-const showScopeBoundBanner = computed(() => {
-  const agent: any = scopeBoundOnlyAgent.value;
-  if (!agent) return false;
-  return scopeBoundAgentId.value !== scopeBoundDismissedAgentId.value;
-});
-
-/**
- * 团主专家在输入框上方的说明条。
- *
- * 用户选中的智能体是团主专家时，他其实是在跟「一个团」对话：主专家会把子任务派给
- * 已发布版本调度范围里的子专家。这件事在页头和列表里只有一个小徽标，进对话后很容易
- * 忘，所以在输入框上方补一条可关闭的说明（骨架与「仅检索已绑定的知识库」一致）。
- *
- * 关闭状态按智能体记：换一个团要重新提示，避免「关过一次就再也看不到」。
- * 只在 web 端显示——移动端输入区本就窄，横幅会把消息区挤掉，顶部 TEAM 徽标已经够用。
- */
-const teamLeadAgent = computed(() => {
-  const agent: any = effectiveChatAgent.value;
-  if (!agent) return null;
-  return agent.is_expert_team_lead === true ? agent : null;
-});
-const teamLeadAgentId = computed(() => String((teamLeadAgent.value as any)?.id || ""));
-const teamLeadName = computed(() => {
-  const agent: any = teamLeadAgent.value;
-  return String(agent?.team_name || agent?.display_name || agent?.name || "");
-});
-const teamLeadMemberCount = computed<number | null>(() => {
-  const agent: any = teamLeadAgent.value;
-  if (!agent) return null;
-  const raw = agent?.team_member_count;
-  // null = 未配置调度范围（全部可委派都能调），0 = 显式清空——两者语义不同，不能混成一个数
-  return raw === null || raw === undefined ? null : Number(raw);
-});
-const teamLeadBannerDismissedAgentId = ref<string>("");
-const showTeamLeadBanner = computed(() => {
-  if (!teamLeadAgent.value) return false;
-  return teamLeadAgentId.value !== teamLeadBannerDismissedAgentId.value;
-});
-
-/**
- * 当前智能体是否绑定了数据集（get_dataset_schema 的 metadata_dataset_ids）。
- *
- * 与上面知识库的 scope_gate 不同：这里没有「超出即拒绝」的开关，绑定只是可见范围的
- * 上限，所以只做信息提示，关闭状态仍按智能体记。
- */
-const datasetScopeBoundCount = computed(() => {
-  const count = (effectiveChatAgent.value as any)?.metadata_dataset_count;
-  return typeof count === "number" && count > 0 ? count : 0;
-});
-
-/** 按需收集输入框「优化表达」的轻量上下文（稳定函数引用，流式生成期零重渲染）。 */
-const getEmbedPolishContext = () => {
-  const agent: any = effectiveChatAgent.value;
-  const recent = (messages.value || [])
-    .filter(
-      (msg: any) =>
-        (msg?.role === "user" || msg?.role === "agent" || msg?.role === "assistant")
-        && !msg?.isGreeting
-        && !msg?.errorDetail
-        && String(msg?.content || "").trim(),
-    )
-    .slice(-6)
-    .map((msg: any) => ({
-      role: msg.role === "agent" ? "assistant" : msg.role,
-      content: String(msg.content || ""),
-    }));
-  const boundOnly = datasetScopeBoundCount.value > 0;
-  return {
-    messages: recent,
-    agentName: agent?.display_name || agent?.name || "",
-    agentDescription: agent?.description || "",
-    // 智能体已绑定数据集时，不把会被覆盖的会话手选数据集传进优化上下文
-    datasets: boundOnly
-      ? []
-      : (resourceScope.value.datasets || []).map((item: any) => item?.display_name || item?.name || "").filter(Boolean),
-    knowledgeBases: (resourceScope.value.knowledge_bases || []).map((item: any) => item?.name || "").filter(Boolean),
-    skills: (resourceScope.value.skills || []).map((item: any) => item?.name || "").filter(Boolean),
-    ignoreUnboundDatasets: boundOnly,
-  };
-};
-const datasetScopeAgentId = computed(() => String((effectiveChatAgent.value as any)?.id || ""));
-const datasetScopeAgentName = computed(() => {
-  const agent: any = effectiveChatAgent.value;
-  return String(agent?.display_name || agent?.name || "");
-});
-const datasetScopeDismissedAgentId = ref<string>("");
-const showDatasetScopeBanner = computed(() => {
-  if (datasetScopeBoundCount.value <= 0) return false;
-  return datasetScopeAgentId.value !== datasetScopeDismissedAgentId.value;
-});
-
-/**
- * 当前生效智能体的已发布版本是否允许在输入框手动切换模型。
- * 未选择智能体、无已发布版本或历史数据未配置该字段时一律按「允许」处理。
- */
-const manualModelSwitchAllowed = computed(() => effectiveChatAgent.value?.allow_model_switch !== false);
-/** 实际生效的模型覆盖：智能体版本禁止手动切换时忽略输入框遗留的覆盖值 */
-const effectiveOverrideModel = computed(() =>
-  manualModelSwitchAllowed.value ? (config.overrideModel || "") : "",
-);
 const chatInputRef = ref<any>(null);
 const userInput = ref("");
 // ---- 功能引导（EmbedChat Feature Tour） ----
@@ -2207,213 +1420,12 @@ onMounted(() => {
 onUnmounted(() => {
   if (tourBootTimer) window.clearTimeout(tourBootTimer);
 });
-const showWorkspaceDrawer = ref(false);
-const showMyArtifactsDrawer = ref(false);
-const myArtifactsInitialTab = ref<"files" | "reusable">("files");
-const selectedReusableResultId = ref<string | null>(null);
-const focusedReusableResultId = ref<string | null>(null);
-const focusedOutputTraceId = ref<string | null>(null);
-const reusedReusableResultId = ref<string | null>(null);
 const workspaceDrawerRef = ref<{ refreshDirectory: (path?: string) => Promise<void> } | null>(null);
 
-const readStoredBoolean = (key: string, defaultWhenUnset: boolean) => {
-  const stored = localStorage.getItem(key);
-  if (stored === "1") return true;
-  if (stored === "0") return false;
-  return defaultWhenUnset;
-};
-
-const workspaceKeepOpenOnSelect = ref(
-  readStoredBoolean(
-    "embed_workspace_keep_open",
-    typeof window !== "undefined" &&
-      !window.matchMedia("(max-width: 639px)").matches,
-  ),
-);
-watch(workspaceKeepOpenOnSelect, (val) => {
-  localStorage.setItem("embed_workspace_keep_open", val ? "1" : "0");
-});
-
-const workspacePinned = ref(
-  typeof window !== "undefined" &&
-    !window.matchMedia("(max-width: 639px)").matches &&
-    readStoredBoolean("embed_workspace_pinned", true),
-);
-watch(workspacePinned, (val) => {
-  // 窄屏下抽屉会强制取消钉住，属于临时状态，不覆盖桌面端的钉住偏好
-  if (window.matchMedia("(max-width: 639px)").matches) return;
-  localStorage.setItem("embed_workspace_pinned", val ? "1" : "0");
-});
-
-/** 桌面端打开工作空间时强制钉住；用户仍可手动取消钉住 */
-const openWorkspaceDrawer = () => {
-  if (!window.matchMedia("(max-width: 639px)").matches) {
-    workspacePinned.value = true;
-  }
-  showWorkspaceDrawer.value = true;
-};
-const toggleWorkspaceDrawer = () => {
-  if (showWorkspaceDrawer.value) {
-    showWorkspaceDrawer.value = false;
-    return;
-  }
-  openWorkspaceDrawer();
-};
-
-const toggleMyArtifactsDrawer = () => {
-  if (!showMyArtifactsDrawer.value) {
-    myArtifactsInitialTab.value = "files";
-    focusedReusableResultId.value = null;
-    focusedOutputTraceId.value = null;
-  }
-  showMyArtifactsDrawer.value = !showMyArtifactsDrawer.value;
-};
-
-const openReusableResults = (resultId?: string | null, traceId?: string | null, status?: string | null) => {
-  myArtifactsInitialTab.value = "reusable";
-  focusedReusableResultId.value = resultId || null;
-  focusedOutputTraceId.value = traceId || null;
-  reusedReusableResultId.value = status === "reused" && resultId ? resultId : null;
-  showMyArtifactsDrawer.value = true;
-};
-
-const openMessageArtifacts = (traceId?: string | null) => {
-  myArtifactsInitialTab.value = "files";
-  focusedReusableResultId.value = null;
-  focusedOutputTraceId.value = traceId || null;
-  reusedReusableResultId.value = null;
-  showMyArtifactsDrawer.value = true;
-};
-
-/**
- * 「我的产出」抽屉里的预览动作。
- *
- * 产物地址必须先用 resolveGeneratedFileHref 绑到当前页面 Host：跨站嵌入时
- * download_url 里是配置的 APP_PUBLIC_URL，当相对路径用会打到宿主域而 404。
- * 画布状态归 useWorkspaceCanvas，抽屉只 emit 意图。
- *
- * 画布是右侧钉住，所以预览成功后要收起抽屉（否则两者在同一侧互挤）；
- * 但**失败时不收**——取内容 404 或网络错误时保住抽屉，用户还能改点「下载」。
- */
-const previewArtifactInCanvas = async (item: { download_url: string; filename: string }) => {
-  const opened = await handleGeneratedFilePreview({
-    url: resolveGeneratedFileHref(item.download_url),
-    name: item.filename,
-  });
-  if (opened) showMyArtifactsDrawer.value = false;
-};
-
-/**
- * 消息正文里的产物链接预览。
- *
- * 与抽屉走**同一条链路**（`handleGeneratedFilePreview`：绑当前 Host → 按扩展名取内容或
- * 直接用 URL → 右侧钉住画布），差别只在于正文点击时抽屉没开，不需要收起。
- * 没有这条链路时，`.md`/`.txt`/`.json`/代码等文本类产物在正文里点击会直接下载，
- * 而同样的文件在抽屉里能预览 —— 行为不一致。
- */
-const previewGeneratedFileInCanvas = (payload: { url: string; name: string }) => {
-  void handleGeneratedFilePreview({
-    url: resolveGeneratedFileHref(payload.url),
-    name: payload.name,
-  });
-};
-
-const selectReusableResult = (result: { result_id: string; origin_name?: string }) => {
-  selectedReusableResultId.value = result.result_id;
-  focusedReusableResultId.value = result.result_id;
-  showMyArtifactsDrawer.value = false;
-  showToast(
-    `已选择${result.origin_name ? `「${result.origin_name}」` : "该结果"}，下一轮将优先复用`,
-    "success",
-  );
-};
-
-const showMemoryDrawer = ref(false);
-
-const memoryKeepOpenOnSelect = ref(
-  readStoredBoolean(
-    "embed_memory_keep_open",
-    typeof window !== "undefined" &&
-      !window.matchMedia("(max-width: 639px)").matches,
-  ),
-);
-watch(memoryKeepOpenOnSelect, (val) => {
-  localStorage.setItem("embed_memory_keep_open", val ? "1" : "0");
-});
-
-const memoryPinned = ref(
-  typeof window !== "undefined" &&
-    !window.matchMedia("(max-width: 639px)").matches &&
-    readStoredBoolean("embed_memory_pinned", false),
-);
-watch(memoryPinned, (val) => {
-  localStorage.setItem("embed_memory_pinned", val ? "1" : "0");
-});
-
-const attachedMemoryConversationIds = computed(() => {
-  const memFile = chatInputRef.value?.uploadedFiles?.find((f: any) => f.type === "memory");
-  return memFile?.url ? String(memFile.url) : "";
-});
-
-const showStatsModal = ref(false);
-const loadingStats = ref(false);
-const currentStats = ref<any[]>([]);
-/** 打开明细弹窗时对应消息的图片消耗，随 currentStats 一起切换。 */
-const currentImageUsage = ref<MessageImageUsage | null>(null);
-const expandedStats = ref<Record<string, boolean>>({});
-
-const toggleStatExpand = (callIndex: number) => {
-  expandedStats.value[callIndex] = !expandedStats.value[callIndex];
-};
-
-watch(showStatsModal, (newVal) => {
-  if (!newVal) {
-    expandedStats.value = {};
-  }
-});
-
-/** 知识库问答专家候选（capability 或名称命中） */
-const listKnowledgeExpertAgents = () => {
-  return allowedAgents.value.filter((a: any) => {
-    const capabilities = Array.isArray(a?.capabilities) ? a.capabilities : [];
-    if (capabilities.includes("knowledge_base")) return true;
-    const name = String(a?.name || "").toLowerCase();
-    const label = String(a?.display_name || "");
-    return (
-      name === "knowledge-base" ||
-      name.includes("knowledge") ||
-      label.includes("知识库")
-    );
-  });
-};
-
-/** 仅当恰好 1 个知识库智能体时返回，多个则不自动锁定 */
-const resolveKnowledgeExpertAgent = () => {
-  const matches = listKnowledgeExpertAgents();
-  return matches.length === 1 ? matches[0] : undefined;
-};
-
-const buildKnowledgeBaseAttachmentHint = (datasetIdLine: string) => {
-  const expert = resolveKnowledgeExpertAgent();
-  const expertHint = expert
-    ? `本次为知识库查询，须优先由知识库专家「${expert.display_name || expert.name}」处理（agent_name: ${expert.name}，agent_id: ${expert.id}）；自动路由时必须选择该专家，不得分发给 ChatBI、运维或其他专家。`
-    : `本次为知识库查询，须优先选择知识库专家（agent_name: knowledge-base）；自动路由时不得分发给 ChatBI、运维或其他专家。`;
-
-  return `${expertHint}\n\n【必须执行】${datasetIdLine}`;
-};
-
-const buildDatasetAttachmentHint = (datasetIdLine: string) => {
-  const expert = findUniqueDataQueryAgent();
-  const expertHint = expert
-    ? `本次为数据查询与分析，须优先由数据查询专家「${expert.display_name || expert.name}」（agent_name: ${expert.name}，agent_id: ${expert.id}）处理；自动路由时必须选择该专家，不得分发给主助手或其他专家。`
-    : `本次为数据查询与分析，须优先选择具有数据查询能力的专家智能体处理；自动路由时不得分发给其他无关专家。`;
-
-  return `${expertHint}\n\n【必须执行】${datasetIdLine}`;
-};
-
 const { appendAttachmentContext } = useChatAttachments({
-  buildKnowledgeBaseAttachmentHint,
-  buildDatasetAttachmentHint,
+  buildKnowledgeBaseAttachmentHint: (datasetIdLine) =>
+    buildKnowledgeBaseAttachmentHint(datasetIdLine),
+  buildDatasetAttachmentHint: (datasetIdLine) => buildDatasetAttachmentHint(datasetIdLine),
 });
 
 const handleSelectLocalFs = (payload: { type: 'local_file' | 'local_dir'; path: string; name: string; size: number; ext: string }) => {
@@ -2516,176 +1528,46 @@ const buildOutboundMessages = () => {
   });
 };
 
-const embedTraceId = ref("");
-const showEmbedTrace = ref(false);
-/**
- * 「查看完整输出」抽屉的状态与取数。
- *
- * 时间线里的工具输出受 `tool_log_display_max_chars` 限制（默认 4000 字符），超出的部分
- * 只存在于审计轨迹（`/api/v1/chat/logs/{trace_id}` 的 step.tool_output，上限 64KB）。
- * 匹配策略：优先在全量 steps 中按 `meta_info.tool_call_id` 精确匹配；老数据无该字段时
- * 再按 `tool_name` 过滤，有 `fullChars` 按长度差值最小挑，无 `fullChars` 降序取最长。
- */
-const decodeAuditPreviewText = (rawPreview: string): string => {
-  const preview = String(rawPreview || "");
-  // 后端 bound_audit_payload 对超 64KB 载荷使用 ensure_ascii=True 序列化，
-  // 字符串输出会变成 `{"raw": "\u4e2d\u6587\n...` 形态，直接展示可读性极差。
-  const rawPrefixMatch = preview.match(/^\{\s*"raw"\s*:\s*"/);
-  if (!rawPrefixMatch) {
-    // 非 {"raw": ...} 的 dict/list 截断预览也还原安全字符范围的 \uXXXX（跳过控制字符、引号与反斜杠），
-    // 让中文可直接阅读且不破坏 JSON 骨架。
-    return preview.replace(/\\u([0-9a-fA-F]{4})/g, (match, hex: string) => {
-      const code = parseInt(hex, 16);
-      if (code < 0x20 || code === 0x22 || code === 0x5c) return match;
-      return String.fromCharCode(code);
-    });
-  }
-  const body = preview.slice(rawPrefixMatch[0].length);
-  // 还原合法的 JSON 字符串转义（\uXXXX、\n、\r、\t、\"、\\），末尾不完整转义保持原样不报错
-  return body.replace(/\\(u[0-9a-fA-F]{4}|["\\/bfnrt])/g, (match, esc: string) => {
-    if (esc.startsWith("u")) {
-      return String.fromCharCode(parseInt(esc.slice(1), 16));
-    }
-    switch (esc) {
-      case "n": return "\n";
-      case "r": return "\r";
-      case "t": return "\t";
-      case "b": return "\b";
-      case "f": return "\f";
-      case '"': return '"';
-      case "\\": return "\\";
-      case "/": return "/";
-      default: return match;
-    }
-  });
-};
-
-const toolOutputDrawer = ref<{
-  show: boolean;
-  toolName: string;
-  toolCallId: string;
-  content: string;
-  fullChars: number;
-  loading: boolean;
-  auditTruncated: boolean;
-}>({
-  show: false,
-  toolName: "",
-  toolCallId: "",
-  content: "",
-  fullChars: 0,
-  loading: false,
-  auditTruncated: false,
+const {
+  embedTraceId,
+  showEmbedTrace,
+  openEmbedTrace,
+  toolOutputDrawer,
+  closeToolOutputDrawer,
+  openToolOutputDrawer,
+  canvasVisible,
+  canvasPinned,
+  canvasFromWorkspace,
+  canvasData,
+  handleWorkspaceFilePreview,
+  handleGeneratedFilePreview,
+  handleOpenCanvas,
+  closeCanvas,
+  resolveFileUrl,
+  userWorkspaceRoot,
+  handleWorkspaceRootChange,
+  handleAnalyzeDiff,
+  handleAnalyzeCodeOutput,
+  handlePreviewImageUrl,
+  canPreviewFile,
+  handlePreviewFile,
+  citationPopover,
+  closeCitationPopover,
+  openCitationPopover,
+  handleShowCitation,
+  ragPreviewVisible,
+  ragPreviewDocName,
+  ragPreviewPageNo,
+  ragPreviewContent,
+  ragPreviewFileUrl,
+  handleViewOriginal,
+  resetEmbedCitationsForIdentityChange,
+} = useEmbedCitationsAndPreview({
+  getConversationId: () => conversationId.value,
+  getIsMobile: () => isMobile.value,
+  showToast,
+  sendMessage: (overrides) => sendMessage(overrides),
 });
-
-/**
- * 请求代次：连续点开两个工具时，先发的请求可能后到。只让最后一次点击的响应落地，
- * 否则会出现「点了 B 却显示 A 的输出」——比加载失败更难察觉。
- */
-let toolOutputRequestSeq = 0;
-
-const closeToolOutputDrawer = () => {
-  toolOutputRequestSeq += 1;
-  toolOutputDrawer.value = { ...toolOutputDrawer.value, show: false };
-};
-
-const openToolOutputDrawer = async (
-  msg: any,
-  payload: { toolName: string; toolCallId: string; fullChars: number },
-) => {
-  toolOutputDrawer.value = {
-    show: true,
-    toolName: payload?.toolName || "",
-    toolCallId: payload?.toolCallId || "",
-    content: "",
-    fullChars: Number(payload?.fullChars || 0),
-    loading: true,
-    auditTruncated: false,
-  };
-  toolOutputRequestSeq += 1;
-  const requestSeq = toolOutputRequestSeq;
-  const traceId = String(msg?.trace_id || msg?.traceId || "").trim();
-  if (!traceId) {
-    toolOutputDrawer.value = { ...toolOutputDrawer.value, loading: false };
-    return;
-  }
-  try {
-    const res = await axios.get(`/api/v1/chat/logs/${encodeURIComponent(traceId)}`);
-    const steps: any[] = res.data?.data?.steps || [];
-    const wanted = String(payload?.toolName || "").trim();
-    const wantedCallId = String(payload?.toolCallId || "").trim();
-    const targetFullChars = Number(payload?.fullChars || 0);
-    // 1. 先在全量带输出的步骤里按 tool_call_id 精确匹配（不被 tool_name 缺失卡死）；
-    const exactMatch = wantedCallId
-      ? steps.find(
-          (step) =>
-            step?.tool_output &&
-            String(step?.meta_info?.tool_call_id || "") === wantedCallId,
-        )
-      : undefined;
-    // 2. 老数据无 tool_call_id 时按 tool_name 过滤：
-    //    有 fullChars 按与原文字符数最接近排；无 fullChars（0）时降序取最长，避免挑出最短的成功回执。
-    const candidates = exactMatch
-      ? []
-      : steps.filter(
-          (step) =>
-            Boolean(wanted) &&
-            String(step?.tool_name || "") === wanted &&
-            step?.tool_output,
-        );
-    const pick =
-      exactMatch ??
-      (targetFullChars > 0
-        ? [...candidates].sort(
-            (a, b) =>
-              Math.abs(JSON.stringify(a.tool_output).length - targetFullChars) -
-              Math.abs(JSON.stringify(b.tool_output).length - targetFullChars),
-          )[0]
-        : [...candidates].sort(
-            (a, b) => JSON.stringify(b.tool_output).length - JSON.stringify(a.tool_output).length,
-          )[0]);
-    let content = "";
-    let auditTruncated = false;
-    if (pick) {
-      const out: any = pick.tool_output;
-      // 审计载荷有两种形态（见 audit_payload.bound_audit_payload）：
-      //   未被裁剪 → 原样的字符串/对象；被裁剪 → {__audit_trace, preview}。
-      // 后者的 preview 是被切过的 JSON 文本，对 {"raw": "..."} 形态做轻量还原并如实标注截断。
-      if (out && typeof out === "object" && out.__audit_trace) {
-        content = decodeAuditPreviewText(String(out.preview || ""));
-        auditTruncated = Boolean(out.__audit_trace.truncated);
-      } else if (typeof out === "string") {
-        content = out;
-      } else if (out && typeof out.raw === "string") {
-        // 后端落库时把字符串输出统一包成 {"raw": "..."}（便于审计列保持 JSON 类型）：
-        // 不解包的话用户看到的是转义后的 {"raw": "line1\nline2"}，换行全成字面量。
-        content = out.raw;
-      } else if (out && typeof out.text === "string") {
-        content = out.text;
-      } else if (out !== undefined && out !== null) {
-        content = JSON.stringify(out, null, 2);
-      }
-    }
-    if (requestSeq !== toolOutputRequestSeq) return;
-    toolOutputDrawer.value = {
-      ...toolOutputDrawer.value,
-      toolName: toolOutputDrawer.value.toolName || String(pick?.tool_name || ""),
-      content,
-      auditTruncated,
-      loading: false,
-    };
-  } catch (err) {
-    // 取不到就如实说明（抽屉里有兜底文案），不要假装完整
-    console.warn("Failed to load full tool output", err);
-    if (requestSeq !== toolOutputRequestSeq) return;
-    toolOutputDrawer.value = { ...toolOutputDrawer.value, loading: false };
-  }
-};
-
-const openEmbedTrace = (traceId: string) => {
-  embedTraceId.value = traceId;
-  showEmbedTrace.value = true;
-};
 // @conversation-scoped: isProcessing
 const isProcessing = ref(false);
 /**
@@ -3083,7 +1965,7 @@ const config = reactive({
   groundingBlockMode: "strict_buffer" as "strict_buffer" | "stream_with_retraction",
   expandThoughts: true, // 思考过程默认展示开关（旧字段：链路级展开，密度三档会同步它）
   reasoningDensity: "standard" as "detailed" | "standard" | "compact" | "off", // 思考密度：详细 / 标准 / 精简 / 关闭
-  markdownTheme: "default" as "default" | "minimal" | "academic" | "apple" | "warm" | "compact",
+  markdownTheme: "default" as MarkdownTheme,
   hideMessageBorder: true,
   /** 隐藏聊天头像开关：关掉后气泡吃掉头像占的左右各 40px，用于显示更多内容 */
   hideChatAvatar: false,
@@ -3092,371 +1974,210 @@ const config = reactive({
   /** 生成中跑道动画开关（可在设置面板中切换，localStorage 持久化） */
   showGeneratingAnimation: true,
 });
-type BrowserApprovalMode = "guarded" | "autopilot";
-const browserPanelVisible = ref(false);
-const browserSessionId = ref<string | null>(null);
-/**
- * 浏览器会话空闲快照（与沙箱那套同名字段，复用 utils/sandboxIdle 的文案）。
- *
- * 面板只负责展示：倒计时由面板按「快照 + 抓取时刻」本地推进，这里负责在打开、
- * 续期、以及面板可见期间定时回源校准。
- */
-const browserIdleSnapshot = ref<Record<string, unknown> | null>(null);
-const browserIdleCapturedAt = ref(0);
-let browserIdleRefreshTimer: ReturnType<typeof setInterval> | null = null;
-
-const applyBrowserIdleSnapshot = (data: unknown) => {
-  if (!data || typeof data !== 'object') return;
-  const payload = data as Record<string, unknown>;
-  const known = typeof payload.idle_seconds === 'number' || typeof payload.idle_seconds_left === 'number';
-  browserIdleSnapshot.value = known ? payload : null;
-  browserIdleCapturedAt.value = Date.now();
+const {
+  browserPanelVisible,
+  browserSessionId,
+  browserIdleSnapshot,
+  browserIdleCapturedAt,
+  browserViewerToken,
+  browserApprovalMode,
+  browserPinned,
+  browserPanelOpening,
+  browserEnvironmentError,
+  browserRefreshSignal,
+  webPreviewVisible,
+  webPreviewUrl,
+  stopBrowserIdleRefresh,
+  startBrowserIdleRefresh,
+  refreshBrowserIdle,
+  keepBrowserActive,
+  attachBrowserSession,
+  openBrowserPanel,
+  handleOpenWebPreviewUrl,
+  closeWebPreviewPanel,
+  handleBrowserCropAskAi,
+  closeBrowserPanel,
+  closeBrowserSession,
+  toggleBrowserPanel,
+  updateBrowserApprovalMode,
+  getBrowserOpenGeneration,
+  resetBrowserPanelForIdentityChange,
+} = useEmbedBrowserPanel({
+  config,
+  userInput,
+  chatInputRef,
+  getConversationId: () => conversationId.value,
+  getHasPermission: () => hasPermission.value,
+  getAccountInfo: () => accountInfo.value,
+  getCurrentUser: () => currentUser.value,
+  embedAuthHeaders: () => embedAuthHeaders(),
+  showToast,
+});
+const normalizeEmbedInstanceId = (value: unknown): string => {
+  const normalized = String(value ?? "").trim();
+  return normalized;
 };
 
-const stopBrowserIdleRefresh = () => {
-  if (browserIdleRefreshTimer) {
-    clearInterval(browserIdleRefreshTimer);
-    browserIdleRefreshTimer = null;
-  }
-};
-
-const refreshBrowserIdle = async () => {
-  const sessionId = browserSessionId.value;
-  if (!sessionId || document.hidden || isAuthExpired() || !hasValidAuthCredentials()) return;
-  try {
-    const response = await axios.get(
-      `/api/v1/chat/browser/sessions/${encodeURIComponent(sessionId)}`,
-      { headers: embedAuthHeaders() },
-    );
-    applyBrowserIdleSnapshot(response.data);
-  } catch (error: any) {
-    if (isAuthError(error)) {
-      stopBrowserIdleRefresh();
-      return;
-    }
-    // 空闲计时拿不到不影响使用：面板退回「已连接，可人工接管」并可点重试。
-    // 但仍要留痕——此处一度静默，导致「有时有倒计时、有时没有」没法定位。
-    console.debug?.('[browser] 空闲计时拉取失败', error?.response?.status ?? error);
-  }
-};
-
-/** 「保持活跃」：只刷新服务端空闲计时，不执行任何页面动作 */
-const keepBrowserActive = async () => {
-  const sessionId = browserSessionId.value;
-  if (!sessionId) return;
-  try {
-    const response = await axios.post(
-      `/api/v1/chat/browser/sessions/${encodeURIComponent(sessionId)}/touch`,
-      {},
-      { headers: embedAuthHeaders() },
-    );
-    applyBrowserIdleSnapshot(response.data);
-    showToast('已保持活跃：空闲计时重新开始', 'success');
-  } catch (error: any) {
-    const detail = error?.response?.data?.detail;
-    showToast(
-      typeof detail === 'string' ? detail : String(detail?.message || '保持活跃失败，请稍后再试'),
-      'error',
-    );
-  }
-};
-
-const BROWSER_IDLE_REFRESH_INTERVAL_MS = 60_000;
-
-/**
- * 面板可见期间每 60 秒回源校准一次空闲快照。
- *
- * 为什么需要：倒计时靠本地时钟推进，用户挂着面板半小时会和真实值漂移；而「会话到底被
- * 回收了没有」也只有回源才知道（清理是服务端 60 秒一轮的巡检）。
- */
-// 同时盯 visible 与 sessionId：AI 调 browser_open 自动弹面板时，面板先可见、会话 id 后到，
-// 只盯 visible 会漏掉这一路（用户表现为「有时有倒计时、有时没有」）。
-watch(
-  () => [browserPanelVisible.value, browserSessionId.value] as const,
-  ([visible, sessionId]) => {
-    stopBrowserIdleRefresh();
-    if (!visible || !sessionId) {
-      browserIdleSnapshot.value = null;
-      return;
-    }
-    startBrowserIdleRefresh();
+const {
+  thinkingEnableOverride,
+  reasoningEffortOverride,
+  temperatureOverride,
+  imageSizeOverride,
+  urlPinnedAgentKey,
+  integrationAgentLockId,
+  pinnedAgentId,
+  urlAgentAccessError,
+  isRoutingSettingsLocked,
+  applyIntegrationAgentLock,
+  pinnedAgentScope,
+  allowedAgents,
+  msgAvatarSrc,
+  isGeneralAgentMessage,
+  currentExpertAgent,
+  effectiveEmbedChatAgentId,
+  hideEmbedLikeDislike,
+  effectiveChatAgent,
+  handleManageModelIssue,
+  scopeBoundOnlyAgent,
+  scopeBoundAgentId,
+  scopeBoundAgentName,
+  scopeBoundBoundCount,
+  scopeBoundDismissedAgentId,
+  showScopeBoundBanner,
+  teamLeadAgentId,
+  teamLeadName,
+  teamLeadMemberCount,
+  teamLeadBannerDismissedAgentId,
+  showTeamLeadBanner,
+  datasetScopeBoundCount,
+  getEmbedPolishContext,
+  datasetScopeAgentId,
+  datasetScopeAgentName,
+  datasetScopeDismissedAgentId,
+  showDatasetScopeBanner,
+  manualModelSwitchAllowed,
+  effectiveOverrideModel,
+  headerExpertLabel,
+  historyPinnedAgentName,
+  agentHasCapability,
+  resolveUrlPinnedAgent,
+  configStorageKey,
+  readConfigValue,
+  saveRoutingSettings,
+  savedRoutingPreference,
+  chatModelSwitch,
+  chatInputModelOptions,
+  clearLocalModelOverride,
+  handleEmbedModelSelection,
+  resetEmbedThinkingOverrides,
+  conversationRoutingRestored,
+  loadConversationRouting,
+  saveConversationRouting,
+  switchToAuto,
+  switchToExpert,
+  onModeChange,
+  fetchUserPortalPreferences,
+  hasFetchedAgents,
+  isLoadingAgents,
+  fetchAllowedAgents,
+  invalidateAgentDirectoryRequests,
+  bindRoutingAgentWatchers,
+  handleSwitchMode,
+  hasDataQueryAgent,
+  forceDataQueryAgentOnce,
+  resolvePreferredDataQueryAgentId,
+  armDataQueryAgentForFollowup,
+  handleChatBIContinueSelect,
+  buildKnowledgeBaseAttachmentHint,
+  buildDatasetAttachmentHint,
+  fetchModels,
+  refreshChatModelAndAgentHealth,
+} = useEmbedRoutingAndAgents({
+  config,
+  messages,
+  getConversationId: () => conversationId.value,
+  getResourceScope: () => resourceScope.value,
+  embedAuthHeaders: () => embedAuthHeaders(),
+  normalizeEmbedInstanceId,
+  showToast,
+  router,
+  getHistorySidebarRestored: () => historySidebarRestored,
+  setHistorySidebarRestored: (val) => {
+    historySidebarRestored = val;
   },
-);
-
-/**
- * 启动/重建浏览器空闲计时轮询。认证恢复时需要独立调用：watch 只盯 visible 与 sessionId，
- * 这两个值在令牌过期前后不变，不主动重建就会一直停在 401 时被停掉的状态。
- */
-function startBrowserIdleRefresh() {
-  stopBrowserIdleRefresh();
-  if (!browserPanelVisible.value || !browserSessionId.value) return;
-  if (document.hidden || isAuthExpired()) return;
-  void refreshBrowserIdle();
-  browserIdleRefreshTimer = setInterval(() => {
-    if (isAuthExpired()) {
-      stopBrowserIdleRefresh();
-      return;
-    }
-    if (document.hidden) return;
-    void refreshBrowserIdle();
-  }, BROWSER_IDLE_REFRESH_INTERVAL_MS);
-}
-
-onUnmounted(() => {
-  stopBrowserIdleRefresh();
+  restoreHistorySidebarPreference: () => restoreHistorySidebarPreference(),
+  loadWelcomeCards: (agentId) => loadWelcomeCards(agentId),
+  loadWorkbenchHome: () => loadWorkbenchHome(),
+  fetchSlashCommands: () => fetchSlashCommands(),
+  invalidateResourceOptionsOnAgentChange: () => invalidateResourceOptionsOnAgentChange(),
+  prefetchPortalNavigationIfEligible: () => prefetchPortalNavigationIfEligible(),
+  onQuickQuestion: (query) => handleQuickQuestion(query),
 });
 
-const browserViewerToken = ref<string | null>(null);
-const browserApprovalMode = ref<BrowserApprovalMode>("autopilot");
-const browserPinned = ref(true);
-const browserPanelOpening = ref(false);
-const browserEnvironmentError = ref<string | null>(null);
-const browserRefreshSignal = ref(0);
-const webPreviewVisible = ref(false);
-const webPreviewUrl = ref<string | null>(null);
-let browserOpenGeneration = 0;
-let browserAttachSeq = 0;
-let attachingBrowserSession: {
-  id: number;
-  sessionId: string;
-  generation: number | undefined;
-  promise: Promise<boolean>;
-} | null = null;
+const {
+  showCommandMenu,
+  effectiveSlashCommands,
+  fetchSlashCommands,
+  invalidateSlashCommandsRequests,
+  showAddModal,
+  newCommand,
+  addCommand,
+  showDeleteCommandModal,
+  commandToDelete,
+  confirmDeleteCommand,
+  executeDeleteCommand,
+  handleReorderCommands,
+  showShortcutsHint,
+  dismissShortcutsHint,
+  toggleShortcuts,
+  handleHeaderShortcutsClick,
+  handleSystemCommand,
+} = useEmbedSlashCommands({
+  config,
+  userInput,
+  messages,
+  allowedAgents,
+  isRoutingSettingsLocked,
+  agentHasCapability,
+  getCurrentUser: () => currentUser.value,
+  getConversationId: () => conversationId.value,
+  getIsMobile: () => isMobile.value,
+  getChatInputRef: () => chatInputRef.value,
+  isEmbedUnmounted: () => embedUnmounted,
+  showToast,
+  saveRoutingSettings,
+  switchToAuto,
+  switchToExpert,
+  getShowHistorySidebar: () => showHistorySidebar.value,
+  setShowHistorySidebar: (val) => {
+    showHistorySidebar.value = val;
+  },
+  setShowSettings: (val) => {
+    showSettings.value = val;
+  },
+  getShowPortalDrawer: () => showPortalDrawer.value,
+  openPortalDrawer: () => openPortalDrawer(),
+  closePortalDrawer: () => closePortalDrawer(),
+  getShowKnowledgePortal: () => showKnowledgePortal.value,
+  openKnowledgePortal: () => openKnowledgePortal(),
+  closeKnowledgePortal: () => closeKnowledgePortal(),
+  toggleWorkspaceDrawer: () => toggleWorkspaceDrawer(),
+  toggleMyArtifactsDrawer: () => toggleMyArtifactsDrawer(),
+  refreshQuota: () => refreshQuota(),
+  getQuotaStatus: () => quotaStatus.value,
+  setAutoScrollEnabled: (val) => {
+    autoScrollEnabled.value = val;
+  },
+  scrollToBottom: (force) => scrollToBottom(force),
+  manualCompactEmbedContext: () => manualCompactEmbedContext(),
+  startNewConversation: () => startNewConversation(),
+  resetConversationScopedState: () => resetConversationScopedState(),
+  generateNewConversation: () => generateNewConversation(),
+  settleInitialScroll: () => settleInitialScroll(),
+  postMessageToHost: (payload) => postMessageToHost(payload),
+  openResourceScopeModal: () => openResourceScopeModal(),
+});
 
-const hasValidAuthCredentials = (): boolean => {
-  return Boolean(config.token || hasPermission.value || accountInfo.value || currentUser.value);
-};
-
-const attachBrowserSession = async (
-  sessionId: string,
-  approvalMode?: string,
-  openingGeneration?: number,
-): Promise<boolean> => {
-  if (!sessionId) return false;
-  // 同会话幂等守卫：browser_open 提前推流 + 工具返回兜底推送会连续到达两次 browser_session，
-  // 已附着且面板可见时直接复用当前 WebSocket 连接，不再重申 viewer-token 造成闪断重连。
-  if (
-    browserSessionId.value === sessionId &&
-    browserViewerToken.value &&
-    browserPanelVisible.value
-  ) {
-    if (approvalMode === "guarded" || approvalMode === "autopilot") {
-      browserApprovalMode.value = approvalMode;
-    }
-    browserPinned.value = true;
-    return true;
-  }
-  if (
-    attachingBrowserSession &&
-    attachingBrowserSession.sessionId === sessionId &&
-    attachingBrowserSession.generation === openingGeneration
-  ) {
-    return attachingBrowserSession.promise;
-  }
-  if (!hasValidAuthCredentials()) {
-    showToast("浏览器需要有效的登录凭证", "warning");
-    return false;
-  }
-  const attachId = ++browserAttachSeq;
-  const runAttach = (async (): Promise<boolean> => {
-    try {
-      const tokenResponse = await axios.post(
-        `/api/v1/chat/browser/sessions/${encodeURIComponent(sessionId)}/viewer-token`,
-        {},
-        { headers: embedAuthHeaders() },
-      );
-      if (openingGeneration !== undefined && openingGeneration !== browserOpenGeneration) return false;
-      browserSessionId.value = sessionId;
-      browserViewerToken.value = tokenResponse.data.token;
-      browserApprovalMode.value = approvalMode === "guarded" ? "guarded" : "autopilot";
-      browserPinned.value = true;
-      browserPanelVisible.value = true;
-      void refreshBrowserIdle();
-      return true;
-    } catch (error: any) {
-      if (openingGeneration !== undefined && openingGeneration !== browserOpenGeneration) return false;
-      const detail = String(error?.response?.data?.detail || "");
-      // 只有后端显式标记"环境未就绪"（或详情里明确是 Playwright/Chromium 缺失）才展示安装引导：
-      // 普通 503（启动失败、人工接管冲突等）必须按真实原因提示，不能一律甩安装步骤
-      const isEnvironmentFailure =
-        String(error?.response?.headers?.['x-browser-error'] || '') === 'environment_not_ready' ||
-        /playwright|chromium|install-deps|运行环境未就绪/i.test(detail);
-      if (isEnvironmentFailure) {
-        browserEnvironmentError.value = detail || "服务端浏览器环境未就绪，请检查 Playwright/Chromium 安装状态";
-        browserPanelVisible.value = true;
-      } else {
-        showToast(detail || "连接服务端浏览器失败", "error");
-      }
-      return false;
-    } finally {
-      if (attachingBrowserSession?.id === attachId) {
-        attachingBrowserSession = null;
-      }
-    }
-  })();
-  attachingBrowserSession = {
-    id: attachId,
-    sessionId,
-    generation: openingGeneration,
-    promise: runAttach,
-  };
-  return runAttach;
-};
-
-// 409（AI 正在自动解算验证码）属于「几秒后自愈」的忙碌冲突：自动重开面板，不必让用户
-// 手动再点一次。重试上限用尽后清零计数，保证用户下次手动点击仍能获得完整重试机会。
-const BROWSER_OPEN_CONFLICT_MAX_RETRIES = 2;
-const BROWSER_OPEN_CONFLICT_RETRY_DELAY_MS = 3000;
-let browserOpenConflictRetries = 0;
-
-const openBrowserPanel = async () => {
-  if (browserPanelOpening.value) return;
-  if (browserSessionId.value && browserViewerToken.value) {
-    browserPanelVisible.value = true;
-    void refreshBrowserIdle();
-    return;
-  }
-  if (!hasValidAuthCredentials()) {
-    showToast("浏览器需要有效的登录凭证", "warning");
-    return;
-  }
-  const generation = ++browserOpenGeneration;
-  browserPanelOpening.value = true;
-  browserPanelVisible.value = true;
-  browserEnvironmentError.value = null;
-  try {
-    const sessionResponse = await axios.post(
-      "/api/v1/chat/browser/sessions/open",
-      { url: "https://www.baidu.com/", conversation_id: conversationId.value || undefined },
-      { headers: embedAuthHeaders() },
-    );
-    if (generation !== browserOpenGeneration) return;
-    const session = sessionResponse.data;
-    browserEnvironmentError.value = null;
-    browserOpenConflictRetries = 0;
-    const attached = await attachBrowserSession(session.id, session.approval_mode, generation);
-    if (!attached && generation === browserOpenGeneration) browserPanelVisible.value = false;
-  } catch (error: any) {
-    if (generation !== browserOpenGeneration) return;
-    const detail = String(error?.response?.data?.detail || "");
-    const status = Number(error?.response?.status || 0);
-    // 409 = AI 正在解算验证码、其他操作短暂让行（唯一来源，见后端注释）。它属于
-    // 「几秒后自愈」的忙碌冲突，且此时面板没打开、用户也没有可点的释放按钮，
-    // 所以自动等几秒重开；超过重试上限才按普通失败提示。
-    if (status === 409 && browserOpenConflictRetries < BROWSER_OPEN_CONFLICT_MAX_RETRIES) {
-      browserOpenConflictRetries += 1;
-      browserPanelOpening.value = false;
-      showToast(
-        detail || `AI 正在识别验证码，${BROWSER_OPEN_CONFLICT_RETRY_DELAY_MS / 1000} 秒后自动重试…`,
-        "warning",
-      );
-      window.setTimeout(() => {
-        void openBrowserPanel();
-      }, BROWSER_OPEN_CONFLICT_RETRY_DELAY_MS);
-      return;
-    }
-    // 重试用尽：清零计数，保证用户下次手动打开仍有完整的自动重试机会
-    browserOpenConflictRetries = 0;
-    // 只有后端显式标记"环境未就绪"（或详情里明确是 Playwright/Chromium 缺失）才展示安装引导：
-    // 普通 503（启动失败、人工接管冲突等）必须按真实原因提示，不能一律甩安装步骤
-    const isEnvironmentFailure =
-      String(error?.response?.headers?.['x-browser-error'] || '') === 'environment_not_ready' ||
-      /playwright|chromium|install-deps|运行环境未就绪/i.test(detail);
-    if (isEnvironmentFailure) {
-      browserEnvironmentError.value = detail || "服务端浏览器环境未就绪，请检查 Playwright/Chromium 安装状态";
-      browserPanelVisible.value = true;
-    } else {
-      browserPanelVisible.value = false;
-      showToast(detail || "打开服务端浏览器失败", "error");
-    }
-  } finally {
-    if (generation === browserOpenGeneration) browserPanelOpening.value = false;
-  }
-};
-
-const handleOpenWebPreviewUrl = (url: string) => {
-  if (!isBrowserOpenableUrl(url)) return;
-  browserPanelVisible.value = false;
-  webPreviewUrl.value = url;
-  webPreviewVisible.value = true;
-};
-
-const closeWebPreviewPanel = () => {
-  webPreviewVisible.value = false;
-  webPreviewUrl.value = null;
-};
-
-const handleBrowserCropAskAi = async ({ image, question }: { image: string; question: string }) => {
-  userInput.value = question;
-  if (image && chatInputRef.value?.addBase64Image) {
-    await chatInputRef.value.addBase64Image(image, `browser_crop_${Date.now()}.png`);
-  }
-  showToast("已自动将截图附加至提问框并填入问题，可直接发送", "success");
-  nextTick(() => {
-    chatInputRef.value?.focus?.();
-  });
-};
-
-const closeBrowserPanel = () => {
-  browserOpenGeneration += 1;
-  browserPanelOpening.value = false;
-  browserPanelVisible.value = false;
-};
-
-const closeBrowserSession = async (destroyProfile: boolean = false) => {
-  const sessionId = browserSessionId.value;
-  if (!sessionId || typeof window === "undefined") return;
-  browserOpenGeneration += 1;
-  browserPanelOpening.value = false;
-  try {
-    await axios.delete(
-      `/api/v1/chat/browser/sessions/${encodeURIComponent(sessionId)}?destroy_profile=${destroyProfile ? "true" : "false"}`,
-      { headers: embedAuthHeaders() },
-    );
-    browserPanelVisible.value = false;
-    browserSessionId.value = null;
-    browserViewerToken.value = null;
-    browserIdleSnapshot.value = null;
-    browserIdleCapturedAt.value = 0;
-    if (destroyProfile) {
-      showToast("浏览器会话已结束，重置登录与本地缓存成功", "success");
-    } else {
-      showToast("浏览器会话已结束，Profile 和 Cookie 已保留", "success");
-    }
-  } catch (error: any) {
-    showToast(error?.response?.data?.detail || "结束浏览器会话失败", "error");
-  }
-};
-
-const toggleBrowserPanel = () => {
-  if (browserPanelVisible.value) {
-    closeBrowserPanel();
-  } else {
-    void openBrowserPanel();
-  }
-};
-
-const updateBrowserApprovalMode = async (mode: BrowserApprovalMode) => {
-  if (!browserSessionId.value) return;
-  const previous = browserApprovalMode.value;
-  browserApprovalMode.value = mode;
-  try {
-    await axios.put(
-      `/api/v1/chat/browser/sessions/${encodeURIComponent(browserSessionId.value)}/policy`,
-      { approval_mode: mode },
-      { headers: embedAuthHeaders() },
-    );
-  } catch (error: any) {
-    browserApprovalMode.value = previous;
-    showToast(error?.response?.data?.detail || "切换浏览器动作模式失败", "error");
-  }
-};
-const thinkingEnableOverride = ref<boolean | null>(null);
-const reasoningEffortOverride = ref<ReasoningEffort | null>(null);
-const temperatureOverride = ref<number | null>(null);
-/** 输入框「图像参数」里选的出图尺寸（白名单原值）。它不进正文，随 execution_options 下发，
- *  由 generate_image 在调用时锁定尺寸；null = 不指定，用后台默认尺寸。 */
-const imageSizeOverride = ref<string | null>(null);
 const portalInboxRef = ref<{ open: () => void | Promise<void> } | null>(null);
 const {
   welcomeCards,
@@ -3488,344 +2209,6 @@ const {
   },
   onQuickQuestion: (question, mode) => handleQuickQuestion(question, mode),
 });
-
-/** URL ?agent_id= 深链锁定：禁止切换专家 / 自动路由 / @提及 */
-const urlPinnedAgentKey = ref("");
-/** 集成方指定的 agent_id：URL、INIT_CONFIG、Ticket 均使用同一实例锁定状态。 */
-const integrationAgentLockId = ref("");
-const pinnedAgent = ref<any | null>(null);
-const pinnedAgentId = ref("");
-const pinnedAgentCapabilities = ref<string[]>([]);
-const urlAgentAccessError = ref<UrlAgentAccessErrorView | null>(null);
-const isUrlAgentPinned = computed(
-  () => Boolean(urlPinnedAgentKey.value) && !urlAgentAccessError.value && Boolean(pinnedAgentId.value),
-);
-const isRoutingSettingsLocked = computed(
-  () => Boolean(integrationAgentLockId.value) && !urlAgentAccessError.value,
-);
-const applyIntegrationAgentLock = (agentId: string) => {
-  const normalizedAgentId = String(agentId || "").trim();
-  if (!normalizedAgentId) return;
-  integrationAgentLockId.value = normalizedAgentId;
-  config.agentId = normalizedAgentId;
-  config.expertAgentId = normalizedAgentId;
-  config.routingMode = "expert";
-  config.overrideAgentId = "";
-};
-const pinnedAgentLabel = computed(() => {
-  const agent = pinnedAgent.value;
-  return String(agent?.display_name || agent?.name || urlPinnedAgentKey.value || "").trim();
-});
-/** 专家模式（URL 锁定或手动选定）时左上角展示名 */
-const headerExpertLabel = computed(() => {
-  if (isUrlAgentPinned.value && pinnedAgentLabel.value) {
-    return pinnedAgentLabel.value;
-  }
-  if (config.routingMode === "expert" && config.expertAgentId) {
-    const agent = currentExpertAgent.value;
-    return String(agent?.display_name || agent?.name || config.expertAgentId || "").trim();
-  }
-  return "";
-});
-/**
- * 历史侧栏顶部「已锁定智能体」提示用的名称。
- *
- * 锁定后历史列表被后端按该智能体限定，侧栏必须把这件事说出来，否则用户会以为
- * 「历史怎么少了」；同时筛选面板里的智能体选择会被隐藏。
- */
-const historyPinnedAgentName = computed(() => {
-  if (!pinnedAgentScope()) return "";
-  const label = String(pinnedAgentLabel.value || "").trim();
-  // resolveUrlPinnedAgent 成功后 pinnedAgentLabel 就是 display_name；只剩 URL slug 时
-  // 说明宿主场景（没有 pinnedAgent 对象），从已加载的智能体列表按锁定 id 反查。
-  if (label && label !== String(urlPinnedAgentKey.value || "").trim()) return label;
-  const locked = (allowedAgents.value || []).find(
-    (agent: any) => String(agent?.id || "") === integrationAgentLockId.value,
-  );
-  return String(
-    locked?.display_name || locked?.name || label || integrationAgentLockId.value || "",
-  ).trim();
-});
-const agentHasCapability = (cap: string) => {
-  const lockedAgent = allowedAgents.value.find(
-    (agent: any) => String(agent?.id || "") === integrationAgentLockId.value,
-  );
-  const caps = pinnedAgentCapabilities.value.length
-    ? pinnedAgentCapabilities.value
-    : (Array.isArray(lockedAgent?.capabilities) ? lockedAgent.capabilities : []);
-  if (!Array.isArray(caps) || caps.length === 0) return false;
-  return caps.includes(cap);
-};
-const effectiveSlashCommands = computed(() => {
-  const list = slashCommands.value || [];
-  if (!isRoutingSettingsLocked.value) return list;
-  return list.filter((cmd: any) => {
-    if (cmd.id === DATASET_PORTAL_SYSTEM_COMMAND_ID) {
-      return agentHasCapability("data_query");
-    }
-    if (cmd.id === KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID) {
-      return agentHasCapability("knowledge_base") && !cmd.disabled;
-    }
-    return true;
-  });
-});
-
-const resolveUrlPinnedAgent = async (): Promise<boolean> => {
-  const key = String(urlPinnedAgentKey.value || "").trim();
-  if (!key) {
-    urlAgentAccessError.value = null;
-    pinnedAgent.value = null;
-    pinnedAgentId.value = "";
-    pinnedAgentCapabilities.value = [];
-    return true;
-  }
-  try {
-    const res = await axios.get(`/api/portal/agents/${encodeURIComponent(key)}/embed-access`);
-    const agent = res.data;
-    pinnedAgent.value = agent;
-    pinnedAgentId.value = String(agent?.id || "");
-    pinnedAgentCapabilities.value = Array.isArray(agent?.capabilities) ? agent.capabilities : [];
-    urlAgentAccessError.value = null;
-    config.agentId = pinnedAgentId.value || key;
-    void loadWelcomeCards(config.agentId);
-    applyIntegrationAgentLock(pinnedAgentId.value || key);
-    return true;
-  } catch (e: any) {
-    const status = e?.response?.status;
-    const body = e?.response?.data || {};
-    const detailObj = (body.data && typeof body.data === "object")
-      ? body.data
-      : (body.detail && typeof body.detail === "object" ? body.detail : null);
-    const code = detailObj?.code === "AGENT_FORBIDDEN" || status === 403
-      ? "AGENT_FORBIDDEN"
-      : "AGENT_NOT_FOUND";
-    urlAgentAccessError.value = {
-      code,
-      message: String(
-        detailObj?.message
-        || body.message
-        || (code === "AGENT_FORBIDDEN" ? "无权使用该智能体" : "智能体不存在或已停用")
-      ),
-      agentKey: key,
-      displayName: detailObj?.display_name || detailObj?.agent_name || undefined,
-    };
-    pinnedAgent.value = null;
-    pinnedAgentId.value = "";
-    pinnedAgentCapabilities.value = [];
-    integrationAgentLockId.value = "";
-    return false;
-  }
-};
-
-/**
- * 外观/行为偏好的存储键。
- *
- * 这些键此前是**全局**的（`yovole_embed_theme` 等），而平台明确支持「一页嵌入多个
- * 挂件」（`instance_id` 正是为此而生）：同 tab 内的多个同源 iframe 共享 localStorage，
- * 于是 A 实例改成深色，B 实例跟着变；换一个宿主站点也继承上一个宿主的偏好。
- * 会话 ID 早就按实例分桶了，配置却漏了——这里补齐，读取时回退旧键（不丢存量偏好），
- * 写入只写新键。
- */
-const configStorageKey = (name: string): string => {
-  const instanceId = normalizeEmbedInstanceId(config.instanceId);
-  return instanceId ? `${name}:${encodeURIComponent(instanceId)}` : name;
-};
-
-/** 读配置项：实例键优先，未命中回退到无实例维度的历史键。 */
-const readConfigValue = (name: string): string | null => {
-  try {
-    const scoped = configStorageKey(name);
-    const value = localStorage.getItem(scoped);
-    if (value !== null) return value;
-    return scoped === name ? null : localStorage.getItem(name);
-  } catch {
-    return null;
-  }
-};
-
-/** 写配置项：只写实例键（读取侧已有旧键回退，不需要双写）。 */
-const writeConfigValue = (name: string, value: string): void => {
-  try {
-    localStorage.setItem(configStorageKey(name), value);
-  } catch {
-    // 隐私模式/存储被禁：偏好丢失不影响本次会话
-  }
-};
-
-const saveRoutingSettings = () => {
-    writeConfigValue("yovole_enable_multi_agent", config.enableMultiAgent ? "1" : "0");
-    writeConfigValue("yovole_show_shortcuts", config.showShortcuts ? "1" : "0");
-    writeConfigValue("yovole_enable_sql_plan", config.enableSqlPlan ? "1" : "0");
-    writeConfigValue("yovole_override_model", config.overrideModel || "");
-    // 「无人值守」仅当前会话生效，不持久化到 localStorage，
-    // 防止刷新或换号后绕过二次确认直接处于无人值守模式。
-    const persistedApprovalMode =
-      config.approvalMode === "unattended" ? "ask" : (config.approvalMode || "ask");
-    writeConfigValue("yovole_approval_mode", persistedApprovalMode);
-    writeConfigValue("yovole_embed_theme", config.theme || "light");
-    writeConfigValue("yovole_expand_thoughts", config.expandThoughts ? "1" : "0");
-    writeConfigValue("yovole_reasoning_density", config.reasoningDensity || "standard");
-    writeConfigValue("yovole_grounding_block_mode", config.groundingBlockMode || "strict_buffer");
-    writeConfigValue("yovole_markdown_theme", config.markdownTheme || "default");
-    writeConfigValue("yovole_hide_message_border", config.hideMessageBorder ? "1" : "0");
-    writeConfigValue("yovole_hide_chat_avatar", config.hideChatAvatar ? "1" : "0");
-    writeConfigValue("yovole_show_generating_animation", config.showGeneratingAnimation ? "1" : "0");
-};
-const saveRoutingPreference = async (mode: "auto" | "expert", agentId = "") => {
-    if (isRoutingSettingsLocked.value) return;
-    const normalizedAgentId = mode === "expert" ? String(agentId || "").trim() : "";
-    // 新建会话要沿用账号默认，本地缓存必须先同步，否则会拿到上一次的旧值。
-    savedRoutingPreference.value = {
-        routing_mode: mode,
-        expert_agent_id: normalizedAgentId,
-        routing_configured: true,
-    };
-    try {
-        await axios.put("/api/portal/portal-prefs/routing", {
-            routing_mode: mode,
-            expert_agent_id: normalizedAgentId,
-        });
-    } catch (error) {
-        console.error("Failed to save routing preference to Redis", error);
-        showToast("路由偏好保存失败，请稍后重试", "error");
-    }
-};
-const handleEmbedModelSelection = (model: string) => {
-    const previousModel = config.overrideModel;
-    if (previousModel === model) {
-        return;
-    }
-    config.overrideModel = model;
-    thinkingEnableOverride.value = null;
-    reasoningEffortOverride.value = null;
-    temperatureOverride.value = null;
-    saveRoutingSettings();
-    if (model) {
-        // 用输入框实际候选取展示名：智能体默认模型可能不在白名单候选里，但同样要显示名称
-        const found = chatInputModelOptions.value.find((m) => m.model_id === model);
-        const displayName = found?.name || model;
-        showToast(`已切换模型为: ${displayName}`, "success");
-    } else {
-        showToast("已恢复为默认模型", "info");
-    }
-};
-const resetEmbedThinkingOverrides = () => {
-    thinkingEnableOverride.value = null;
-    reasoningEffortOverride.value = null;
-    temperatureOverride.value = null;
-};
-/** 会话级专家读取序号：连续切会话时只认最后一次响应，避免旧响应覆盖新会话。 */
-let conversationRoutingLoadSequence = 0;
-
-/**
- * 是否已按「该会话自己的记录」恢复过专家。
- *
- * 初始化里 `fetchAllowedAgents()` 与 `loadConversationRouting()` 是两条并发链路：
- * 前者拿到列表后会把 config 覆盖成账号默认，后者恢复会话自己的专家。谁先到不确定，
- * 若账号默认后到就会把刚恢复的会话专家盖掉。立起这个标志后，账号默认只做兜底。
- */
-const conversationRoutingRestored = ref(false);
-
-/** 读取会话自己的专家选择；无记录（data=null）时保持当前值，即账号默认。 */
-const loadConversationRouting = async (cid: string) => {
-  const normalized = String(cid || "").trim();
-  if (!normalized || isRoutingSettingsLocked.value) return;
-  const sequence = ++conversationRoutingLoadSequence;
-  try {
-    const res = await axios.get(
-      `/api/v1/chat/conversation/${encodeURIComponent(normalized)}/routing`,
-      { headers: embedAuthHeaders() },
-    );
-    if (sequence !== conversationRoutingLoadSequence) return;
-    if (conversationId.value !== normalized) return;
-    const routing = res.data?.data;
-    if (!routing) {
-      // 该会话没有任何记录：按「智能委派」处理，绝不回落账号默认。
-      // 账号默认会被「另一个会话里的切换」改写，回落它等于让本会话被动跟随别人。
-      config.routingMode = "auto";
-      config.expertAgentId = "";
-    } else if (routing.routing_mode === "expert" && routing.expert_agent_id) {
-      config.routingMode = "expert";
-      config.expertAgentId = String(routing.expert_agent_id);
-    } else {
-      config.routingMode = "auto";
-      config.expertAgentId = "";
-    }
-    // 列表已就绪时当场校正：会话记录的专家可能已被停用或收回权限，
-    // 不校正就会在标题上显示一串裸 ID。
-    if (
-      allowedAgents.value.length > 0
-      && config.routingMode === "expert"
-      && config.expertAgentId
-      && !allowedAgents.value.some((a: any) => a.id === config.expertAgentId)
-    ) {
-      config.routingMode = "auto";
-      config.expertAgentId = "";
-    }
-    // 恢复成功：此后账号默认只做兜底，不能再覆盖该会话自己的选择。
-    conversationRoutingRestored.value = true;
-  } catch (e) {
-    console.warn("[Routing] Failed to load conversation routing:", e);
-  }
-};
-
-/** 写入会话自己的专家选择；失败只告警——本地切换已经生效，不打断用户。 */
-const saveConversationRouting = async (
-  cid: string,
-  mode: "auto" | "expert",
-  agentId = "",
-) => {
-  const normalized = String(cid || "").trim();
-  if (!normalized || isRoutingSettingsLocked.value) return;
-  try {
-    await axios.put(
-      `/api/v1/chat/conversation/${encodeURIComponent(normalized)}/routing`,
-      {
-        routing_mode: mode,
-        expert_agent_id: mode === "expert" ? String(agentId || "").trim() : "",
-      },
-      { headers: embedAuthHeaders() },
-    );
-  } catch (e) {
-    console.warn("[Routing] Failed to save conversation routing:", e);
-  }
-};
-
-const switchToAuto = () => {
-    if (isRoutingSettingsLocked.value) {
-      showToast("当前链接已锁定指定智能体，无法切换到智能委派", "warning");
-      return;
-    }
-    config.routingMode = "auto";
-    config.expertAgentId = "";
-    void saveRoutingPreference("auto");
-    void saveConversationRouting(conversationId.value, "auto");
-    showToast("已切换为智能委派模式", "success");
-};
-const switchToExpert = (agentId: string) => {
-    if (isRoutingSettingsLocked.value) {
-      showToast("当前链接已锁定指定智能体，无法切换其他专家", "warning");
-      return;
-    }
-    const normalizedAgentId = String(agentId || "").trim();
-    if (!normalizedAgentId) return;
-    config.expertAgentId = normalizedAgentId;
-    config.routingMode = "expert";
-    void saveRoutingPreference("expert", normalizedAgentId);
-    void saveConversationRouting(conversationId.value, "expert", normalizedAgentId);
-    // URL 深链锁定初始化时不提示，避免首屏弹出
-    if (!isRoutingSettingsLocked.value) {
-      const agent = allowedAgents.value.find((a: any) => a.id === normalizedAgentId) || pinnedAgent.value;
-      const name = agent?.display_name || agent?.name || "专家";
-      showToast(`已切换至专家：${name}`, "success");
-    }
-};
-const onModeChange = (mode: string) => {
-    saveRoutingSettings();
-    if (mode === "auto") {
-        showToast("已切换为智能委派模式", "success");
-    }
-};
 const conversationId = ref("");
 // 初始化阶段从空会话接回已有会话不是用户切换，不能顺手取消正在进行的语音。
 let conversationInitInFlight = 0;
@@ -3863,113 +2246,6 @@ onUnmounted(() => {
  * 分组与 `formatDate` 也就随之重渲染。
  */
 const pendingHistoryAnchor = ref(new Date());
-/** 会话内各 trace_id → 产物数量 的缓存（后端 /artifacts/counts 返回），驱动「产物」按钮显示与数量角标 */
-const artifactCountByTrace = ref<Record<string, number>>({});
-/** 某 trace 对应的产物数量（无则 0） */
-const artifactCount = (traceId: string): number => artifactCountByTrace.value[traceId] || 0;
-/** 会话内可复用结果数量；只用于入口可用性，不改变当前消息角标口径。 */
-const conversationReusableResultCount = ref(0);
-/**
- * 已知尚无任何服务端历史/产物的本地空会话集合（新建空会话或 ownership 明确返回 owned=false & foreign=false）。
- * 使用响应式 Set 避免并发 `checkConversationAdoption` 互相覆盖；这类空会话的可复用结果与
- * 产物数量必然为 0，直接跳过 /reusable-results 与 /artifacts/counts 无效查询，避免竞态 404。
- */
-const knownEmptyConversationIds = reactive(new Set<string>());
-const markKnownEmptyConversation = (cid?: string | null) => {
-  const normalized = String(cid || "").trim();
-  if (!normalized) return;
-  if (knownEmptyConversationIds.size >= 32) {
-    for (const id of Array.from(knownEmptyConversationIds)) {
-      if (id !== conversationId.value) knownEmptyConversationIds.delete(id);
-    }
-  }
-  knownEmptyConversationIds.add(normalized);
-};
-const clearKnownEmptyConversation = (cid?: string | null) => {
-  const normalized = String(cid || "").trim();
-  if (normalized) knownEmptyConversationIds.delete(normalized);
-};
-const isKnownEmptyConversation = (cid?: string | null): boolean => {
-  const normalized = String(cid || "").trim();
-  return Boolean(
-    normalized
-    && knownEmptyConversationIds.has(normalized)
-    && messages.value.length === 0,
-  );
-};
-/** 会话内是否存在可复用结果；只用于入口可用性，不改变当前消息角标口径。 */
-const hasConversationReusableResult = computed(() => Boolean(
-  conversationReusableResultCount.value > 0
-  || messages.value.some((msg) => currentMessageReusableCount(msg) > 0),
-));
-/** 会话内是否存在文件产物；只用于入口可用性，不改变当前消息角标口径。 */
-const hasConversationArtifact = computed(() => Object.values(artifactCountByTrace.value).some((count) => count > 0));
-/** 会话内文件产物总数；用于弹出菜单右侧的会话总数，不改变当前消息角标口径。 */
-const conversationArtifactCount = computed(() => Object.values(artifactCountByTrace.value).reduce((total, count) => total + count, 0));
-/** “数据 / 文件”入口按整个会话的产出物判断是否可用。 */
-const hasConversationDataFile = computed(() => Boolean(
-  hasConversationReusableResult.value
-  || hasConversationArtifact.value
-  || messages.value.some((msg) => Boolean(msg.hasDataOutput)),
-));
-/** 拉取本会话可复用结果数量，保证刷新后入口仍能展示正确的查看项。 */
-const loadReusableResultAvailability = async () => {
-  const cid = conversationId.value;
-  if (!cid || isKnownEmptyConversation(cid)) {
-    conversationReusableResultCount.value = 0;
-    reusableResultCountByTrace.value = {};
-    return;
-  }
-  try {
-    const res = await artifactApi.reusableResults(cid, config.instanceId);
-    if (conversationId.value !== cid) return;
-    const items = res.data?.data?.items ?? [];
-    const counts: Record<string, number> = {};
-    for (const item of items) {
-      const traceId = String(item.trace_id || '').trim();
-      if (traceId) counts[traceId] = (counts[traceId] || 0) + 1;
-    }
-    conversationReusableResultCount.value = items.length;
-    reusableResultCountByTrace.value = counts;
-  } catch (e) {
-    console.warn("[ReusableResults] 拉取会话结果数量失败", e);
-    if (conversationId.value === cid) {
-      conversationReusableResultCount.value = 0;
-      reusableResultCountByTrace.value = {};
-    }
-  }
-};
-/** 拉取本会话各 trace_id 的产物数量（新会话/切会话/流式结束有新增产物时调用） */
-const loadArtifactCounts = async () => {
-  const cid = conversationId.value;
-  if (!cid || isKnownEmptyConversation(cid)) {
-    artifactCountByTrace.value = {};
-    return;
-  }
-  try {
-    const res = await artifactApi.countsByTrace(cid);
-    // 仅在会话未切换时写入，避免旧会话的统计覆盖新会话
-    if (conversationId.value !== cid) return;
-    artifactCountByTrace.value = res.data?.data?.counts ?? {};
-  } catch (e) {
-    console.warn("[Artifacts] 拉取产物数量失败", e);
-    if (conversationId.value === cid) {
-      artifactCountByTrace.value = {};
-    }
-  }
-};
-// 会话切换 / 首次挂载 → 刷新产物数量
-watch(conversationId, () => {
-  selectedReusableResultId.value = null;
-  focusedReusableResultId.value = null;
-  focusedOutputTraceId.value = null;
-  reusedReusableResultId.value = null;
-  artifactCountByTrace.value = {};
-  reusableResultCountByTrace.value = {};
-  conversationReusableResultCount.value = 0;
-  void loadReusableResultAvailability();
-  void loadArtifactCounts();
-});
 const {
   activeMetadataDatasetIds,
   syncActiveMetadataDatasetsFromInput,
@@ -4083,25 +2359,6 @@ const USER_SCOPED_STORAGE_SEGMENT = "u";
  * 智能体的会话隔开：会话指针本身不带智能体信息，续接时不区分「这是谁的对话」，
  * 于是带 ChatBI 的链接会加载上次主助手那段历史，新回复又写进同一个 conversation_id。
  */
-const AGENT_SCOPED_STORAGE_SEGMENT = "a";
-
-/**
- * 本次页面会话锁定的智能体维度；未指定时返回空串。
- *
- * 判定依据是 `integrationAgentLockId`——URL `agent_id` 与宿主下发都会走
- * `applyIntegrationAgentLock`，用户手动切专家（switchToExpert）不会，因此它正好
- * 对应「这条页面链接/这个嵌入实例指定了谁」。
- */
-const pinnedAgentScope = (): string => {
-  const agentId = String(integrationAgentLockId.value || "").trim();
-  return agentId ? `${AGENT_SCOPED_STORAGE_SEGMENT}:${encodeURIComponent(agentId)}` : "";
-};
-
-const normalizeEmbedInstanceId = (value: unknown): string => {
-  const normalized = String(value ?? "").trim();
-  return normalized;
-};
-
 /**
  * 身份键：会话与草稿快照的存储都必须带上它。
  *
@@ -4600,62 +2857,78 @@ void isSandboxWorkspacePolicy;
  * 这里只持有**台数**给入口胶囊用，列表本身由弹层自己拉，避免宿主多存一份可能过期
  * 的快照。台数只在上下文面板打开时按需刷新（后端要扫一次容器/Pod 列表）。
  */
-const showMySandboxes = ref(false);
 const {
-  count: mySandboxCount,
-  snapshot: mySandboxesSnapshot,
-  refreshCount: refreshMySandboxCountRaw,
-  applyCount: applyMySandboxCount,
-  resetMySandboxes,
-} = useMySandboxes({
-  authHeaders: embedAuthHeaders,
+  showWorkspaceDrawer,
+  showMyArtifactsDrawer,
+  myArtifactsInitialTab,
+  selectedReusableResultId,
+  focusedReusableResultId,
+  focusedOutputTraceId,
+  reusedReusableResultId,
+  workspaceKeepOpenOnSelect,
+  workspacePinned,
+  openWorkspaceDrawer,
+  toggleWorkspaceDrawer,
+  toggleMyArtifactsDrawer,
+  openReusableResults,
+  openMessageArtifacts,
+  previewArtifactInCanvas,
+  previewGeneratedFileInCanvas,
+  selectReusableResult,
+  showMemoryDrawer,
+  memoryKeepOpenOnSelect,
+  memoryPinned,
+  attachedMemoryConversationIds,
+  mountCreatedSkill,
+  openMemorySelector,
+  handleMemoryMount,
+  handleMemoryCleared,
+  showStatsModal,
+  loadingStats,
+  currentStats,
+  currentImageUsage,
+  expandedStats,
+  toggleStatExpand,
+  currentMessageReusableCount,
+  artifactCount,
+  conversationReusableResultCount,
+  isKnownEmptyConversation,
+  markKnownEmptyConversation,
+  clearKnownEmptyConversation,
+  hasConversationReusableResult,
+  hasConversationArtifact,
+  conversationArtifactCount,
+  hasConversationDataFile,
+  loadReusableResultAvailability,
+  loadArtifactCounts,
+  showMySandboxes,
+  mySandboxCount,
+  refreshMySandboxCount,
+  applyMySandboxCount,
+  handleMySandboxCurrentAction,
+  resetSandboxPanelsForIdentityChange,
+} = useEmbedSandboxPanels({
+  config,
+  messages,
+  conversationId,
+  chatInputRef,
+  isProcessing,
+  remoteRunBusy,
+  sandboxBackend,
+  sandboxWorkspaceInstanceId,
+  sandboxWorkspaceStatus,
+  isSandboxWorkspacePolicy,
+  getSkillCreatedInfo: () => skillCreatedInfo.value,
+  clearSkillCreatedInfo: () => {
+    skillCreatedInfo.value = null;
+  },
+  embedAuthHeaders,
   showToast,
+  handleGeneratedFilePreview,
+  openDockerTerminal: () => openDockerTerminal(),
+  sendSandboxHealthReport: () => sendSandboxHealthReport(),
+  restartSandboxWorkspace: () => restartSandboxWorkspace(),
 });
-
-const refreshMySandboxCount = () => {
-  void refreshMySandboxCountRaw({
-    backend: sandboxBackend.value,
-    currentInstanceId: sandboxWorkspaceInstanceId.value,
-  });
-};
-
-// 换会话就等于换了「当前那台」，旧计数与旧列表都不再成立
-watch(conversationId, () => {
-  resetMySandboxes();
-  showMySandboxes.value = false;
-});
-
-// 沙箱状态一变（拉起 / 被停止关机 / 失败），入口胶囊上的台数就不再可信。
-// 这里**强制重拉**而不是 reset：reset 会把台数清成 0，而入口要 ≥2 台才渲染，
-// 面板开着的时候清掉就等于「入口凭空消失」，只能关掉面板重开才回来。
-watch(sandboxWorkspaceStatus, (status) => {
-  if (!isSandboxWorkspacePolicy.value) return;
-  if (status !== "running" && status !== "idle" && status !== "error") return;
-  // 还没查过台数时不必为「可能存在入口」先扫一遍容器列表：等用户真的展开面板再拉
-  if (!mySandboxesSnapshot.value) return;
-  void refreshMySandboxCountRaw({
-    backend: sandboxBackend.value,
-    currentInstanceId: sandboxWorkspaceInstanceId.value,
-    force: true,
-  });
-});
-
-/**
- * 弹层里「当前会话那台」的动作交给既有链路：终端 / 体检 / 重启都在
- * useSandboxWorkspace 里，弹层不重复实现（它只管其余沙箱的停止与重启）。
- */
-const handleMySandboxCurrentAction = (action: "terminal" | "health" | "restart") => {
-  // 「体检」本质是发一条消息，生成中会被 sendSandboxHealthReport 静默 return；
-  // 弹层已经关了、什么都没发生会让人以为按钮坏了，所以先在这里挡住并说明原因
-  if (action === "health" && (isProcessing.value || remoteRunBusy.value)) {
-    showToast("当前正在生成回复，等这一轮结束再做沙箱体检", "warning");
-    return;
-  }
-  showMySandboxes.value = false;
-  if (action === "terminal") openDockerTerminal();
-  else if (action === "health") sendSandboxHealthReport();
-  else restartSandboxWorkspace();
-};
 const {
   contextCompactions,
   contextCompactionCount,
@@ -4990,25 +3263,25 @@ const resetSessionForIdentityChange = (
   historySidebarRestored = false;
   // 浏览器面板/网页预览：面板靠 session-id + viewer-token 保持实时画面（服务端 token 是
   // 会话级凭证、不绑用户），换人后既会继续显示对方画面，还能把输入转发过去。必须断开。
-  browserOpenGeneration += 1;
-  browserPanelVisible.value = false;
-  browserPanelOpening.value = false;
-  browserSessionId.value = null;
-  browserViewerToken.value = null;
-  browserEnvironmentError.value = null;
-  webPreviewVisible.value = false;
-  webPreviewUrl.value = null;
+  resetBrowserPanelForIdentityChange();
   // 输入区：草稿文字、已上传附件（含图片）、数据集挂载都是上一位用户的内容。
   userInput.value = "";
   clearActiveMetadataDatasets(chatInputRef.value);
   if (chatInputRef.value) chatInputRef.value.uploadedFiles = [];
   // 回溯/统计弹窗的内存内容：弹窗恰好开着时显示的仍是对方的执行链与统计。
   resetTraceModalState();
+  // 工具完整输出/引用弹层/RAG 原文预览/画布：收起并清空上一位用户的内容。
+  resetEmbedCitationsForIdentityChange();
+  // 工作区/产物/记忆/统计抽屉与沙箱列表：收起并清空上一位用户的现场。
+  resetSandboxPanelsForIdentityChange();
   currentStats.value = [];
   expandedStats.value = {};
   // 智能体列表与路由偏好按身份从服务端取：置为未拉取，让新身份的初始化真正重新拉一次
   // （纯 Cookie 身份切换不会触发 token watcher 的强制刷新）。
   hasFetchedAgents.value = false;
+  // 作废旧身份在途的智能体/偏好/快捷指令请求，防止晚到响应覆盖新身份数据。
+  invalidateAgentDirectoryRequests();
+  invalidateSlashCommandsRequests();
   // 宿主业务上下文（页面信息等）随身份一起作废：新用户初始化时会重新下发。
   injectedContext.value = {};
   // 欢迎语里含上一位用户的姓名，必须重算；宿主下发过覆盖文案则沿用宿主的。
@@ -5060,253 +3333,6 @@ const generateNewConversation = (options: { persist?: boolean } = {}) => {
   loadResourceScope();
 };
 
-// Mention State (Moved to ChatInput)
-// const showMentionList = ref(false); // Removed
-// const mentionKeyword = ref(""); // Removed
-// const mentionPosition = reactive({ top: 0, left: 0 }); // Removed
-type RoutingMode = "auto" | "expert";
-type RoutingPreference = {
-  routing_mode: RoutingMode;
-  expert_agent_id: string;
-  routing_configured: boolean;
-};
-const savedRoutingPreference = ref<RoutingPreference>({
-  routing_mode: "auto",
-  expert_agent_id: "",
-  routing_configured: false,
-});
-
-const fetchUserPortalPreferences = async () => {
-    // 侧栏开关只存本机：与账号偏好无关，也不受这个请求成败影响，初始化时读一次即可。
-    if (!historySidebarRestored) {
-        historySidebarRestored = true;
-        restoreHistorySidebarPreference();
-    }
-    try {
-        const res = await axios.get("/api/portal/portal-prefs");
-        const prefs = res.data?.data || {};
-        if (prefs.markdown_theme) {
-            config.markdownTheme = prefs.markdown_theme;
-            localStorage.setItem("user_has_custom_theme", "true");
-        } else {
-            localStorage.removeItem("user_has_custom_theme");
-        }
-        if (prefs.agent_avatar) {
-            config.agentAvatar = prefs.agent_avatar;
-        } else {
-            config.agentAvatar = "";
-        }
-        localStorage.removeItem("yovole_embed_agent_avatar");
-        const routingMode: RoutingMode = prefs.routing_mode === "expert" ? "expert" : "auto";
-        savedRoutingPreference.value = {
-        routing_mode: routingMode,
-        expert_agent_id: String(prefs.expert_agent_id || "").trim(),
-        routing_configured: prefs.routing_configured === true,
-      };
-    } catch (error) {
-        console.warn("Failed to fetch user portal preferences from Redis", error);
-        savedRoutingPreference.value = {
-          routing_mode: "auto",
-          expert_agent_id: "",
-          routing_configured: false,
-        };
-    }
-};
-
-const hasCustomMessageBorderPreference = () =>
-    localStorage.getItem("user_has_custom_border_preference") === "true";
-
-const allowedAgents = ref<any[]>([]);
-// 智能体头像索引：吐出的候选只有「配了头像的智能体」，查不到就回落全局官方形象。
-const agentAvatarIndex = computed(() => buildAgentAvatarIndex(allowedAgents.value));
-/**
- * 气泡头像三层继承：消息自带头像（历史接口下发）→ 智能体索引 → 全局官方形象。
- * 空串由模板侧兜底为内置默认资源。
- */
-const msgAvatarSrc = (msg: Message): string =>
-  resolveChatAgentAvatar(
-    { agentName: msg.agentName, agentAvatarUrl: msg.agentAvatarUrl },
-    agentAvatarIndex.value,
-    config.agentAvatar,
-  );
-const isGeneralAgentMessage = (msg: Message): boolean => {
-  if (msg.agentType) return msg.agentType === "GENERAL";
-  const agent = allowedAgents.value.find(
-    (item: any) => item.name === msg.agentName || item.id === msg.agentName,
-  );
-  return agent?.agent_type === "GENERAL";
-};
-const hasFetchedAgents = ref(false);
-const isLoadingAgents = ref(false);
-const fetchAllowedAgents = async (force = false) => {
-    if (hasFetchedAgents.value && !force) return;
-    isLoadingAgents.value = true;
-    try {
-        // 先获取用户在后端 Redis 持久化的排版与路由偏好
-        await fetchUserPortalPreferences();
-
-        const res = await axios.get("/api/portal/agents/allowed");
-        if (res.data) {
-            allowedAgents.value = res.data; // Already filtered by backend
-            hasFetchedAgents.value = true;
-
-            // 集成锁定优先于用户 Redis 偏好；普通 Embed 只应用当前用户有权限的默认智能体。
-            if (!isRoutingSettingsLocked.value) {
-                if (conversationRoutingRestored.value) {
-                    // 已按该会话自己的记录恢复过专家：账号默认只能兜底，不能反过来覆盖。
-                    if (config.routingMode === "expert" && config.expertAgentId) {
-                        // 该专家可能随后被停用/收权：列表就绪时校正一次，
-                        // 否则标题会显示一串裸 ID。
-                        const usable = res.data.some(
-                            (agent: any) => String(agent.id) === config.expertAgentId,
-                        );
-                        if (!usable) {
-                            config.routingMode = "auto";
-                            config.expertAgentId = "";
-                        }
-                    }
-                } else {
-                    const saved = savedRoutingPreference.value;
-                    const savedAgentAllowed = saved.expert_agent_id
-                        && res.data.some((agent: any) => String(agent.id) === saved.expert_agent_id);
-                    if (saved.routing_configured && saved.routing_mode === "expert" && savedAgentAllowed) {
-                        config.routingMode = "expert";
-                        config.expertAgentId = saved.expert_agent_id;
-                    } else {
-                        config.routingMode = "auto";
-                        config.expertAgentId = "";
-                    }
-                }
-            }
-            
-            // 自动应用当前激活智能体推荐的排版风格
-            if (config.expertAgentId) {
-                const currentAgent = res.data.find((a: any) => a.id === config.expertAgentId);
-                const hasCustomTheme = localStorage.getItem("user_has_custom_theme") === "true";
-                if (!hasCustomTheme) {
-                    const recommendedTheme = currentAgent?.engine_config?.default_markdown_theme;
-                    if (recommendedTheme) {
-                        config.markdownTheme = recommendedTheme;
-                    }
-                }
-                if (!hasCustomMessageBorderPreference()) {
-                    config.hideMessageBorder = currentAgent?.engine_config?.hide_message_border ?? true;
-                }
-            }
-            
-            console.log(`[LifeCycle] Successfully fetched ${res.data.length} allowed agents.`);
-            void prefetchPortalNavigationIfEligible();
-        }
-    } catch (e) {
-        console.warn("Mention feature disabled: Cannot fetch allowed agents", e);
-        hasFetchedAgents.value = false;
-    } finally {
-        isLoadingAgents.value = false;
-    }
-};
-
-// Auto-fetch agents and commands when token becomes available
-watch(() => config.token, (newToken) => {
-    if (newToken) {
-        console.log("[LifeCycle] Token detected/changed, re-fetching context...");
-        fetchAllowedAgents(true);
-        fetchSlashCommands();
-        // 刷新后专家选择会先从本地恢复，此时需要在 token 到位后再读取其欢迎卡片。
-        void loadWelcomeCards(effectiveEmbedChatAgentId.value);
-        void loadWorkbenchHome();
-    }
-}, { immediate: true });
-
-// 非 URL 深链的专家切换也需要同步刷新版本级欢迎卡片。
-watch(effectiveEmbedChatAgentId, (agentId) => {
-    // 门户 iframe 走 Cookie 时 config.token 可能为空；欢迎页的“继续”和
-    // 版本欢迎卡不能只等 token 分支，否则会一直不加载。无鉴权时请求会失败，
-    // 后续 token 到位仍会由上面的 token watch 再补一次。
-    void loadWelcomeCards(agentId);
-    // 技能清单的 forbidden 标记是按 agent 作用域计算的。切专家后旧清单已失效：
-    // 重置 loaded 标记，下次打开资源范围弹窗（或此刻正开着）必须按新 agent 重拉，
-    // 否则会出现「A 专家禁用的技能在 B 专家里仍灰着 / A 可用的在 B 被禁却可选」。
-    // 弹窗关闭时旧请求仍在飞：必须同时作废序号，否则旧响应回来还会把 loaded 置真，
-    // 下次打开 B 的弹窗会误以为已加载而继续显示 A 的禁用态。
-    invalidateResourceOptionsOnAgentChange();
-}, { immediate: true });
-
-// 监听当前激活的智能体变更，自动应用其配置的推荐排版风格
-watch(() => config.expertAgentId, (newAgentId) => {
-    if (newAgentId && allowedAgents.value.length > 0) {
-        const currentAgent = allowedAgents.value.find(a => a.id === newAgentId);
-        const hasCustomTheme = localStorage.getItem("user_has_custom_theme") === "true";
-        if (!hasCustomTheme) {
-            const recommendedTheme = currentAgent?.engine_config?.default_markdown_theme;
-            if (recommendedTheme) {
-                config.markdownTheme = recommendedTheme;
-            } else {
-                config.markdownTheme = "default";
-            }
-        }
-        if (!hasCustomMessageBorderPreference()) {
-            config.hideMessageBorder = currentAgent?.engine_config?.hide_message_border ?? true;
-        }
-    }
-}, { immediate: true });
-
-const handleSwitchMode = (agent: any) => {
-    if (isRoutingSettingsLocked.value) {
-      showToast("当前链接已锁定指定智能体，无法切换其他专家", "warning");
-      return;
-    }
-    config.overrideAgentId = "";
-    switchToExpert(agent.id);
-};
-
-const listDataQueryAgents = () => {
-    return allowedAgents.value.filter((agent: any) => {
-        const capabilities = Array.isArray(agent?.capabilities) ? agent.capabilities : [];
-        if (capabilities.includes("data_query")) return true;
-        const label = `${agent?.name || ""} ${agent?.display_name || ""} ${agent?.description || ""}`;
-        return /数据查询|ChatBI|DataQuery/i.test(label);
-    });
-};
-
-/** 仅当恰好 1 个查数智能体时返回，多个则不自动锁定 */
-const findUniqueDataQueryAgent = () => {
-    const matches = listDataQueryAgents();
-    return matches.length === 1 ? matches[0] : undefined;
-};
-
-const hasDataQueryAgent = () => listDataQueryAgents().length > 0;
-
-/** ChatBI「继续分析」等追问：本轮强制走查数智能体，避免自动路由到主助手 */
-const forceDataQueryAgentOnce = ref(false);
-const resolvePreferredDataQueryAgentId = () => {
-  const unique = findUniqueDataQueryAgent();
-  if (unique?.id) return String(unique.id);
-  const first = listDataQueryAgents()[0];
-  return first?.id ? String(first.id) : "";
-};
-const armDataQueryAgentForFollowup = () => {
-  if (isRoutingSettingsLocked.value) return false;
-  const agentId = resolvePreferredDataQueryAgentId();
-  if (!agentId) {
-    showToast("未找到可用的数据查询智能体，无法继续可视化分析", "warning");
-    return false;
-  }
-  forceDataQueryAgentOnce.value = true;
-  return true;
-};
-const handleChatBIContinueSelect = (query: string) => {
-  if (!armDataQueryAgentForFollowup()) return;
-  void handleQuickQuestion(query);
-};
-
-const handleReorderCommands = async (reorderData: any[]) => {
-    try {
-        await axios.post("/api/portal/slash-commands/reorder", { items: reorderData });
-        await fetchSlashCommands();
-    } catch (e) {
-        console.error("Failed to reorder commands", e);
-    }
-};
 // Context
 const injectedContext = ref<Record<string, any>>({});
 const BUSINESS_CONTEXT_RESERVED_KEYS = new Set([
@@ -5559,22 +3585,6 @@ const resetStallTimer = () => {
     }, 2000);
   }
 };
-// Slash Commands
-const SYSTEM_SLASH_COMMANDS = [
-  { id: "sys_clear", command: "/new", label: "新会话", sort_order: -40 },
-  { id: "sys_project", command: "/project", label: "新建项目会话", sort_order: -39.5 },
-  { id: "sys_history", command: "/history", label: "历史", sort_order: -39 },
-  { id: DATASET_PORTAL_SYSTEM_COMMAND_ID, command: DATASET_PORTAL_SLASH_COMMAND, label: "数据门户", sort_order: -35 },
-  { id: KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID, command: KNOWLEDGE_PORTAL_SLASH_COMMAND, label: "知识库中心", sort_order: -34.5 },
-  { id: WORKSPACE_SYSTEM_COMMAND_ID, command: WORKSPACE_SLASH_COMMAND, label: "工作空间", sort_order: -34 },
-  { id: MY_ARTIFACTS_SYSTEM_COMMAND_ID, command: MY_ARTIFACTS_SLASH_COMMAND, label: "我的产出", sort_order: -33.5 },
-  { id: "sys_quota", command: "/quota", label: "我的额度", sort_order: -18 },
-  { id: "sys_compact", command: "/compact", label: "压缩上下文", sort_order: -17 },
-  { id: "sys_settings", command: "/settings", label: "设置", sort_order: -15 },
-];
-const showCommandMenu = ref(false);
-const isKnowledgeEnabled = ref(true);
-const slashCommands = ref<any[]>([...SYSTEM_SLASH_COMMANDS]);
 // History Sidebar State
 const HISTORY_SIDEBAR_OPEN_KEY = "embed_history_sidebar_open";
 const showHistorySidebar = ref(false);
@@ -5594,6 +3604,8 @@ const restoreHistorySidebarPreference = () => {
     // localStorage 不可用（隐私模式/跨域限制）时保持默认关闭
   }
 };
+
+bindRoutingAgentWatchers();
 
 const {
   historyList,
@@ -6059,92 +4071,6 @@ const saveAndResend = async () => {
   });
 };
 
-const handleAnalyzeDiff = async (question: string) => {
-  canvasVisible.value = false;
-  await sendMessage({ content: question });
-};
-
-const handleAnalyzeCodeOutput = async (question: string) => {
-  canvasVisible.value = false;
-  await sendMessage({ content: question });
-};
-
-const handlePreviewImageUrl = (url: string, filename: string) => {
-  handleOpenCanvas({
-    type: 'image',
-    title: filename || '图片预览',
-    content: url
-  });
-};
-
-const resolveFileUrl = (rawUrl: string): string => {
-  if (!rawUrl) return '';
-  let url = rawUrl;
-  if (url.includes('###HTML_TAG_PLACEHOLDER_')) {
-    url = url.replace(/###HTML_TAG_PLACEHOLDER_\d+###/g, '').trim();
-  }
-  if (isDirectRenderableUrl(url)) {
-    return url;
-  }
-  const publicUploadUrl = resolvePublicUploadsPreviewUrl(url);
-  if (publicUploadUrl) return publicUploadUrl;
-  // 兼容绝对路径与相对物理路径，只要它不属于静态路由与API接口路由，均通过后端预览API拉取
-  if (!url.startsWith('/static/') &&
-      !url.startsWith('/api/') &&
-      !url.startsWith('/assets/')) {
-    const convParam = conversationId.value ? `&conversation_id=${encodeURIComponent(conversationId.value)}` : "";
-    return `/api/v1/chat/fs/preview?path=${encodeURIComponent(url)}${convParam}`;
-  }
-  return url;
-};
-
-const {
-  canvasVisible,
-  canvasPinned,
-  canvasFromWorkspace,
-  canvasData,
-  handleWorkspaceFilePreview,
-  handleGeneratedFilePreview,
-  handleOpenCanvas,
-  closeCanvas,
-  revokeActiveBlobUrl,
-} = useWorkspaceCanvas({
-  getConversationId: () => conversationId.value,
-  resolveFileUrl,
-  showToast,
-  isMobile: () => isMobile.value,
-});
-onUnmounted(() => revokeActiveBlobUrl());
-
-const userWorkspaceRoot = ref<string>("");
-const handleWorkspaceRootChange = (root: string) => {
-  if (root) userWorkspaceRoot.value = root;
-};
-let userWorkspaceRootLoading = false;
-const ensureUserWorkspaceRoot = async () => {
-  if (userWorkspaceRoot.value || userWorkspaceRootLoading) return;
-  userWorkspaceRootLoading = true;
-  try {
-    const res = await axios.get("/api/v1/chat/fs/list");
-    const root = res.data?.data?.user_workspace_root;
-    if (typeof root === "string" && root) {
-      userWorkspaceRoot.value = root;
-    }
-  } catch {
-    /* 静默失败，不影响画布预览 */
-  } finally {
-    userWorkspaceRootLoading = false;
-  }
-};
-watch(
-  () => canvasVisible.value && Boolean(canvasData.value?.sourcePath),
-  (needRoot) => {
-    if (needRoot && !userWorkspaceRoot.value) {
-      void ensureUserWorkspaceRoot();
-    }
-  },
-);
-
 // Long-Term Memory States
 const activeLtmPreference = ref<any>(null);
 const ignoreLtmThisTurn = ref(false);
@@ -6163,25 +4089,6 @@ const handleIgnoreLtm = () => {
 const disableGroundingWithToast = () => {
   config.enableGrounding = false;
   showToast("反幻觉校验已关闭", "info");
-};
-
-const canPreviewFile = (file: any) => {
-  const ext = (file.ext || '').toLowerCase();
-  return ext === 'html' || ext === 'htm' || ext === 'pdf' || ext === 'csv' || ext === 'jpg' || ext === 'jpeg' || ext === 'png' || ext === 'webp' || ext === 'gif';
-};
-
-const handlePreviewFile = (file: any) => {
-  const ext = (file.ext || '').toLowerCase();
-  let type: 'html' | 'pdf' | 'csv' | 'image' = 'image';
-  if (ext === 'html' || ext === 'htm') type = 'html';
-  else if (ext === 'pdf') type = 'pdf';
-  else if (ext === 'csv') type = 'csv';
-
-  handleOpenCanvas({
-    type,
-    title: file.filename,
-    content: file.url
-  });
 };
 
 const confirmDeleteTrace = async () => {
@@ -6213,25 +4120,6 @@ const {
   getAggregatedHistoryList: () => aggregatedHistoryList.value,
   onContinueChat: (item) => handleHistoryClick(item),
 });
-
-// Command Deletion State
-const showDeleteCommandModal = ref(false);
-const commandToDelete = ref<any>(null);
-const confirmDeleteCommand = (cmd: any) => {
-  commandToDelete.value = cmd;
-  showDeleteCommandModal.value = true;
-};
-const executeDeleteCommand = async () => {
-  if (!commandToDelete.value) return;
-  try {
-    await axios.delete(`/api/portal/slash-commands/${commandToDelete.value.id}`);
-    await fetchSlashCommands();
-    showDeleteCommandModal.value = false;
-    commandToDelete.value = null;
-  } catch (e) {
-    console.error("Failed to delete command", e);
-  }
-};
 
 watch(showHistorySidebar, (val) => {
     // 桌面端记住开关；窄屏浮层是临时态，不覆盖桌面偏好。只存本机，不与账号偏好同步。
@@ -6339,192 +4227,8 @@ const dismissCreatedSkill = () => {
   skillCreatedInfo.value = null;
 };
 
-const mountCreatedSkill = () => {
-  if (!skillCreatedInfo.value) return;
-  handleSelectSkill({
-    id: skillCreatedInfo.value.skill_id,
-    name: skillCreatedInfo.value.name,
-    description: "",
-    scope: skillCreatedInfo.value.scope,
-  });
-  skillCreatedInfo.value = null;
-};
-
-const handleSelectSkill = (skill: any) => {
-  if (!chatInputRef.value) return;
-  const scope = skill.scope === "personal" ? "personal" : "global";
-  chatInputRef.value.uploadedFiles.push({
-    type: "skill",
-    url: skill.id,
-    filename: `${skill.name} (技能)`,
-    size: 0,
-    ext: "skill",
-    scope,
-    skillMeta: {
-      id: skill.id,
-      name: skill.name,
-      description: skill.description || "",
-      scope,
-    },
-  });
-};
-
-const openMemorySelector = () => {
-  showMemoryDrawer.value = true;
-};
-
-const handleMemoryMount = (memory: {
-  conversation_id: string;
-  summary: string;
-  last_active?: number;
-}) => {
-  if (!chatInputRef.value) return;
-  const files = chatInputRef.value.uploadedFiles || [];
-  const memFile = files.find((f: any) => f.type === "memory");
-  const existingIds = memFile?.url
-    ? String(memFile.url).split(",").map((id) => id.trim()).filter(Boolean)
-    : [];
-  if (existingIds.includes(memory.conversation_id)) return;
-  const existingMeta = memFile?.memoryMeta || [];
-  const newIds = [...existingIds, memory.conversation_id];
-  const newMeta = [
-    ...existingMeta,
-    {
-      conversation_id: memory.conversation_id,
-      summary: memory.summary,
-      last_active: memory.last_active,
-    },
-  ];
-  chatInputRef.value.uploadedFiles = files.filter((f: any) => f.type !== "memory");
-  chatInputRef.value.uploadedFiles.push({
-    type: "memory",
-    url: newIds.join(","),
-    filename: `已选择 ${newIds.length} 条记忆记录`,
-    size: 0,
-    ext: "memory",
-    memoryMeta: newMeta,
-  });
-};
-
-const handleMemoryCleared = (payload: { conversationIds: string[]; all?: boolean }) => {
-  if (!chatInputRef.value) return;
-  const files = chatInputRef.value.uploadedFiles || [];
-  const memFile = files.find((f: any) => f.type === "memory");
-  if (!memFile?.url) return;
-  if (payload.all) {
-    chatInputRef.value.uploadedFiles = files.filter((f: any) => f.type !== "memory");
-    return;
-  }
-  const remainingIds = String(memFile.url)
-    .split(",")
-    .map((id) => id.trim())
-    .filter((id) => id && !payload.conversationIds.includes(id));
-  const remainingMeta = (memFile.memoryMeta || []).filter(
-    (m: { conversation_id: string }) => !payload.conversationIds.includes(m.conversation_id),
-  );
-  chatInputRef.value.uploadedFiles = files.filter((f: any) => f.type !== "memory");
-  if (remainingIds.length > 0) {
-    chatInputRef.value.uploadedFiles.push({
-      ...memFile,
-      url: remainingIds.join(","),
-      filename: `已选择 ${remainingIds.length} 条记忆记录`,
-      memoryMeta: remainingMeta,
-    });
-  }
-};
-
-/** 聊天作用域候选（GET /api/portal/models?scope=chat，后端已按白名单收窄；未配置白名单 = 全量） */
-const chatScopedModels = ref<AIModel[]>([]);
-/** 是否已至少成功拉取过一次模型列表（区分「加载中」与「全部停用后为空」） */
-const chatModelsLoaded = ref(false);
-/** 既有 UI 使用的候选：只保留可聊天的 llm / multimodal */
-const availableModels = ref<AIModel[]>([]);
-/** 版本开关 × 白名单候选 → 切换器可见性、候选与空态提示（设计 §4.8） */
-const chatModelSwitch = computed(() =>
-  resolveChatModelSwitch({
-    versionAllowsSwitch: manualModelSwitchAllowed.value,
-    chatModels: availableModels.value,
-  }),
-);
-/**
- * 传给 ChatInput 的候选：字段名以组件 props 的 ModelOption 为准（model_id / name / type …）。
- * 以完整 AIModel 为基底，保留思考、温度等配置。
- */
-const chatInputModelOptions = computed(() =>
-  chatModelSwitch.value.options.map((option) => {
-    const matched = availableModels.value.find((model) => model.model_id === option.value);
-    return {
-      ...(matched || { model_id: option.value, type: "" }),
-      model_id: option.value,
-      name: matched?.name || option.label,
-    };
-  }),
-);
-/** 清掉本机模型覆盖，回落到智能体默认模型（越权被拒 / 覆盖已不在候选里时调用） */
-const clearLocalModelOverride = () => {
-  config.overrideModel = "";
-  localStorage.removeItem("yovole_override_model");
-};
-/** 候选是否已可用于判断「残留覆盖」：模型列表与智能体信息都已到位，避免误清用户的选择 */
-const chatModelCandidatesReady = computed(() => {
-  if (!chatModelsLoaded.value) return false;
-  const id = String(effectiveEmbedChatAgentId.value || "");
-  if (id && !effectiveChatAgent.value) return false;
-  return true;
-});
-// 设计 §4.8 第 3 条：当前覆盖已不在候选里（白名单收窄、智能体切换、模型被停用）时，
-// 清掉本机覆盖并回落到智能体默认模型。只在候选就绪且切换器可见时判断：
-// 「候选 ≤1」与「并集为空」两种隐藏态交给 403 兜底，避免无声撤销用户的唯一选择。
-watch([chatModelSwitch, chatModelCandidatesReady], () => {
-  if (!chatModelCandidatesReady.value || !manualModelSwitchAllowed.value) return;
-  if (!chatModelSwitch.value.visible) return;
-  const current = String(config.overrideModel || "");
-  if (current && !chatModelSwitch.value.options.some((option) => option.value === current)) {
-    clearLocalModelOverride();
-  }
-});
 const currentUser = ref<any>(null);
 const accountInfo = ref<any>(null); // System account info from /me
-const showShortcutsHint = ref(false);
-let shortcutsHintTimer: ReturnType<typeof setTimeout> | null = null;
-
-const dismissShortcutsHint = () => {
-  showShortcutsHint.value = false;
-  if (shortcutsHintTimer) {
-    clearTimeout(shortcutsHintTimer);
-    shortcutsHintTimer = null;
-  }
-};
-
-const triggerShortcutsHint = () => {
-  showShortcutsHint.value = true;
-  if (shortcutsHintTimer) clearTimeout(shortcutsHintTimer);
-  shortcutsHintTimer = setTimeout(() => {
-    showShortcutsHint.value = false;
-    shortcutsHintTimer = null;
-  }, 4500);
-};
-
-const toggleShortcuts = () => {
-  config.showShortcuts = !config.showShortcuts;
-  saveRoutingSettings();
-  if (config.showShortcuts) {
-    dismissShortcutsHint();
-    fetchSlashCommands();
-  } else {
-    triggerShortcutsHint();
-  }
-};
-
-const handleHeaderShortcutsClick = () => {
-  dismissShortcutsHint();
-  if (isMobile.value) {
-    fetchSlashCommands();
-    chatInputRef.value?.openCommandDrawer?.();
-    return;
-  }
-  toggleShortcuts();
-};
 const isFullScreen = ref(false);
 const toggleFullScreen = () => {
   if (!document.fullscreenElement) {
@@ -6576,47 +4280,6 @@ const openEmbedPersonal = () => {
   router.push({ name: "EmbedPersonal" });
 };
 
-/** 本条消息是否带数据 / 文件徽标（与「▤ 数据」按钮上两个徽标同条件）。 */
-const hasMessageDataBadge = (msg: Message): boolean =>
-  currentMessageReusableCount(msg) > 0 || Boolean(msg.trace_id && artifactCount(msg.trace_id) > 0);
-
-/** 本条消息是否有 token 统计（与桌面「用量」按钮同条件，决定「查看调用详情」弹层有没有内容）。 */
-const hasMessageTokenStats = (msg: Message): boolean =>
-  msg.prompt_tokens !== undefined || msg.completion_tokens !== undefined || msg.total_tokens !== undefined;
-
-/** 「▤ 数据」该不该进操作抽屉：有数据 / 文件徽标，或连调用统计都没有（抽屉里至少还有会话级数据入口）。 */
-const shouldOpenMobileDataSheet = (msg: Message): boolean =>
-  hasMessageDataBadge(msg) || !hasMessageTokenStats(msg);
-
-/** 「▤ 数据」点击分派：其余情况退回「查看调用详情」，避免点开一个没有数据可看的空抽屉。 */
-const handleMobileDataClick = (msg: Message) => {
-  if (shouldOpenMobileDataSheet(msg)) {
-    openMobileActions(msg, "data");
-    return;
-  }
-  openModelCallStats(msg);
-};
-
-/** 与 handleMobileDataClick 同源，保证「说的」和「做的」一致。 */
-const mobileDataAriaLabel = (msg: Message): string =>
-  shouldOpenMobileDataSheet(msg) ? "查看本会话的数据和文件" : "查看本次调用详情";
-
-/** 抽屉里至少有一组内容时，「⋯ 更多」才出现（对齐桌面 MessageActionMenus 的 hasMore 语义）。 */
-const hasMobileSheetContent = (msg: Message): boolean =>
-  Boolean(
-    hasConversationDataFile.value ||
-      msg.chatbiInsight?.actions?.length ||
-      (checkRole(msg, "agent") &&
-        isGeneralAgentMessage(msg) &&
-        !msg.chatbiInsight?.actions?.length &&
-        !msg.isThinking &&
-        visibleStreamBody(msg)) ||
-      msg.trace_id ||
-      msg.prompt_tokens !== undefined ||
-      msg.completion_tokens !== undefined ||
-      (canSaveGoldenReportFromMessage(msg) && checkRole(msg, "agent") && !msg.isThinking)
-  );
-
 /** ChatBI 追问分派：local_action 需要原始 action，其余走查询追问（与 ChatBIContinueAnalysis 内部一致）。 */
 const handleSheetChatbiAction = (action: ChatBIInsightAction, msg: Message) => {
   if (action.action_type === "local_action") {
@@ -6643,28 +4306,6 @@ const updateWidth = () => {
     device_type: isMobile.value ? '移动端(小屏幕)' : '桌面端(大屏幕)',
     display_hint: isMobile.value ? '窄屏排版优化' : '宽屏详尽展示'
   };
-};
-const showAddModal = ref(false);
-const newCommand = reactive({
-  label: "",
-  command: "",
-  sort_order: 10,
-});
-const addCommand = async () => {
-  if (!newCommand.label || !newCommand.command) return;
-  try {
-    const username = currentUser.value?.user_name || "unknown";
-    await axios.post("/api/portal/slash-commands/", {
-      ...newCommand,
-      created_by: username
-    });
-    await fetchSlashCommands();
-    showAddModal.value = false;
-    newCommand.label = "";
-    newCommand.command = "";
-  } catch (e) {
-    console.error("Failed to add command", e);
-  }
 };
 // --- PostMessage Protocol ---
 //
@@ -6942,121 +4583,6 @@ const startNewConversation = () => {
       chatInputRef.value?.focus();
     }
   });
-};
-const fetchSlashCommands = async () => {
-  try {
-    const headers: any = {};
-    if (config.token) {
-      headers["Authorization"] = `Bearer ${config.token}`;
-      headers["X-API-Key"] = config.token;
-    }
-    // 并行获取 RAGFlow 配置和快捷指令
-    const [configRes, res] = await Promise.all([
-      axios.get("/api/portal/ragflow/config", { headers }).catch(e => {
-        console.warn("Failed to fetch ragflow config", e);
-        return null;
-      }),
-      axios.get("/api/portal/slash-commands/", { headers }).catch(e => {
-        console.warn("Failed to fetch user slash-commands", e);
-        return { data: null };
-      })
-    ]);
-
-    if (configRes && configRes.data?.data) {
-      isKnowledgeEnabled.value = configRes.data.data.knowledge_base_enabled !== false;
-    } else {
-      isKnowledgeEnabled.value = true;
-    }
-
-    const sysCommands = SYSTEM_SLASH_COMMANDS.map(cmd => {
-      if (cmd.id === KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID) {
-        return {
-          ...cmd,
-          disabled: !isKnowledgeEnabled.value
-        };
-      }
-      return cmd;
-    });
-
-    if (res.data) {
-      // 获取用户命令
-      const userCommands = Array.isArray(res.data) ? res.data : [];
-      // 合并系统命令和用户命令，并按 sort_order 排序
-      slashCommands.value = [
-        ...sysCommands,
-        ...userCommands
-      ].sort((a, b) => (a.sort_order || 999) - (b.sort_order || 999));
-    } else {
-      slashCommands.value = [...sysCommands];
-    }
-  } catch (e) {
-    console.warn("Slash commands fetch failed", e);
-    const sysCommands = SYSTEM_SLASH_COMMANDS.map(cmd => {
-      if (cmd.id === KNOWLEDGE_PORTAL_SYSTEM_COMMAND_ID) {
-        return {
-          ...cmd,
-          disabled: !isKnowledgeEnabled.value
-        };
-      }
-      return cmd;
-    });
-    slashCommands.value = [...sysCommands];
-  }
-};
-let fetchModelsSeq = 0;
-const fetchModels = async () => {
-  const seq = ++fetchModelsSeq;
-  try {
-    // 聊天场景走 scope=chat：非管理员按模型白名单收窄（未配置白名单 = 全量，行为与今天一致）
-    const res = await modelApi.listAvailableForChat();
-    if (seq !== fetchModelsSeq) return;
-    if (res.data) {
-      const prevOverride = String(config.overrideModel || "").trim();
-      chatScopedModels.value = res.data.filter((m) => m.is_active);
-      availableModels.value = chatScopedModels.value.filter(
-        (m) => m.type === "llm" || m.type === "multimodal"
-      );
-      chatModelsLoaded.value = true;
-      // 实时刷新时若此前选中的覆盖模型刚刚被停用/移除，立即清理或提醒用户，避免继续展示失效选择
-      if (
-        prevOverride
-        && manualModelSwitchAllowed.value
-        && !availableModels.value.some((m) => m.model_id === prevOverride)
-      ) {
-        if (availableModels.value.length > 0) {
-          clearLocalModelOverride();
-          showToast(`已选模型「${prevOverride}」已停用或不可用，已恢复为默认模型`, "warning");
-        }
-      }
-    }
-  } catch (e) {
-    console.error("Failed to fetch models", e);
-  }
-};
-
-let lastHealthRefreshAt = 0;
-const refreshPinnedAgentHealth = async () => {
-  const key = String(urlPinnedAgentKey.value || "").trim();
-  if (!key) return;
-  try {
-    const res = await axios.get(`/api/portal/agents/${encodeURIComponent(key)}/embed-access`);
-    if (res.data) {
-      pinnedAgent.value = res.data;
-    }
-  } catch {
-    // 静默忽略，避免打断当前会话
-  }
-};
-/** 点开模型下拉或切回页面时，实时同步模型启用状态与智能体模型健康态 */
-const refreshChatModelAndAgentHealth = (force = false) => {
-  const now = Date.now();
-  if (!force && now - lastHealthRefreshAt < 3000) return;
-  lastHealthRefreshAt = now;
-  void fetchModels();
-  void fetchAllowedAgents(true);
-  if (urlPinnedAgentKey.value) {
-    void refreshPinnedAgentHealth();
-  }
 };
 const fetchAccountInfo = async () => {
   // Placeholder for future use (e.g., wallet, balance, user profile)
@@ -7635,136 +5161,6 @@ const fetchConversationHistory = async (
   return loadPromise;
 };
 
-const showQuotaStatusInChat = async () => {
-  const targetConversationId = conversationId.value;
-  const isStillCurrent = () =>
-    !embedUnmounted && conversationId.value === targetConversationId;
-  if (!targetConversationId) return;
-  messages.value.push({
-    id: Date.now(),
-    role: "user",
-    content: "/quota",
-    timestamp: new Date().toISOString(),
-  });
-  await refreshQuota();
-  if (!isStillCurrent()) return;
-  messages.value.push({
-    id: Date.now() + 1,
-    role: "agent",
-    agentName: "sys_quota",
-    agentDisplayName: "系统助手",
-    content: buildQuotaStatusMarkdown(quotaStatus.value),
-    timestamp: new Date().toISOString(),
-  });
-  autoScrollEnabled.value = true;
-  await nextTick();
-  if (!isStillCurrent()) return;
-  scrollToBottom(true);
-};
-
-// --- Logic ---
-const handleSystemCommand = async (cmd: string): Promise<boolean> => {
-  const normalizedCmd = normalizeAgentSwitchCommand(cmd, allowedAgents.value);
-  if (isDatasetPortalSlashCommand(normalizedCmd)) {
-    userInput.value = "";
-    if (isRoutingSettingsLocked.value && !agentHasCapability("data_query")) {
-      showToast("当前智能体不支持数据查询，无法打开数据门户", "warning");
-      return true;
-    }
-    if (showPortalDrawer.value) {
-      closePortalDrawer();
-    } else {
-      await openPortalDrawer();
-    }
-    return true;
-  }
-  if (isWorkspaceSlashCommand(normalizedCmd)) {
-    userInput.value = "";
-    toggleWorkspaceDrawer();
-    return true;
-  }
-  if (isMyArtifactsSlashCommand(normalizedCmd)) {
-    userInput.value = "";
-    toggleMyArtifactsDrawer();
-    return true;
-  }
-  if (isKnowledgePortalSlashCommand(normalizedCmd)) {
-    userInput.value = "";
-    if (isRoutingSettingsLocked.value && !agentHasCapability("knowledge_base")) {
-      showToast("当前智能体不支持知识库能力，无法打开知识库中心", "warning");
-      return true;
-    }
-    if (showKnowledgePortal.value) {
-      closeKnowledgePortal();
-    } else {
-      await openKnowledgePortal();
-    }
-    return true;
-  }
-  if (normalizedCmd === "/switch_to_auto" || normalizedCmd === "/switch_agent_auto") {
-    userInput.value = "";
-    if (isRoutingSettingsLocked.value) {
-      showToast("当前链接已锁定指定智能体，无法切换到智能委派", "warning");
-      return true;
-    }
-    switchToAuto();
-    return true;
-  }
-  if (normalizedCmd.startsWith("/switch_agent_expert?agent_id=")) {
-    userInput.value = "";
-    const agentId = normalizedCmd.split("?agent_id=")[1];
-    if (agentId) {
-      if (isRoutingSettingsLocked.value) {
-        showToast("当前链接已锁定指定智能体，无法切换其他专家", "warning");
-        return true;
-      }
-      switchToExpert(agentId);
-    }
-    return true;
-  }
-  switch (normalizedCmd) {
-    case "/history":
-      userInput.value = "";
-      showHistorySidebar.value = !showHistorySidebar.value;
-      return true;
-    case "/settings":
-      userInput.value = "";
-      showSettings.value = true;
-      return true;
-    case "/quota":
-    case "/tokens":
-      userInput.value = "";
-      await showQuotaStatusInChat();
-      return true;
-    case "/compact":
-      userInput.value = "";
-      await manualCompactEmbedContext();
-      return true;
-    case "/new":
-    case "/clear": // legacy alias
-      userInput.value = "";
-      void startNewConversation();
-      return true;
-    case "/project":
-      userInput.value = "";
-      // 与新会话一致：先清空当前对话内容并换新 conversation_id，再打开项目资源配置
-      // （同样要停掉在途生成，否则新会话的输入框会被上一轮的 isProcessing 锁住）
-      resetConversationScopedState();
-      messages.value = [];
-      config.enableGrounding = false;
-      generateNewConversation();
-      // 与新建会话一致：欢迎页停在顶部，不要沿用旧会话被夹出来的底部滚动位置。
-      settleInitialScroll();
-      postMessageToHost({
-        type: "CONVERSATION_CHANGED",
-        conversation_id: conversationId.value,
-        clear_host_conversation_pin: true,
-      });
-      openResourceScopeModal();
-      return true;
-  }
-  return false;
-};
 // UI Settings Actions
 const setTheme = (theme: string) => {
   applyTheme(theme);
@@ -7974,120 +5370,6 @@ const stopGeneration = (options?: StopGenerationOptions) => {
     }
   }
 };
-const citationPopover = ref<{
-  visible: boolean;
-  citation: any;
-  anchorRect: DOMRect | null;
-  anchorEl: HTMLElement | null;
-}>({
-  visible: false,
-  citation: null,
-  anchorRect: null,
-  anchorEl: null,
-});
-
-const closeCitationPopover = () => {
-  citationPopover.value.visible = false;
-  citationPopover.value.citation = null;
-  citationPopover.value.anchorRect = null;
-  citationPopover.value.anchorEl = null;
-};
-
-const openCitationPopover = (citation: any, event: MouseEvent | HTMLElement) => {
-  const anchor = event instanceof HTMLElement ? event : (event.currentTarget as HTMLElement);
-  if (!anchor) return;
-
-  if (
-    citationPopover.value.visible &&
-    citationPopover.value.citation === citation
-  ) {
-    closeCitationPopover();
-    return;
-  }
-
-  const rect = anchor.getBoundingClientRect();
-  citationPopover.value = {
-    visible: true,
-    citation,
-    anchorRect: new DOMRect(rect.x, rect.y, rect.width, rect.height),
-    anchorEl: anchor,
-  };
-};
-
-const resolveCitation = (msg: Message, citeId: string) => {
-  if (!msg.citations || msg.citations.length === 0) return null;
-
-  let target = msg.citations.find(
-    (c) =>
-      String(c.id) === String(citeId) ||
-      String(c.chunk_id) === String(citeId) ||
-      String(c.chunk_id)?.endsWith(String(citeId))
-  );
-
-  if (!target && /^\d+$/.test(citeId)) {
-    const idx = parseInt(citeId);
-    target = msg.citations[idx - 1] || msg.citations[idx];
-  }
-
-  return target || null;
-};
-
-/** Fig. n 只是 Markdown 渲染器的兼容匹配面，并非知识库引用，不能据此提示「已过期」 */
-const isKnowledgeCitationBadge = (text: string) => /^\s*[\[【]\s*ID\s*:/i.test(text);
-
-const handleShowCitation = async (msg: Message, citeId: string, anchor?: HTMLElement) => {
-  const anchorEl = anchor || (document.querySelector(`[data-cite-id="${citeId}"]`) as HTMLElement | null);
-
-  const target = resolveCitation(msg, citeId);
-  if (!target) {
-    // 引用详情走 Redis 旁路存储且有 TTL：历史消息解析不到即已过期，
-    // 流式进行中则可能只是事件还没到，两种状态必须区分。
-    if (!isKnowledgeCitationBadge(anchorEl?.textContent || "")) return;
-    showToast(
-      msg.isHistory ? "引用详情已过期，正文中的引用标记已无法展开" : "引用详情加载中，请稍候",
-      msg.isHistory ? "warning" : "info",
-    );
-    return;
-  }
-
-  msg.isCitationsExpanded = true;
-  await nextTick();
-  if (anchorEl) {
-    anchorEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
-    openCitationPopover(target, anchorEl);
-  }
-};
-
-const ragPreviewVisible = ref(false);
-const ragPreviewDatasetId = ref("");
-const ragPreviewDocId = ref("");
-const ragPreviewDocName = ref("");
-const ragPreviewPageNo = ref<string | number>(1);
-const ragPreviewContent = ref("");
-
-const ragPreviewFileUrl = computed(() => {
-  if (!ragPreviewDatasetId.value || !ragPreviewDocId.value) return "";
-  const datasetId = encodeURIComponent(ragPreviewDatasetId.value);
-  const docId = encodeURIComponent(ragPreviewDocId.value);
-  return `/api/portal/ragflow/datasets/${datasetId}/documents/${docId}/file`;
-});
-
-const handleViewOriginal = (citation: any) => {
-  closeCitationPopover();
-  if (citation.source_type === "web") {
-    if (citation.link) {
-      window.open(citation.link, "_blank");
-    }
-  } else {
-    ragPreviewDatasetId.value = citation.dataset_id || "";
-    ragPreviewDocId.value = citation.doc_id || "";
-    ragPreviewDocName.value = citation.doc_name || "文件预览";
-    ragPreviewPageNo.value = citation.page_no || 1;
-    ragPreviewContent.value = citation.content || "";
-    ragPreviewVisible.value = Boolean(ragPreviewDatasetId.value && ragPreviewDocId.value);
-  }
-};
-
 const chatbiMonitorDialogOpen = ref(false);
 const chatbiMonitorResultId = ref<string>();
 const handleChatBIMonitorCreated = (payload: { created: boolean }) => {
@@ -8624,7 +5906,7 @@ const pinnedDrawerMarginStyle = computed(() => {
   return style;
 });
 
-let datasetMenuRefreshSeq = 0; // @conversation-scoped: resetConversationScopedState
+let datasetMenuRefreshSeq = 0; // @conversation-scoped: datasetMenuRefreshSeq
 const refreshDatasetMenuNavigation = async (msg: Message) => {
   if (
     datasetMenuLoading.value
@@ -8763,7 +6045,7 @@ const {
   markStreamLastFrameAt: (ts) => {
     streamLastFrameAt = ts;
   },
-  getBrowserOpenGeneration: () => browserOpenGeneration,
+  getBrowserOpenGeneration,
   clearThoughtTimer: () => {
     if (thoughtTimer) {
       clearInterval(thoughtTimer);

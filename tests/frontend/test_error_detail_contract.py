@@ -27,13 +27,15 @@ def test_error_detail_card_is_collapsed_safe_text_and_copyable():
 
 def test_both_chat_surfaces_use_shared_error_presentation_and_detail_card():
     embed = _source("frontend/src/views/EmbedChat.vue")
+    embed_agent_msg = _source("frontend/src/components/embed/EmbedAgentMessage.vue")
     embed_types = _source("frontend/src/types/embedChat.ts")
     embed_send = _source("frontend/src/composables/embed/useEmbedSendMessage.ts")
-    assert "ErrorDetailCard" in embed
+    assert "<EmbedAgentMessage" in embed
+    assert "ErrorDetailCard" in embed_agent_msg
     assert "useEmbedSendMessage(" in embed
     assert "applyStreamErrorMessage" in embed_send
     assert "StreamErrorDetail" in embed_types
-    assert "errorDetail" in embed
+    assert "errorDetail" in embed_agent_msg
     assert "> ❌ **服务异常**" not in embed and "> ❌ **服务异常**" not in embed_send
     assert "> 服务异常: " not in embed and "> 服务异常: " not in embed_send
 
@@ -47,7 +49,11 @@ def test_both_chat_surfaces_use_shared_error_presentation_and_detail_card():
 
 
 def test_error_detail_card_is_rendered_after_main_message_content():
-    for path in ("frontend/src/views/EmbedChat.vue", "frontend/src/views/AgentDebug.vue"):
+    assert "<EmbedAgentMessage" in _source("frontend/src/views/EmbedChat.vue")
+    for path in (
+        "frontend/src/components/embed/EmbedAgentMessage.vue",
+        "frontend/src/views/AgentDebug.vue",
+    ):
         source = _source(path)
         renderer_at = source.find("<MessageRenderer")
         detail_at = source.find("<ErrorDetailCard")

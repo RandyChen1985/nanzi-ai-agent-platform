@@ -76,9 +76,11 @@ def test_config_has_an_explicit_default():
 
 def test_state_round_trips_through_local_storage():
     chat = _chat()
+    routing = Path("frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
 
     # 读写走按实例分桶的 helper：`instance_id` 不同的挂件互不覆盖
-    assert 'writeConfigValue("yovole_hide_chat_avatar", config.hideChatAvatar ? "1" : "0")' in chat
+    assert "useEmbedRoutingAndAgents(" in chat
+    assert 'writeConfigValue("yovole_hide_chat_avatar", config.hideChatAvatar ? "1" : "0")' in routing
     assert 'readConfigValue("yovole_hide_chat_avatar")' in chat
     assert 'config.hideChatAvatar = savedHideChatAvatar === "1"' in chat
 
@@ -87,45 +89,52 @@ def test_state_round_trips_through_local_storage():
 
 
 USER_MSG = Path("frontend/src/components/embed/EmbedUserMessage.vue")
+AGENT_MSG = Path("frontend/src/components/embed/EmbedAgentMessage.vue")
 
 
 def _user_msg() -> str:
     return USER_MSG.read_text(encoding="utf-8")
 
 
+def _agent_msg() -> str:
+    return AGENT_MSG.read_text(encoding="utf-8")
+
+
 def test_both_avatars_are_conditionally_rendered():
     chat = _chat()
     user_msg = _user_msg()
+    agent_msg = _agent_msg()
 
-    # 用户头像（EmbedUserMessage）+ AI 头像（EmbedChat），各一处
+    # 用户头像（EmbedUserMessage）+ AI 头像（EmbedAgentMessage），各一处
     assert ':hide-chat-avatar="Boolean(config.hideChatAvatar)"' in chat
+    assert ':hide-chat-avatar="config.hideChatAvatar"' in chat
     assert user_msg.count('v-if="!hideChatAvatar"') == 1
-    assert chat.count('v-if="!config.hideChatAvatar"') == 1
+    assert agent_msg.count('v-if="!hideChatAvatar"') == 1
 
 
 def test_spacers_collapse_with_the_avatars():
     """三处为对齐头像而存在的间距，必须跟着头像一起收掉。"""
 
-    chat = _chat()
     user_msg = _user_msg()
+    agent_msg = _agent_msg()
 
     # 1) 两个消息行的 space-x-2
     assert user_msg.count("{ 'space-x-2': !hideChatAvatar }") == 1
-    assert chat.count("{ 'space-x-2': !config.hideChatAvatar }") == 1
+    assert agent_msg.count("{ 'space-x-2': !hideChatAvatar }") == 1
     # 2) 用户消息操作行的 pr-10（40px = 头像宽度）
     assert "hideChatAvatar ? 'pr-0' : 'pr-10'" in user_msg
     # 3) AI 名字胶囊的 ml-1（4px，与头像左边缘对齐）
-    assert "config.hideChatAvatar ? 'ml-0' : 'ml-1'" in chat
+    assert "hideChatAvatar ? 'ml-0' : 'ml-1'" in agent_msg
 
 
 def test_bubbles_widen_when_avatars_are_hidden():
-    chat = _chat()
     user_msg = _user_msg()
+    agent_msg = _agent_msg()
 
     # 用户气泡：85% -> 94%
     assert "hideChatAvatar ? 'max-w-[94%]' : 'max-w-[85%]'" in user_msg
     # AI 气泡列：90% -> 满宽
-    assert "config.hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'" in chat
+    assert "hideChatAvatar ? 'max-w-full' : 'max-w-[90%]'" in agent_msg
 
 
 def test_edit_mode_width_tracks_the_bubble():
@@ -144,8 +153,10 @@ def test_hidden_mode_does_not_reuse_the_border_switch():
     """两个开关互不牵连：只藏头像时消息外框该怎样还怎样。"""
 
     chat = _chat()
+    agent_msg = _agent_msg()
 
     assert "config.hideChatAvatar" in chat
-    assert "'message-borderless': config.hideMessageBorder" in chat
+    assert ':hide-message-border="config.hideMessageBorder"' in chat
+    assert "'message-borderless': hideMessageBorder" in agent_msg
     # 头像隐藏不应顺手改消息外框的判定
     assert "hideMessageBorder: config.hideChatAvatar" not in chat

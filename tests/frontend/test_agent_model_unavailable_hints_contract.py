@@ -52,15 +52,17 @@ def test_chat_input_renders_top_banner_and_blocks_send_only_without_fallback():
 
 def test_embed_chat_wires_agent_model_issue_and_admin_route():
     embed_src = (ROOT / "frontend/src/views/EmbedChat.vue").read_text(encoding="utf-8")
+    routing_src = (ROOT / "frontend/src/composables/embed/useEmbedRoutingAndAgents.ts").read_text(encoding="utf-8")
     recovery_src = (ROOT / "frontend/src/composables/embed/useEmbedStreamRecovery.ts").read_text(encoding="utf-8")
+    assert "useEmbedRoutingAndAgents(" in embed_src
     assert ':agent-model-issue="effectiveChatAgent?.model_issue || null"' in embed_src
     assert '@manage-model-issue="handleManageModelIssue"' in embed_src
     assert '@refresh-models="refreshChatModelAndAgentHealth(true)"' in embed_src
     assert "useEmbedStreamRecovery(" in embed_src
     assert "refreshChatModelAndAgentHealth: (force = false) => refreshChatModelAndAgentHealth(force)" in embed_src
     assert "options.refreshChatModelAndAgentHealth(false)" in recovery_src
-    assert 'const handleManageModelIssue =' in embed_src
-    assert "window.self !== window.top" in embed_src
+    assert 'const handleManageModelIssue =' in routing_src
+    assert "window.self !== window.top" in routing_src
 
     input_src = (ROOT / "frontend/src/components/embed/ChatInput.vue").read_text(encoding="utf-8")
     assert 'emit("refresh-models")' in input_src

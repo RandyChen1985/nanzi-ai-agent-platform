@@ -113,9 +113,14 @@ def test_drawer_supports_json_formatting_and_audit_limit():
 
 def test_embed_chat_wires_drawer():
     chat = _read(EMBED)
+    agent_msg = _read(ROOT / "frontend" / "src" / "components" / "embed" / "EmbedAgentMessage.vue")
+    citations = _read(ROOT / "frontend" / "src" / "composables" / "embed" / "useEmbedCitationsAndPreview.ts")
     assert "ToolOutputDrawer" in chat
+    assert "useEmbedCitationsAndPreview(" in chat
     assert "view-tool-output" in chat
-    assert "/api/v1/chat/logs/" in chat, "完整输出应回查审计轨迹，而不是塞进 SSE"
+    assert '@view-tool-output="openToolOutputDrawer(msg, $event)"' in chat
+    assert '@view-tool-output="emit(\'view-tool-output\', $event)"' in agent_msg
+    assert "/api/v1/chat/logs/" in citations, "完整输出应回查审计轨迹，而不是塞进 SSE"
 
 
 @pytest.mark.parametrize("migration", [MYSQL_MIGRATION, PG_MIGRATION])
