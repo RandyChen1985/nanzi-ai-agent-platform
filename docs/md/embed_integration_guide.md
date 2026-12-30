@@ -496,6 +496,13 @@ document.getElementById('nanzi-close-btn').onclick = () => {
 | `CONVERSATION_CHANGED`  | `{ conversation_id, clear_host_conversation_pin }`                 | 会话发生切换或重置时通知宿主。                                   |
 | `USER_FEEDBACK`         | `{ message_id, trace_id, feedback: "up" \| "down" \| null }`         | 用户点击点赞、点踩或取消反馈时触发。                             |
 | `OPEN_DATA_PORTAL_FULL` | `{}`                                                               | 用户点击数据门户卡片，请求宿主跳转至完整门户大屏。               |
+| `CONTEXT_UPDATED`       | `{ ok, via, applied_keys, ignored_keys, reason? }`                  | `UPDATE_CONTEXT` / `SYNC_STATE` 的更新回执；`ok=false` 时 `reason` 为 `invalid_payload` 或 `merge_failed`。 |
+
+**上下文更新回执说明**：`applied_keys` 列出本次实际生效的字段路径（例如
+`business_context.ticket_id`、`device_type`），`ignored_keys` 列出因身份、权限、令牌类
+字段过滤而被忽略的路径；回执只包含字段路径，不回传字段值。上下文只影响**下一条消息**，
+不会立即触发 Agent 回复；身份、权限与凭据始终以 Ticket/Token 认证结果为准，不能通过
+业务上下文覆盖。
 
 ---
 
@@ -742,4 +749,3 @@ window.addEventListener('message', async (event) => {
    会静默失败，需刷新页面、或由宿主发送 `RESET_SESSION` + 新 ticket 才会重新核验。
 4. **不经 axios 的资源请求不带令牌**：页面内由浏览器直接发起的图片 / 下载等请求无法附加
    请求头，跨站场景下这些链接可能失效（与 `/embed/chat` 的限制一致）。
-

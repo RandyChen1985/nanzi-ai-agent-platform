@@ -1055,6 +1055,7 @@ import { shouldStartConversationHistoryLoad } from "@/utils/conversationHistoryR
 import { FIRST_SCREEN_SKELETON_TIMEOUT_MS, shouldStartThreadSkeleton, threadSkeletonRemainingVisibleMs } from "@/utils/embedFirstScreen";
 import { isApiSuccess } from "@/utils/apiEnvelope";
 import { computePinnedDrawerLayout } from "@/utils/pinnedDrawerLayout";
+import { mergeEmbedBusinessContext } from "@/utils/embedBusinessContext";
 import { useToast, type ToastType } from "../composables/useToast";
 import { useTokenQuota } from "../composables/useTokenQuota";
 import { useContextUsage } from "@/composables/useContextUsage";
@@ -3335,86 +3336,12 @@ const generateNewConversation = (options: { persist?: boolean } = {}) => {
 
 // Context
 const injectedContext = ref<Record<string, any>>({});
-const BUSINESS_CONTEXT_RESERVED_KEYS = new Set([
-  "user_id",
-  "user_name",
-  "username",
-  "real_name",
-  "user_role",
-  "role",
-  "role_name",
-  "is_admin",
-  "account_id",
-  "department",
-  "dept_name",
-  "dept_code",
-  "org_path",
-  "user_dimensions",
-  "user_info",
-  "user",
-  "current_user",
-  "authenticated_user",
-  "auth_user",
-  "permissions",
-  "permission",
-  "permission_ids",
-  "tenant_id",
-  "tenant",
-  "tenant_name",
-  "org_id",
-  "organization_id",
-  "organization",
-  "is_superuser",
-  "is_staff",
-  "auth_id",
-  "auth_user_id",
-  "api_key",
-  "token",
-  "access_token",
-  "authorization",
-]);
-const BUSINESS_CONTEXT_RUNTIME_KEYS = new Set(["device_type", "display_hint"]);
-const isContextRecord = (value: unknown): value is Record<string, any> =>
-  Boolean(value) && typeof value === "object" && !Array.isArray(value);
-const sanitizeBusinessValue = (value: any): any => {
-  if (Array.isArray(value)) return value.map(sanitizeBusinessValue);
-  if (!isContextRecord(value)) return value;
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([key]) => !BUSINESS_CONTEXT_RESERVED_KEYS.has(key.trim().toLowerCase()))
-      .map(([key, item]) => [key, sanitizeBusinessValue(item)]),
-  );
-};
+// 过滤/合并规则已抽到 utils/embedBusinessContext.ts（纯函数，Node 可直接跑行为测试）。
+// 这里负责写回 injectedContext，并把「生效/被忽略」的字段路径返回给宿主桥接层做回执。
 const mergeBusinessContext = (rawContext: unknown) => {
-  if (!isContextRecord(rawContext)) return;
-  const nestedContext = isContextRecord(rawContext.business_context)
-    ? rawContext.business_context
-    : {};
-  const directContext = Object.fromEntries(
-    Object.entries(rawContext).filter(
-      ([key]) => key !== "business_context" && !BUSINESS_CONTEXT_RUNTIME_KEYS.has(key),
-    ),
-  );
-  const nextBusinessContext = {
-    ...(isContextRecord(injectedContext.value.business_context)
-      ? injectedContext.value.business_context
-      : {}),
-    ...nestedContext,
-    ...directContext,
-  };
-  const sanitizedBusinessContext = sanitizeBusinessValue(nextBusinessContext);
-  const nextContext = Object.fromEntries(
-    Object.entries(injectedContext.value).filter(
-      ([key]) => key !== "business_context" && !BUSINESS_CONTEXT_RESERVED_KEYS.has(key),
-    ),
-  );
-  for (const key of BUSINESS_CONTEXT_RUNTIME_KEYS) {
-    if (Object.prototype.hasOwnProperty.call(rawContext, key)) {
-      nextContext[key] = rawContext[key];
-    }
-  }
-  nextContext.business_context = sanitizedBusinessContext;
-  injectedContext.value = nextContext;
+  const merged = mergeEmbedBusinessContext(injectedContext.value, rawContext);
+  injectedContext.value = merged.context;
+  return { appliedKeys: merged.appliedKeys, ignoredKeys: merged.ignoredKeys };
 };
 // Network
 const connectionStatus = ref<"connected" | "disconnected" | "reconnecting">(

@@ -117,10 +117,26 @@
             <!-- 2. Context Injection -->
             <section class="space-y-3">
                 <h3 class="text-sm font-bold text-gray-500 uppercase tracking-wider">2. 注入上下文</h3>
+                <p class="text-xs text-gray-500 leading-relaxed">
+                    通过 postMessage 动态同步宿主业务字段。仅业务字段进入上下文；身份、权限、令牌类字段会被忽略；写入后在下一条消息才会带入提示词，切换登录身份后会清空并需要重新注入。
+                </p>
                 <div class="grid grid-cols-1 gap-2">
-                    <textarea v-model="contextPayload" rows="3" class="w-full text-xs font-mono border-gray-300 rounded-md" placeholder='{"business_context": {"ticket_id": "INC-1001", "current_url": "/home"}}'></textarea>
+                    <textarea v-model="contextPayload" rows="5" class="w-full text-xs font-mono border-gray-300 rounded-md" placeholder='{"business_context": {"ticket_id": "INC-1001", "current_url": "/home"}}'></textarea>
                 </div>
-                <button @click="sendContext" class="w-full py-2 bg-gray-600 text-white rounded-md text-sm hover:bg-gray-700">注入 UPDATE_CONTEXT</button>
+                <button
+                    @click="sendContext"
+                    :disabled="contextFeedback.state === 'pending'"
+                    class="w-full py-2 bg-gray-600 text-white rounded-md text-sm hover:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                    {{ contextFeedback.state === 'pending' ? '等待组件确认…' : '注入 UPDATE_CONTEXT' }}
+                </button>
+                <p
+                    v-if="contextFeedback.state !== 'idle'"
+                    class="text-xs leading-relaxed break-words"
+                    :class="contextFeedbackClass"
+                >
+                    {{ contextFeedback.message }}
+                </p>
             </section>
 
              <hr class="border-gray-100">
@@ -448,6 +464,25 @@
     const showIntegrationGuide = ref(false);
     const activeIntegrationTab = ref('markdown_docs');
     const { showToast } = useToast();
+    type ContextFeedbackState = 'idle' | 'pending' | 'success' | 'warning' | 'error';
+    const contextFeedback = ref<{ state: ContextFeedbackState; message: string }>({
+        state: 'idle',
+        message: '',
+    });
+    const contextFeedbackClass = computed(() => {
+        switch (contextFeedback.value.state) {
+            case 'success':
+                return 'text-green-600';
+            case 'warning':
+                return 'text-amber-600';
+            case 'error':
+                return 'text-red-600';
+            default:
+                return 'text-gray-500';
+        }
+    });
+    const CONTEXT_ACK_TIMEOUT_MS = 2500;
+    let contextAckTimer: ReturnType<typeof setTimeout> | null = null;
 
 const config = reactive({
     authMode: 'ticket' as 'ticket' | 'token',
@@ -636,6 +671,7 @@ async def get_ai_embed_ticket(username: str = "zhangsan"):
 - \`NANZI_WIDGET_READY\`: 组件就绪
 - \`INIT_SUCCESS\`: 鉴权成功并就绪 (携带 user 信息)
 - \`INIT_FAILURE\`: \`{ reason: 'invalid_ticket' }\` (会话过期，需重新申请 ticket 续期)
+- \`CONTEXT_UPDATED\`: \`{ ok, via, applied_keys, ignored_keys, reason? }\` (上下文更新回执；身份/权限字段被忽略时列在 ignored_keys)
 - \`USER_FEEDBACK\`: \`{ feedback: 'up' | 'down' }\` (用户点赞点踩)`,
         },
         {
@@ -933,12 +969,13 @@ const disconnect = () => {
 const postMsg = (type: string, payload: any = {}) => {
     if (!widgetFrame.value?.contentWindow) {
         log('Error: Widget frame not ready');
-        return;
+        return false;
     }
     
     // In production, targetOrigin should be specific
     widgetFrame.value.contentWindow.postMessage({ type, ...payload }, window.location.origin);
     log(`TX: ${type}`);
+    return true;
 };
 
 const sendInit = async () => {
@@ -996,13 +1033,106 @@ const sendInit = async () => {
     });
 };
 
-const sendContext = () => {
-    try {
-        const payload = JSON.parse(contextPayload.value);
-        postMsg('UPDATE_CONTEXT', { payload });
-    } catch (e) {
-        log('Error: Invalid JSON Context');
+const clearContextAckTimer = () => {
+    if (contextAckTimer) {
+        clearTimeout(contextAckTimer);
+        contextAckTimer = null;
     }
+};
+
+const summarizeContextKeys = (keys: string[], max = 3) => {
+    const shown = keys.slice(0, max).join('、');
+    return keys.length > max ? `${shown} 等 ${keys.length} 个` : shown;
+};
+
+const handleContextAck = (data: any) => {
+    clearContextAckTimer();
+    const applied: string[] = Array.isArray(data.applied_keys)
+        ? data.applied_keys.map((key: unknown) => String(key))
+        : [];
+    const ignored: string[] = Array.isArray(data.ignored_keys)
+        ? data.ignored_keys.map((key: unknown) => String(key))
+        : [];
+    const via = data.via === 'SYNC_STATE' ? 'SYNC_STATE' : 'UPDATE_CONTEXT';
+
+    if (!data.ok) {
+        const reasonMap: Record<string, string> = {
+            invalid_payload: '上下文内容必须是 JSON 对象',
+            merge_failed: '组件合并上下文时出错',
+        };
+        const msg = `注入失败：${reasonMap[data.reason] || data.reason || '未知原因'}（${via}）`;
+        contextFeedback.value = { state: 'error', message: msg };
+        log(`RX: CONTEXT_UPDATED — ${msg}`);
+        showToast(msg, 'error');
+        return;
+    }
+
+    const appliedText = summarizeContextKeys(applied);
+    const ignoredText = summarizeContextKeys(ignored);
+    if (applied.length === 0 && ignored.length === 0) {
+        const msg = '组件已确认，但内容里没有可写入的业务字段（空对象）';
+        contextFeedback.value = { state: 'warning', message: msg };
+        log(`RX: CONTEXT_UPDATED — ${msg}`);
+        showToast(msg, 'warning');
+        return;
+    }
+    if (applied.length === 0) {
+        const msg = `未写入任何字段：已忽略 ${ignored.length} 个身份/权限字段（${ignoredText}）`;
+        contextFeedback.value = { state: 'error', message: msg };
+        log(`RX: CONTEXT_UPDATED — ${msg}`);
+        showToast(msg, 'warning');
+        return;
+    }
+
+    let msg = `注入已生效（${via}）：${applied.length} 个字段（${appliedText}），将在你发送下一条消息时带入提示词`;
+    if (ignored.length > 0) {
+        msg += `；另有 ${ignored.length} 个身份/权限字段被忽略（${ignoredText}）`;
+    }
+    contextFeedback.value = {
+        state: ignored.length > 0 ? 'warning' : 'success',
+        message: msg,
+    };
+    log(`RX: CONTEXT_UPDATED — ${msg}`);
+    showToast(msg, ignored.length > 0 ? 'warning' : 'success');
+};
+
+const sendContext = () => {
+    clearContextAckTimer();
+    let parsed: unknown;
+    try {
+        parsed = JSON.parse(contextPayload.value);
+    } catch {
+        const msg = '上下文 JSON 解析失败，请检查格式（如 {"business_context": {"ticket_id": "INC-1001"}}）';
+        contextFeedback.value = { state: 'error', message: msg };
+        log('Error: Invalid JSON Context');
+        showToast(msg, 'error');
+        return;
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        const msg = '上下文内容必须是 JSON 对象';
+        contextFeedback.value = { state: 'error', message: msg };
+        log('Error: Context payload must be a JSON object');
+        showToast(msg, 'error');
+        return;
+    }
+    contextFeedback.value = {
+        state: 'pending',
+        message: '已发送 UPDATE_CONTEXT，等待组件确认…',
+    };
+    if (!postMsg('UPDATE_CONTEXT', { payload: parsed })) {
+        const msg = '发送失败：组件 iframe 尚未就绪，请确认页面已加载完成';
+        contextFeedback.value = { state: 'error', message: msg };
+        showToast(msg, 'error');
+        return;
+    }
+    contextAckTimer = setTimeout(() => {
+        contextAckTimer = null;
+        if (contextFeedback.value.state !== 'pending') return;
+        const msg = '组件未确认：请先点击「发送登录请求」并确认 iframe 已加载完成；若仍无回执，请查看浏览器控制台';
+        contextFeedback.value = { state: 'error', message: msg };
+        log('Warn: CONTEXT_UPDATED 回执超时');
+        showToast(msg, 'error');
+    }, CONTEXT_ACK_TIMEOUT_MS);
 };
 
 const resetSession = async () => {
@@ -1048,6 +1178,10 @@ const toggleExpand = () => {
 const handleMessage = (event: MessageEvent) => {
     const data = event.data;
     if (data.source === 'nanzi-agent-embed') {
+        if (data.type === 'CONTEXT_UPDATED') {
+            handleContextAck(data);
+            return;
+        }
         if (data.type === 'INIT_SUCCESS') {
             const user = data.user;
             const displayName = user?.real_name || user?.user_name;
@@ -1084,6 +1218,7 @@ onMounted(async () => {
 });
 
 onUnmounted(() => {
+    clearContextAckTimer();
     window.removeEventListener('message', handleMessage);
 });
 </script>

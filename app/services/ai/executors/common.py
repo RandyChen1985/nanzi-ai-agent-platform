@@ -859,6 +859,22 @@ def normalize_messages_for_llm(messages: List[BaseMessage]) -> List[BaseMessage]
     return [merged_system] + non_system_messages
 
 
+def resolve_native_system_content(messages: List[BaseMessage], fallback: str) -> str:
+    """取原生 Agent 的 system 内容：优先归一化后的首条系统消息。
+
+    原生 Agent 把 system prompt 单独传给 Agent，inputs 又用 `runtime_messages[1:]`
+    跳过首条系统消息。这里必须取 normalize_messages_for_llm 合并后的 index 0，
+    否则 history 里的 system 注入（宿主 business_context、上下文压缩摘要等）
+    会在这条有工具的路径上被静默丢掉。
+    """
+    first = messages[0] if messages else None
+    if isinstance(first, SystemMessage):
+        content = _system_content_text(first)
+        if content:
+            return content
+    return fallback
+
+
 def append_system_instruction(messages: List[BaseMessage], content: str) -> None:
     """Append a runtime instruction without creating a mid-conversation SystemMessage."""
     instruction = (content or "").strip()

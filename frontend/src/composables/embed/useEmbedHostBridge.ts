@@ -4,6 +4,10 @@ import {
   parseOrigin,
   resolveHostTargetOrigin,
 } from "@/utils/embedHostTrust";
+import {
+  buildContextUpdatedAck,
+  type ContextUpdateAckOutcome,
+} from "@/utils/embedBusinessContext";
 import type { ToastType } from "@/composables/useToast";
 
 export interface SavedReportFocusRequest {
@@ -35,7 +39,8 @@ export interface UseEmbedHostBridgeOptions {
   openPortalDrawer: () => Promise<void> | void;
   handlePortalQuickQuestion: (query: string, action: "send" | "fill") => Promise<void> | void;
   onInitConfig: (data: Record<string, any>) => Promise<void> | void;
-  onMergeBusinessContext: (rawContext: unknown) => void;
+  /** 返回生效/被忽略的字段路径时，组件会回发 `CONTEXT_UPDATED` 回执。 */
+  onMergeBusinessContext: (rawContext: unknown) => ContextUpdateAckOutcome | void;
   onStopGeneration: () => void;
   onAuthRecovered: () => Promise<void> | void;
   onResetSession: (newToken?: string, ticket?: string) => Promise<void> | void;
@@ -481,6 +486,27 @@ export function useEmbedHostBridge(options: UseEmbedHostBridgeOptions) {
     resetParentChatTopBg();
   });
 
+  /**
+   * 合并宿主下发的业务上下文并回执。无论成功、payload 非法还是合并异常都必须回发
+   * `CONTEXT_UPDATED`：宿主（尤其组件调试台）否则只能靠猜，用户会以为按钮没生效。
+   */
+  const applyHostBusinessContext = (
+    via: "UPDATE_CONTEXT" | "SYNC_STATE",
+    rawContext: unknown,
+  ) => {
+    if (!rawContext || typeof rawContext !== "object" || Array.isArray(rawContext)) {
+      postMessageToHost(buildContextUpdatedAck(via, null, "invalid_payload"));
+      return;
+    }
+    try {
+      const result = options.onMergeBusinessContext(rawContext);
+      postMessageToHost(buildContextUpdatedAck(via, result || null));
+    } catch (error) {
+      console.warn("[Embed] 合并宿主业务上下文失败:", error);
+      postMessageToHost(buildContextUpdatedAck(via, null, "merge_failed"));
+    }
+  };
+
   const handlePostMessage = (event: MessageEvent) => {
     // 来源校验必须早于任何字段读取：这条消息可能带着 token / ticket / business_context。
     if (!isTrustedHostMessage(event)) {
@@ -509,19 +535,11 @@ export function useEmbedHostBridge(options: UseEmbedHostBridgeOptions) {
         break;
       case "SYNC_STATE":
         // Host syncing page state (e.g. current URL, selected item)
-        if (data.payload) {
-          options.onMergeBusinessContext(data.payload);
-          console.log("State synced from host:", options.injectedContext.value.business_context);
-        }
+        applyHostBusinessContext("SYNC_STATE", data.payload);
         break;
-      case "UPDATE_CONTEXT": {
-        const newContext = data.payload || data.context;
-        if (newContext) {
-          options.onMergeBusinessContext(newContext);
-          console.log("Context updated:", options.injectedContext.value.business_context);
-        }
+      case "UPDATE_CONTEXT":
+        applyHostBusinessContext("UPDATE_CONTEXT", data.payload || data.context);
         break;
-      }
       case "SET_THEME":
         applyTheme(data.theme, data.styleVars);
         break;

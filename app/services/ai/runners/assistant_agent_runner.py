@@ -64,6 +64,7 @@ from app.services.ai.executors.common import (
     convert_history_to_messages,
     extract_tokens_from_message,
     normalize_messages_for_llm,
+    resolve_native_system_content,
     MODEL_STREAM_MAX_RETRIES,
     build_stream_retry_log,
     build_stream_error_log,
@@ -2053,7 +2054,10 @@ class AssistantAgentRunner(BaseExecutor):
                     _preflight_user_query
                 )
 
-        native_system_content = system_content
+        # runtime_messages 已归一化：所有 system（base prompt + history 里的宿主业务上下文、
+        # 上下文压缩摘要等）都合并到 index 0。原生 Agent 的 inputs 会跳过这条首消息，
+        # 所以传给 Agent 的 system_content 也必须取合并后的结果，不能用原始 system_content。
+        native_system_content = resolve_native_system_content(runtime_messages, system_content)
         if recall_query_pending:
             # 与工具便签同口径：追加到 System Prompt 末尾，别把可缓存的稳定前缀打穿。
             native_system_content = self._append_tool_nudge(
@@ -2524,6 +2528,8 @@ class AssistantAgentRunner(BaseExecutor):
                     latest_user_messages = self._latest_user_runtime_messages(runtime_messages)
                     inputs = to_agentscope_messages(compat_to_runtime_messages(latest_user_messages))
                 else:
+                    # 首条是 normalize_messages_for_llm 合并后的 system，已通过
+                    # native_system_content 单独传给 Agent；这里只送非 system 消息。
                     inputs = to_agentscope_messages(compat_to_runtime_messages(runtime_messages[1:]))
 
                 state = new_native_stream_state(

@@ -315,6 +315,7 @@ sequenceDiagram
 | `TOGGLE_TOPBAR` | 请求宿主切换顶栏 |
 | `USER_FEEDBACK` | 透传用户反馈 |
 | `OPEN_DATA_PORTAL_FULL` | 请求打开完整数据门户 |
+| `CONTEXT_UPDATED` | 对 `UPDATE_CONTEXT` / `SYNC_STATE` 的更新回执（`ok`、`applied_keys`、`ignored_keys`、`reason`） |
 
 安全与接线约束：
 

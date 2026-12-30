@@ -17,6 +17,7 @@ def _source(relative_path: str) -> str:
 def test_embedchat_does_not_accept_host_identity_overrides():
     source = _source("frontend/src/views/EmbedChat.vue")
     auth_source = _source("frontend/src/composables/embed/useEmbedAuth.ts")
+    context_util = _source("frontend/src/utils/embedBusinessContext.ts")
 
     assert "useEmbedAuth(" in source
     assert "data.user_info" not in source
@@ -32,8 +33,10 @@ def test_embedchat_does_not_accept_host_identity_overrides():
     assert "data.user)" not in init_body
     assert "currentUser" not in init_body
     assert "business_context" in source
-    assert "const sanitizeBusinessValue =" in source
-    assert "key.trim().toLowerCase()" in source
+    # 合并/过滤实现已抽到纯函数模块；EmbedChat 仍必须经该入口处理宿主上下文
+    assert "mergeEmbedBusinessContext(" in source
+    assert "const sanitizeBusinessValue =" in context_util
+    assert "key.trim().toLowerCase()" in context_util
     assert "delete logData.user_info" in auth_source
 
 

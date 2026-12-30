@@ -7,6 +7,7 @@ from app.services.ai.executors.common import (
     append_system_instruction,
     convert_history_to_messages,
     normalize_messages_for_llm,
+    resolve_native_system_content,
     _plain_user_text,
 )
 
@@ -162,6 +163,35 @@ def test_normalize_messages_for_llm_merges_system_messages_at_beginning():
     assert "primary system" in normalized[0].content
     assert "runtime context" in normalized[0].content
     assert [type(m) for m in normalized[1:]] == [HumanMessage, HumanMessage]
+
+
+def test_resolve_native_system_content_keeps_runtime_system_messages():
+    """有工具的原生 Agent 路径必须带上归一化后的运行时会话上下文。
+
+    宿主注入的 `business_context` 在 AssembleStep 里以 system 消息塞进 history；
+    `normalize_messages_for_llm` 会把 base prompt 与它合并到 index 0，原生路径的
+    inputs 再用 `runtime_messages[1:]` 跳过首条系统消息。如果这时还拿原始的
+    `system_content` 去构建 Agent，注入上下文就会被静默丢掉。
+    """
+    normalized = normalize_messages_for_llm(
+        [
+            SystemMessage(content="primary system"),
+            HumanMessage(content="hello"),
+            SystemMessage(
+                content="# Session Runtime Context\n"
+                "- **business_context.ticket_id**: INC-1001"
+            ),
+        ]
+    )
+
+    content = resolve_native_system_content(normalized, "primary system")
+
+    assert "primary system" in content
+    assert "INC-1001" in content
+    # 没有 system 消息时退回原来的 system_content，而不是把整个内容清空
+    assert resolve_native_system_content(
+        [HumanMessage(content="hello")], "primary system"
+    ) == "primary system"
 
 
 def test_append_system_instruction_merges_into_first_system_message():
