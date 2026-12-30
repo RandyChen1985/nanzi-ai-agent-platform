@@ -5,7 +5,11 @@
 // 「已有行就不覆盖」的守卫把它挡在门外。
 import assert from 'node:assert/strict'
 
-import { canAdoptSkeleton } from '../../frontend/src/utils/credentialRotateSeed.ts'
+import {
+  canAdoptSkeleton,
+  extractTemplateExtras,
+  mergeTemplateExtras,
+} from '../../frontend/src/utils/credentialRotateSeed.ts'
 
 const SKELETON = JSON.stringify({ user: '', pwd: '' })
 
@@ -35,5 +39,24 @@ assert.equal(canAdoptSkeleton([{ key: '', value: '' }], '   '), false)
 
 // --- 8. 首尾空白也算「没填」：光标点过不算动过手 ---
 assert.equal(canAdoptSkeleton([{ key: '  ', value: ' ' }], SKELETON), true)
+
+// --- 9. 模板轮换：旧 JSON 里模板不认识的键不能被丢掉 ---
+assert.deepEqual(
+  extractTemplateExtras(
+    JSON.stringify({ host: 'h', port: 22, extra: 'keep', nested: { a: 1 } }),
+    ['host', 'port'],
+  ),
+  { extra: 'keep', nested: { a: 1 } },
+)
+// 数组 / 非法 JSON 没有可保留的对象结构
+assert.deepEqual(extractTemplateExtras('[1, 2]', ['host']), {})
+assert.deepEqual(extractTemplateExtras('{broken', ['host']), {})
+// 用户改过的模板字段覆盖同名键，未知键原样带着
+assert.deepEqual(
+  mergeTemplateExtras({ extra: 'keep', host: 'old' }, { host: 'new' }),
+  { extra: 'keep', host: 'new' },
+)
+// 没有预填来源时保持原来的纯模板字段输出
+assert.deepEqual(mergeTemplateExtras(null, { host: 'new' }), { host: 'new' })
 
 console.log('credential_rotate_seed 行为测试通过')
