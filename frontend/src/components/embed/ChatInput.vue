@@ -1084,7 +1084,7 @@ const handleKeydown = (e: KeyboardEvent) => {
       return;
     }
     // 浮层刚打开、子组件尚未挂载的窗口期，也不能让 Enter/Tab 漏成发送消息或跳走焦点。
-    if (e.key === "Enter" || e.key === "Tab") {
+    if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey)) {
       e.preventDefault();
       return;
     }

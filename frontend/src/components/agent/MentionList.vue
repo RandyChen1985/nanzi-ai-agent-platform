@@ -27,6 +27,9 @@ const pickerRef = ref<any>(null);
 const panelRef = ref<HTMLElement | null>(null);
 const windowWidth = ref(window.innerWidth);
 const windowHeight = ref(window.innerHeight);
+const PANEL_MAX_HEIGHT = 560;
+/** 顶部至少留 64px：EmbedChat 标题栏 h-12(48px) + 16px 间距，否则面板顶部会钻到标题栏下面。 */
+const PANEL_TOP_CLEARANCE = 64;
 
 const updateViewport = () => {
   windowWidth.value = window.innerWidth;
@@ -44,6 +47,12 @@ const handleOutsidePointerDown = (event: PointerEvent) => {
 /** 焦点落在面板非输入区域时，键盘仍应由当前选择器接管（原型为 document 级监听）。 */
 const handleDocumentKeydown = (event: KeyboardEvent) => {
   if (!props.visible || event.defaultPrevented) return;
+  const target = event.target instanceof Element ? event.target : null;
+  // 按钮、tab、链接等交给原生键盘行为；否则在 tab 上按 Enter 会误选当前文件。
+  const isInteractive = Boolean(
+    target?.closest('button, a, input, textarea, select, [contenteditable="true"]'),
+  );
+  if (isInteractive && event.key !== "Escape") return;
   if (handleKeydown(event)) event.preventDefault();
 };
 
@@ -82,8 +91,12 @@ const panelStyle = computed(() => {
     };
   }
   const width = Math.min(760, Math.max(320, windowWidth.value - 32));
-  // 实机反馈 600px 略高、容易顶到页头；收一档到 560px，宽度与移动端比例不变。
-  const height = Math.min(560, Math.max(360, windowHeight.value - bottom - 24));
+  // 实机反馈面板顶到页头；除最大高度收到 560px 外，还必须给顶部标题栏留出空间，
+  // 否则当可用高度先于 560px 触顶时，单纯改上限不会让面板下移。
+  const height = Math.min(
+    PANEL_MAX_HEIGHT,
+    Math.max(0, windowHeight.value - bottom - PANEL_TOP_CLEARANCE),
+  );
   const left = Math.max(16, Math.min(props.position.left, windowWidth.value - width - 16));
   return {
     width: `${width}px`,

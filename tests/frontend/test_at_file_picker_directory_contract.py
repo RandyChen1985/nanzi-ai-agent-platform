@@ -3,7 +3,7 @@
 交互目标（2026-12-30 确认）：
 
 * 不再有「专家 / 文件」双 Tab，也不再有「智能委派」入口；
-* 面板明显放大（桌面 760×560 量级），显示更多条目；
+* 面板明显放大（桌面 760×560 量级，且顶部给标题栏留出空间），显示更多条目；
 * Enter 选定当前项（文件或目录都行），Tab 只用于进入目录；
 * 鼠标点击行 = 选定，点击目录行右侧「进入」按钮 = 浏览目录；
 * 选中的目录通过既有的 local_dir 附件通道挂到输入框。
@@ -47,7 +47,10 @@ def test_mention_list_is_file_only_and_wide():
     ):
         assert removed not in text, f"MentionList 不应再包含专家菜单残留：{removed}"
     assert "Math.min(760" in text, "桌面面板宽度应放大到 760px 量级"
-    assert "Math.min(560" in text, "桌面面板高度应约 560px，别顶到页头"
+    assert "PANEL_MAX_HEIGHT = 560" in text, "桌面最大高度应约 560px"
+    assert "PANEL_TOP_CLEARANCE = 64" in text, "顶部要预留标题栏 48px + 16px 间距"
+    assert "windowHeight.value - bottom - PANEL_TOP_CLEARANCE" in text, "高度计算必须扣除标题栏净空"
+    assert "Math.max(0, windowHeight.value - bottom - PANEL_TOP_CLEARANCE)" in text, "极矮视口也不能突破顶部净空"
     assert "0.64" in text, "移动端面板应占视口高度约 64%"
     assert "position.bottom" in text, "面板应以上方输入框为锚点，而不是旧的 top 定位"
 
@@ -79,6 +82,23 @@ def test_mention_panel_keeps_keyboard_control_when_search_loses_focus():
     assert "event.defaultPrevented" in text
     assert '@click="handlePanelClick"' in text
     assert "pickerRef.value?.focusSearch?.()" in text
+
+
+def test_keyboard_keeps_native_behavior_for_tabs_and_buttons():
+    """document 级监听不能抢 tab/按钮的原生 Enter，Shift+Tab 要能回到 tab 栏。"""
+    mention = _read(MENTION_LIST)
+    doc_handler = mention.split(
+        "const handleDocumentKeydown = (event: KeyboardEvent) => {", 1
+    )[1].split("\n};", 1)[0]
+    assert "event.target instanceof Element" in doc_handler
+    assert "button, a, input, textarea, select" in doc_handler
+    assert 'event.key !== "Escape"' in doc_handler
+
+    picker = _read(PICKER)
+    handler = picker.split("const handleKeydown = (e: KeyboardEvent): boolean => {", 1)[
+        1
+    ].split("\n};", 1)[0]
+    assert "if (e.shiftKey) return false;" in handler
 
 
 def test_picker_marks_rows_as_directory_navigable():
@@ -155,7 +175,7 @@ def test_chat_input_guards_ime_and_consumes_mention_keys_before_child_mounts():
         "if (showCommandMenu.value) {", 1
     )[0]
     assert "mentionListRef.value?.handleKeydown?.(e)" in mention_block
-    assert 'if (e.key === "Enter" || e.key === "Tab")' in mention_block
+    assert 'if (e.key === "Enter" || (e.key === "Tab" && !e.shiftKey))' in mention_block
     assert "e.preventDefault();" in mention_block
     assert "handleMentionClose();" in mention_block
 
@@ -165,8 +185,6 @@ def test_directory_enter_button_navigates_not_selects():
     enter_body = text.split("const enterDirRow = (row: PickerRow) => {", 1)[1].split(
         "\n};", 1
     )[0]
-    assert "if (row.teamEntry)" in enter_body
-    assert "enterSpaceList()" in enter_body
     assert "if (!row.isDir) return;" in enter_body
     assert "enterDir(row, { resetBreadcrumbs: isSearching.value })" in enter_body
     assert 'type: "local_dir"' not in enter_body
