@@ -2,6 +2,12 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-30 变量轮换回填当前值并修复时序问题
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 个人凭据中心轮换「变量」类型时查看并沿用当前值，凭证类保持无法回显：打开轮换弹窗仅对 `variable` 调用 `/value` 读取当前值，凭证类不触发读取；文本变量直接预填，结构化变量并行读取字段，读值期间暂不挂载编辑器以避免模板默认值抢先回填，读取失败仍可手动填写；`CredentialValueEditor` 修复挂载时未解析预填值、未改字段被模板重新序列化、模板未知键丢失及自定义 JSON 敏感标记继承等问题；读取会记一次 `variable_read` 使用记录并在弹窗提示 | 前端：`frontend/src/views/SecretCenter.vue`、`frontend/src/components/secrets/CredentialValueEditor.vue`、`frontend/src/utils/credentialRotateSeed.ts`；测试：`tests/frontend/test_secret_center_entry_contract.py`、`tests/frontend/test_secret_structured_input_contract.py`、`tests/frontend/credential_rotate_seed.mjs`、`tests/CHECKLIST.md` | 用户反馈变量类型轮换弹窗空白，看不到之前的内容；Review 又发现模板默认值抢先回填、自定义 JSON 挂载不解析和未知键丢失等时序与数据保护问题 | 引用改动组件的定向前端契约 9 个文件 **517 passed**；`node tests/frontend/credential_rotate_seed.mjs` 通过；`cd frontend && node --max-old-space-size=8192 ./node_modules/vue-tsc/bin/vue-tsc.js -b` 通过；**未跑**：后端测试（纯前端改动）、前端全量、`./dev.sh`（由用户执行） | ✅ 已修复并提交（`a455e70c`），待用户实机验收 | 2026-12-30 |
+
 ## 2026-12-30 用户模式侧栏运行中标识反馈调整（移除顶部聚合条）
 
 | 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
