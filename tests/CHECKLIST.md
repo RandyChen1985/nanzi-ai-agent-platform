@@ -2,6 +2,24 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-30 AI 追问按钮 Tooltip（Review 后修复）
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 修复 Tooltip review 发现的三个问题：① **hover / focus 状态解耦**：分别记录 `hoveredAnchor`、`hoverReadyAnchor`、`focusedAnchor`、气泡内悬停与最近触发来源，新增纯函数 `resolveQuickTooltipAnchor` 决策应显示哪个按钮，指针离开但焦点仍在或失焦但仍悬停时不再误关气泡；② **超长内容可滚动**：气泡主体限制 `max-height`（内容区 `calc(100vh - 48px)` + `100dvh` 回退）、内部 `overflow-y: auto`、`overscroll-behavior: contain`，外层 `pointer-events: auto` 并补气泡与按钮间 10px 无缝悬停桥，鼠标可移入气泡滚轮滚动且保持显示，新增 `pointerenter/pointerleave` 保持逻辑；③ **quick 协议判断统一大小写不敏感**：新增 `isQuickHref`，统一 `markdown.ts` 的 quick 按钮识别、`MessageRenderer` 的点击发送与路径重映射 guard、`QuickActionTooltip` 触发判断及 `workspaceFilePreview.isDirectRenderableUrl` | 前端：`frontend/src/components/QuickActionTooltip.vue`、`frontend/src/utils/quickTooltipIntent.ts`（新增）、`frontend/src/utils/quickButtons.ts`、`frontend/src/utils/markdown.ts`、`frontend/src/components/MessageRenderer.vue`、`frontend/src/utils/workspaceFilePreview.ts`；测试：`tests/frontend/test_quick_button_tooltip_contract.py`、`frontend/scripts/quickButtons.test.ts`；清单：`tests/CHECKLIST.md` | 用户要求修复 review 发现的 hover/focus 相互覆盖、超长气泡裁切不可滚、大小写不一致三个问题 | 新增契约/行为测试 **6 passed**；引用 Tooltip、MessageRenderer、markdown 与 quick 协议的前端契约 33 个文件 **412 passed**；`node frontend/scripts/quickButtons.test.ts` 通过；`node tests/frontend/compile_vue_templates.cjs` **445 SFC / 0 problems**；`cd frontend && node --max-old-space-size=8192 ./node_modules/vue-tsc/bin/vue-tsc.js -b` **exit 0**；Playwright + 本机 Chrome：最小验证页 **11 项**（焦点/悬停互相保留、超长限高、内部可滚、鼠标移入气泡仍显示、滚轮 scrollTop 生效）与真实 `MessageRenderer` 集成 **9 项**（含大写 `QUICK:` 按钮识别/点击发送、只读预览不弹气泡）全部通过，临时验证入口已删除；**未跑**：前端全量契约、后端测试与 `./dev.sh`；未执行 `git commit` | ✅ 已修复，待用户自行 `./dev.sh` 实机验收（未提交） | 2026-12-30 |
+
+## 2026-12-30 AI 追问按钮 Tooltip（原型）
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 为 AI 生成的追问按钮提供美观的 Tooltip：按钮文案被截断时可悬停 / 键盘聚焦查看完整标签；标签与实际发送问题不一致时补充「点击后发送」；同一原型对比方案 A 深色气泡（推荐）、B 主题卡片、C 轻提示，支持截断开关、深色主题、自动演示，并演示自动上下翻转、贴边夹紧、离屏隐藏、Esc 关闭、点击仍直接发送、触屏不依赖 hover | 原型：`prototypes/2026-12-30-quick-button-tooltip.html`（新增）、`prototypes/index.html`（`python3 prototypes/build_index.py` 重建为 204 个）、`tests/CHECKLIST.md` | 用户贴出 AI 生成追问按钮的截图，希望有 Tooltip 且要美观，避免文案显示不全时只能靠 tooltip 看，要求先出原型 | 原型自检：内联脚本 `node --check` 通过；Playwright + 本机 Chrome 在 1440×1000、760×700、390×844（含触屏）下共 36 条断言全过（三方案切换、hover 显示、完整标签、标签≠目标时显示「点击后发送」、上下翻转、贴边夹紧、离屏隐藏、Tab 聚焦即时显示、Esc 关闭、点击 toast、深色主题、截断开关、触屏文案不截断、无横向溢出、console/page error 0）；`python3 prototypes/build_index.py` 生成 204 个原型；**仅出原型**，未改业务实现，未跑 pytest / vue-tsc / `./dev.sh`，未执行 `git commit` | ✅ 已确认采用方案 A，见下条落地记录 | 2026-12-30 |
+
+## 2026-12-30 AI 追问按钮 Tooltip（方案 A 落地）
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 按已确认的方案 A 落地追问按钮 Tooltip：新增 `QuickActionTooltip`（Teleport 到 body + fixed 定位；hover 180ms 显示 / 70ms 隐藏，Tab 聚焦即时显示，Esc / 点击隐藏；触屏不拦截；自动上下翻转、水平视口夹紧、离屏或节点移除时隐藏；深浅色与 reduced-motion；`aria-describedby` token 保留）；`MessageRenderer` 在消息根元素做事件委托，仅在未隐藏 quick 按钮且宿主确实监听 `quick-question` 时挂载气泡；`quickButtons` 新增统一目标解码和「完整标签 + 实际发送问题」内容计算（标签与目标相同、或仅装饰 emoji / 国旗 / 键帽不同时不重复显示目标）；点击发送复用同一解码函数；追问按钮补 focus-visible 轮廓 | 前端：`frontend/src/components/QuickActionTooltip.vue`（新增）、`frontend/src/utils/quickTooltipPosition.ts`（新增）、`frontend/src/utils/quickButtons.ts`、`frontend/src/components/MessageRenderer.vue`；测试：`tests/frontend/test_quick_button_tooltip_contract.py`（新增）、`frontend/scripts/quickButtons.test.ts`；原型：`prototypes/2026-12-30-quick-button-tooltip.html`（方案 A）；清单：`tests/CHECKLIST.md` | 用户确认按推荐方案 A 落地；独立审查后补充：只读预览宿主不挂载气泡、装饰 emoji 比较、进场动画按上下方向区分 | 引用改动组件与 quick 协议的前端契约 26 个文件 **272 passed**（含新增 4）；`node frontend/scripts/quickButtons.test.ts` 通过；`node tests/frontend/compile_vue_templates.cjs` **445 SFC / 0 problems**；`cd frontend && node --max-old-space-size=8192 ./node_modules/vue-tsc/bin/vue-tsc.js -b` **exit 0**；`git diff --check` 通过；Playwright + 本机 Chrome 对真实 `MessageRenderer` 临时构建页验证通过（完整交互 20 条 + 门控/交互终验 11 条，临时入口已删除）；**未跑**：前端全量契约、后端测试与 `./dev.sh`（由用户执行）；未执行 `git commit` | ✅ 已落地，待用户自行 `./dev.sh` 实机验收（未提交） | 2026-12-30 |
+
 ## 2026-12-30 输入框 @ 文件目录选择器（原型 + 落地）
 
 | 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
