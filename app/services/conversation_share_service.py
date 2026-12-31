@@ -174,6 +174,26 @@ def resolve_expires_at(expiry: Optional[Dict[str, Any]], now: Optional[datetime]
     raise ValueError(f"不支持的有效期模式：{mode}")
 
 
+def resolve_renewed_expires_at(
+    current_expires_at: Optional[datetime],
+    expiry: Optional[Dict[str, Any]],
+    now: Optional[datetime] = None,
+) -> Optional[datetime]:
+    """续期后的到期时间：在当前到期时间与现在两者中较晚的那个上顺延。
+
+    生效中的链接保留剩余有效期（只加不减），已过期的链接从当下重新起算。``None`` 表示
+    续为永久；原本就是永久的链接没有可延长的到期时间，**拒绝续期**，避免被悄悄改成有限期。
+    """
+    if current_expires_at is None:
+        raise ValueError("永久有效的分享无需续期")
+    base = now or datetime.now()
+    current = _to_naive(current_expires_at)
+    base = _to_naive(base)
+    if current > base:
+        base = current
+    return resolve_expires_at(expiry, now=base)
+
+
 def encrypt_secret(plaintext: str) -> str:
     """密码密文：Fernet token 再 base64 一层，约 188 字符，稳稳落在 VARCHAR(512) 内。
 
@@ -367,6 +387,10 @@ def is_share_reachable(row: Any, now: Optional[datetime] = None) -> bool:
 
 class ShareNotFoundError(Exception):
     """链接不存在 / 已作废 / 已过期——对外统一 404，不区分原因。"""
+
+
+class ShareNotRenewableError(Exception):
+    """链接当前状态不允许续期（已作废 / 原本永久）——对外 409。"""
 
 
 class ShareAccessDeniedError(Exception):
@@ -583,21 +607,27 @@ async def list_shares(
     return list(rows), total
 
 
-async def get_share(db: AsyncSession, share_id: str) -> Optional[ConversationShare]:
+async def get_share(
+    db: AsyncSession, share_id: str, *, for_update: bool = False
+) -> Optional[ConversationShare]:
     """按对外 ID 取一行；不存在返回 None（调用方自己决定 404 还是 False）。
 
     **取到后必须逐字符比对**：MySQL 默认 collation 大小写不敏感，`WHERE share_id = 'AbC'`
     会命中 `abc` 那一行。不比对的话，访客用错误大小写也能打开别人的分享；更关键的是
     解锁限流 key 按**请求传进来的**字符串计数，攻击者只要轮换大小写，每次都能命中同一行、
     却各自落在不同的限流桶里——密码防爆破等于没有（review C7；数据库侧另有 V229 迁移）。
+
+    需要串行化「读-改-写」的调用方传 ``for_update=True``：锁住这一行直到本事务提交，
+    避免两个并发续期都基于同一个旧到期时间计算，后提交者覆盖前者的顺延结果。
     """
     wanted = str(share_id or "")
     if not wanted:
         return None
+    stmt = select(ConversationShare).where(ConversationShare.share_id == wanted)
+    if for_update:
+        stmt = stmt.with_for_update()
     row = (
-        await db.execute(
-            select(ConversationShare).where(ConversationShare.share_id == wanted)
-        )
+        await db.execute(stmt)
     ).scalar_one_or_none()
     if row is None or str(row.share_id) != wanted:
         return None
@@ -659,6 +689,32 @@ async def revoke_share(db: AsyncSession, *, user_id: str, share_id: str) -> bool
         row.revoked_at = datetime.now()
         await db.commit()
     return True
+
+
+async def renew_share(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    share_id: str,
+    expiry: Optional[Dict[str, Any]],
+    now: Optional[datetime] = None,
+) -> ConversationShare:
+    """续期我的某条会话分享：只更新到期时间，链接、密码与冻结正文都不变。
+
+    非本人与不存在同样抛 ``ShareNotFoundError``（端点映射 404），避免用 share_id 探测归属。
+    """
+    row = await get_share(db, share_id, for_update=True)
+    if row is None or str(row.owner_user_id) != str(user_id):
+        raise ShareNotFoundError(share_id)
+    if str(row.status) == "revoked":
+        raise ShareNotRenewableError("已作废的分享不能续期")
+    if row.expires_at is None:
+        raise ShareNotRenewableError("永久有效的分享无需续期")
+    renewed = resolve_renewed_expires_at(row.expires_at, expiry, now)
+    row.expires_at = _to_naive(renewed) if renewed is not None else None
+    await db.commit()
+    await db.refresh(row)
+    return row
 
 
 async def publish_public_meta(

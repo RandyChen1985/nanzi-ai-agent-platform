@@ -235,6 +235,20 @@ export async function revokeFileShare(
   return Boolean(resp.data.data?.revoked);
 }
 
+/** 续期文件分享（所有者）：只更新到期时间，链接、密码与内容模式不变。 */
+export async function renewFileShare(
+  shareId: string,
+  expiry: ShareExpiryPayload,
+  getHeaders?: AuthHeaders,
+): Promise<FileShareItem> {
+  const resp = await request.post<StandardResponse<FileShareItem>>(
+    `/api/portal/file-shares/${encodeURIComponent(shareId)}/renew`,
+    { expiry },
+    { headers: ownerHeaders(getHeaders) },
+  );
+  return resp.data.data;
+}
+
 /**
  * 切换某条分享的内容模式。
  *

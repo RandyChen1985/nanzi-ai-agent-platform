@@ -1066,6 +1066,78 @@ def test_normalize_content_mode_always_lands_on_a_known_mode(raw, expected):
     assert svc.normalize_content_mode(raw) == expected
 
 
+async def test_renew_file_share_extends_same_row_and_restores_expired(monkeypatch):
+    """续期只改到期时间：不换 share_id，不换密码，生效中顺延 / 已过期从当下起算。"""
+    from datetime import datetime
+
+    now = datetime(2026, 12, 10, 9, 0, 0)
+    active = _make_row(expires_at=now + timedelta(hours=2), secret_cipher="cipher")
+    lock_calls = []
+
+    async def fake_get(_db, _share_id, *, for_update=False):
+        lock_calls.append(for_update)
+        return active
+
+    monkeypatch.setattr(svc, "get_share", fake_get)
+    db = _fake_db()
+    renewed = await svc.renew_share(
+        db, user_id="1", share_id=active.share_id,
+        expiry={"mode": "preset", "preset": "7d"}, now=now,
+    )
+    assert renewed is active
+    assert renewed.expires_at == now + timedelta(hours=2) + timedelta(days=7)
+    assert renewed.secret_cipher == "cipher"
+    assert lock_calls == [True]
+    db.commit.assert_awaited_once()
+
+    expired = _make_row(share_id="sid-expired", expires_at=now - timedelta(hours=1))
+    monkeypatch.setattr(svc, "get_share", lambda *_args, **_kwargs: _async_value(expired))
+    renewed = await svc.renew_share(
+        _fake_db(), user_id="1", share_id=expired.share_id,
+        expiry={"mode": "preset", "preset": "7d"}, now=now,
+    )
+    assert renewed.expires_at == now + timedelta(days=7)
+
+    permanent = await svc.renew_share(
+        _fake_db(), user_id="1", share_id=expired.share_id,
+        expiry={"mode": "permanent"}, now=now,
+    )
+    assert permanent.expires_at is None
+
+
+async def test_renew_file_share_rejects_foreign_revoked_and_permanent(monkeypatch):
+    from datetime import datetime
+
+    now = datetime(2026, 12, 10, 9, 0, 0)
+    foreign = _make_row(owner_user_id="2", expires_at=now + timedelta(hours=1))
+    monkeypatch.setattr(svc, "get_share", lambda *_args, **_kwargs: _async_value(foreign))
+    with pytest.raises(svc.FileShareNotFoundError):
+        await svc.renew_share(
+            _fake_db(), user_id="1", share_id=foreign.share_id,
+            expiry={"mode": "preset", "preset": "7d"}, now=now,
+        )
+
+    revoked = _make_row(status="revoked", expires_at=now + timedelta(hours=1))
+    monkeypatch.setattr(svc, "get_share", lambda *_args, **_kwargs: _async_value(revoked))
+    with pytest.raises(svc.FileShareConflictError):
+        await svc.renew_share(
+            _fake_db(), user_id="1", share_id=revoked.share_id,
+            expiry={"mode": "preset", "preset": "7d"}, now=now,
+        )
+
+    permanent = _make_row(expires_at=None)
+    monkeypatch.setattr(svc, "get_share", lambda *_args, **_kwargs: _async_value(permanent))
+    with pytest.raises(svc.FileShareConflictError):
+        await svc.renew_share(
+            _fake_db(), user_id="1", share_id=permanent.share_id,
+            expiry={"mode": "preset", "preset": "7d"}, now=now,
+        )
+
+
+async def _async_value(value):
+    return value
+
+
 # ---- live / snapshot 的判定差异 ----------------------------------------------
 
 

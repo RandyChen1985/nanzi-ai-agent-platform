@@ -57,6 +57,74 @@ def test_permanent_and_custom_expiry():
         svc.resolve_expires_at({"mode": "preset", "preset": "2y"}, now=NOW)
 
 
+def test_renew_extends_from_later_of_now_and_current_expiry():
+    """续期是「只往后延」：生效中保留剩余时间，已过期从当下起算。"""
+    current = NOW + timedelta(hours=2)
+    assert svc.resolve_renewed_expires_at(
+        current, {"mode": "preset", "preset": "7d"}, now=NOW
+    ) == current + timedelta(days=7)
+    assert svc.resolve_renewed_expires_at(
+        current, {"mode": "custom", "value": 12, "unit": "hour"}, now=NOW
+    ) == current + timedelta(hours=12)
+
+    expired = NOW - timedelta(hours=2)
+    assert svc.resolve_renewed_expires_at(
+        expired, {"mode": "preset", "preset": "7d"}, now=NOW
+    ) == NOW + timedelta(days=7)
+
+
+def test_renew_supports_permanent_and_rejects_permanent_source_or_bad_options():
+    current = NOW + timedelta(hours=2)
+    assert svc.resolve_renewed_expires_at(current, {"mode": "permanent"}, now=NOW) is None
+    # 永久链接没有可延长的到期时间，也不能被改回有限期
+    with pytest.raises(ValueError):
+        svc.resolve_renewed_expires_at(None, {"mode": "preset", "preset": "7d"}, now=NOW)
+    with pytest.raises(ValueError):
+        svc.resolve_renewed_expires_at(current, {"mode": "custom", "value": 0, "unit": "day"}, now=NOW)
+    with pytest.raises(ValueError):
+        svc.resolve_renewed_expires_at(current, {"mode": "preset", "preset": "2y"}, now=NOW)
+
+
+@pytest.mark.asyncio
+async def test_renew_share_locks_row_and_updates_expiry(monkeypatch):
+    """续期必须锁行后再读-改-写，避免并发时两次顺延只剩一次。"""
+
+    class Row:
+        share_id = "sid-lock"
+        owner_user_id = "u1"
+        status = "active"
+        expires_at = NOW + timedelta(minutes=30)
+
+    class Session:
+        committed = False
+
+        async def commit(self):
+            self.committed = True
+
+        async def refresh(self, _row):
+            return None
+
+    row = Row()
+    captured = {}
+
+    async def fake_get(_db, share_id, *, for_update=False):
+        captured.update(share_id=share_id, for_update=for_update)
+        return row
+
+    monkeypatch.setattr(svc, "get_share", fake_get)
+    session = Session()
+    result = await svc.renew_share(
+        session,
+        user_id="u1",
+        share_id="sid-lock",
+        expiry={"mode": "preset", "preset": "7d"},
+        now=NOW,
+    )
+    assert captured == {"share_id": "sid-lock", "for_update": True}
+    assert result.expires_at == NOW + timedelta(minutes=30) + timedelta(days=7)
+    assert session.committed is True
+
+
 def test_access_token_roundtrip_and_expiry():
     token, expires_in = svc.issue_access_token("share-abc", NOW + timedelta(days=7), now=NOW)
     assert svc.verify_access_token(token, "share-abc", now=NOW + timedelta(hours=1)) is True

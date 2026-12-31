@@ -2,6 +2,12 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-31 分享链接续期
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 会话链接与文件链接支持续期：生效中在原到期时间上顺延、已过期从当下起算、可转为永久；已作废和原本永久拒绝续期；链接地址、密码、分享内容与访问记录不变；入口放在「我分享的」面板两个列表的到期文案右侧，共用续期弹层 | 后端：`app/services/conversation_share_service.py`（`resolve_renewed_expires_at` / `renew_share` / `ShareNotRenewableError`）、`app/services/file_share_service.py`（`renew_share`）、`app/api/portal/endpoints/chat_shares.py` 与 `file_shares.py`（`POST /{share_id}/renew`）；前端：`frontend/src/utils/shareExpiry.ts`（`resolveRenewedExpiry`）、`frontend/src/api/chatShare.ts`、`frontend/src/api/fileShare.ts`、`frontend/src/components/ShareRenewDialog.vue`（新增共用弹层）、`frontend/src/components/SharedLinksPanel.vue`（两个列表的续期入口与就地更新）；测试：`tests/services/test_conversation_share_service.py`、`tests/ai/services/test_file_share_service.py`、`tests/api/portal/test_conversation_shares_api.py`、`tests/api/portal/test_file_share_renewal_api.py`（新增）、`tests/frontend/share_expiry.mjs`、`tests/frontend/test_shared_links_panel_contract.py`；原型：`prototypes/2026-12-31-share-link-renewal.html` | 用户截图询问有有效期的分享能否续期、复杂度如何；原型确认后续期不改表、复用同一链接与密码，仅更新 `expires_at` | 后端定向：会话服务与文件服务纯函数、文件续期端点、文件分享接口回归、会话续期接口、访客分享接口均通过（文件侧 224 passed；会话接口 14 passed；访客接口 8 passed）；前端定向契约 54 passed；`vue-tsc -b` exit 0；`compile_vue_templates.cjs` 451 SFC 0 problems；未跑前后端全量、未执行 `./dev.sh`、未提交 | ✅ 已实现，待用户 `./dev.sh` 后实机验收 | 2026-12-31 |
+
 ## 2026-12-31 OAuth2 登录保护账号口径调整（只保护内置 admin 用户名）
 
 | 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |

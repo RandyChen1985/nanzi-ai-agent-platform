@@ -66,6 +66,26 @@ export function resolveExpiry(choice: ExpiryChoice, now: Date = new Date()): Dat
 }
 
 /**
+ * 续期后的到期时间：在当前到期时间与现在两者中较晚的那个上顺延。
+ *
+ * 生效中的链接保留剩余有效期（只加不减），已过期的链接从当下重新起算；选「永久」返回
+ * `null`。原本永久/没有到期时间的链接不提供续期，同样返回 `null`，调用方应先拦住入口。
+ */
+export function resolveRenewedExpiry(
+  currentExpiresAt: string | Date | null | undefined,
+  choice: ExpiryChoice,
+  now: Date = new Date(),
+): Date | null {
+  if (!currentExpiresAt) return null;
+  const current =
+    currentExpiresAt instanceof Date ? currentExpiresAt : new Date(currentExpiresAt);
+  if (Number.isNaN(current.getTime())) return null;
+  if (choice.mode === 'permanent') return null;
+  const base = new Date(Math.max(now.getTime(), current.getTime()));
+  return resolveExpiry(choice, base);
+}
+
+/**
  * 判断某个有效期预设按钮是否处于选中态。
  *
  * 「永久」不是普通预设：它用 `mode: 'permanent'` 表达，`preset` 字段保持旧值。
