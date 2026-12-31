@@ -90,12 +90,17 @@ def test_preset_agent_avatars_use_bundled_assets_instead_of_inline_data_uris():
     因此统一改为 `public/agent-avatars/` 下的静态资源（不会被 Vite 内联成 base64）。
     """
     presets_source = (ROOT / "frontend/src/utils/presetAgentAvatars.ts").read_text(encoding="utf-8")
+    library_source = (ROOT / "frontend/src/utils/agentAvatarLibrary.ts").read_text(encoding="utf-8")
 
     assert "data:image" not in presets_source
+    assert "data:image" not in library_source
     assert "encodeURIComponent" not in presets_source
     assert "MAX_AGENT_AVATAR_URL_LENGTH = 2048" in presets_source
     assert "isAgentAvatarUrlTooLong" in presets_source
-    assert 'PRESET_AGENT_AVATAR_DIR = "/agent-avatars"' in presets_source
+    assert "PRESET_AGENT_AVATAR_DIR" in presets_source
+    # 100 条元数据统一放在纯函数模块，presetAgentAvatars 只负责拼短路径与默认资源
+    assert "PRESET_AGENT_AVATAR_RECORDS" in presets_source
+    assert "agentAvatarUrl(record.id)" in presets_source
 
     preset_assets = (
         "nanzi-agent-avatar-robot.svg",
@@ -117,7 +122,8 @@ def test_preset_agent_avatars_use_bundled_assets_instead_of_inline_data_uris():
         "nanzi-agent-avatar-assistant.svg",
     )
     for asset_name in preset_assets:
-        assert f'"/agent-avatars/{asset_name}"' in presets_source, asset_name
+        preset_id = asset_name.removeprefix("nanzi-agent-avatar-").removesuffix(".svg")
+        assert f'{{ id: "{preset_id}",' in library_source, asset_name
         asset_path = ROOT / "frontend/public/agent-avatars" / asset_name
         assert asset_path.is_file(), asset_name
         # 资源必须是可解析的 SVG 矢量图
@@ -126,14 +132,18 @@ def test_preset_agent_avatars_use_bundled_assets_instead_of_inline_data_uris():
         # public 资源按原样提供：文件体积远小于 Vite 4KB 内联阈值，路径也不会被内联
         assert asset_path.stat().st_size < 4096, asset_name
 
-    # 18 组预设（官方默认 + 17 款风格化）全部走静态资源
-    assert presets_source.count("\n    url: ") == len(preset_assets) + 1
-
-    # 所有内联字面量 URL 都必须在服务端长度上限内
-    literal_urls = re.findall(r'url: "([^"]+)"', presets_source)
-    assert len(literal_urls) == len(preset_assets)
-    for literal in literal_urls:
+    # 100 个预设 = 官方默认（打包资源）+ 99 个 public 静态 SVG，逐个在长度上限内
+    records = re.findall(
+        r'\{ id: "([^"]+)", name: "([^"]+)", group: "([a-z]+)"(?:, isDefault: true)? \}',
+        library_source,
+    )
+    assert len(records) == 100
+    for preset_id, _name, _group in records:
+        if preset_id == "default":
+            continue
+        literal = f"/agent-avatars/nanzi-agent-avatar-{preset_id}.svg"
         assert len(literal) <= 2048, literal
+        assert (ROOT / "frontend/public/agent-avatars" / f"nanzi-agent-avatar-{preset_id}.svg").is_file()
 
     # 前端长度护栏接入设置面板；18 款预设行需自动折行，避免窄屏横向溢出
     settings_source = (ROOT / "frontend/src/components/embed/ChatSettings.vue").read_text(encoding="utf-8")
@@ -145,11 +155,11 @@ def test_preset_agent_avatars_use_bundled_assets_instead_of_inline_data_uris():
 def test_preset_agent_avatars_cover_business_scenarios_and_stay_unique():
     """预设头像要覆盖常见业务场景，且 id / 名称 / 资源路径不得重复。
 
-    回归背景：用户反馈「内置头像太少了」，本轮从 8 款扩到 18 款（官方默认 + 17 款风格化）。
+    回归背景：用户先反馈「内置头像太少了」（8 → 18），本轮又要求扩到 100 款。
     预设值会写入 Redis 全局键，前端按 id 与 URL 判定选中态；一旦重复，点击两个不同
     头像会出现同一个高亮项，用户会以为「换头像没生效」，因此在这里钉死唯一性。
     """
-    presets_source = (ROOT / "frontend/src/utils/presetAgentAvatars.ts").read_text(encoding="utf-8")
+    library_source = (ROOT / "frontend/src/utils/agentAvatarLibrary.ts").read_text(encoding="utf-8")
 
     # ① 新增 10 款各自对应一个垂直场景，名称即用户在选头像时的心理分类
     for scenario in (
@@ -164,15 +174,21 @@ def test_preset_agent_avatars_cover_business_scenarios_and_stay_unique():
         "营销增长",
         "日程助理",
     ):
-        assert f'name: "{scenario}"' in presets_source, scenario
+        assert f'name: "{scenario}"' in library_source, scenario
 
-    # ② id / 名称 / 静态资源路径必须唯一（默认项用变量 URL，单独排除）
-    ids = re.findall(r'^    id: "([^"]+)",$', presets_source, flags=re.MULTILINE)
-    names = re.findall(r'^    name: "([^"]+)",$', presets_source, flags=re.MULTILINE)
-    literal_urls = re.findall(r'^    url: "([^"]+)",$', presets_source, flags=re.MULTILINE)
-    assert len(ids) == 18 and len(set(ids)) == 18
-    assert len(names) == 18 and len(set(names)) == 18
-    assert len(literal_urls) == 17 and len(set(literal_urls)) == 17
+    # ② id / 名称必须唯一，共 100 个；99 个非默认项各有静态 SVG
+    records = re.findall(
+        r'\{ id: "([^"]+)", name: "([^"]+)", group: "([a-z]+)"(?:, isDefault: true)? \}',
+        library_source,
+    )
+    ids = [record[0] for record in records]
+    names = [record[1] for record in records]
+    assert len(ids) == 100 and len(set(ids)) == 100
+    assert len(names) == 100 and len(set(names)) == 100
+    for preset_id in ids:
+        if preset_id == "default":
+            continue
+        assert (ROOT / "frontend/public/agent-avatars" / f"nanzi-agent-avatar-{preset_id}.svg").is_file()
 
     # ③ 新增资源全部落在预设目录下，且不误用 src/assets（会被 Vite 内联成 base64）
     for asset in (
@@ -187,7 +203,6 @@ def test_preset_agent_avatars_cover_business_scenarios_and_stay_unique():
         "nanzi-agent-avatar-marketing.svg",
         "nanzi-agent-avatar-assistant.svg",
     ):
-        assert f"/agent-avatars/{asset}" in presets_source
         assert (ROOT / "frontend/public/agent-avatars" / asset).is_file(), asset
 
 
@@ -267,9 +282,14 @@ def test_agent_avatar_field_is_shared_by_create_and_edit_flows():
     assert 'placeholder="可选：填写图片 URL，或点右侧上传"' in field
     assert "继承全局形象" in field
 
-    # ② 预设快选：点「官方默认」= 清空（继承全局），与全局头像同一套资源
+    # ② 预设快选：常用区只渲染常用位；点「官方默认」= 清空（继承全局）
     assert "PRESET_AGENT_AVATARS" in field
-    assert "avatarUrl = preset.isDefault ? '' : preset.url" in field
+    assert 'v-for="preset in visibleQuickPresets"' in field
+    assert '@click="selectPreset(preset)"' in field
+    assert "avatarUrl.value = preset.isDefault ? '' : preset.url;" in field
+    # 其余图标收进「更多」弹框，不在字段里平铺 100 个
+    assert "<AgentAvatarPickerModal" in field
+    assert "QUICK_AGENT_AVATAR_IDS" in field
 
     # ③ 输入框对齐 DB 字段上限，避免 MySQL 1406
     assert ':maxlength="AGENT_AVATAR_URL_MAX_LENGTH"' in field

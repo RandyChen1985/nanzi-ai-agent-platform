@@ -1,0 +1,1038 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能体头像 · 图标库扩充到 100 个并支持分组选择弹框</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-dark: #0958d9;
+    --primary-soft: #eef5ff;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --line: #e2e8f0;
+    --line-soft: #eef2f7;
+    --bg: #f2f5fa;
+    --card: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .05);
+    --shadow-md: 0 1px 2px rgba(15, 23, 42, .04), 0 18px 40px -24px rgba(15, 23, 42, .22);
+    --shadow-lg: 0 36px 90px -28px rgba(15, 23, 42, .48), 0 10px 28px rgba(15, 23, 42, .14);
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 400 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  body.no-scroll { overflow: hidden; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  input { font: inherit; color: inherit; }
+  svg { display: block; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .link-btn {
+    border: none; background: none; padding: 0;
+    color: var(--primary); font-size: 12px; font-weight: 500;
+  }
+  .link-btn:hover { color: var(--primary-dark); text-decoration: underline; }
+
+  /* ── 顶部导览 ───────────────────────────── */
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 11px 28px;
+    background: rgba(15, 23, 42, .97);
+    color: #e2e8f0; font-size: 12.5px;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+  .brand i { width: 8px; height: 8px; border-radius: 50%; background: #38bdf8; box-shadow: 0 0 0 4px rgba(56, 189, 248, .16); }
+  .brand .sep { color: #475569; font-weight: 400; }
+  .brand .muted { color: #94a3b8; font-weight: 400; }
+  .topbar-right { display: flex; align-items: center; gap: 12px; color: #94a3b8; font-size: 12px; }
+  .topbar .pill {
+    background: rgba(56, 189, 248, .14); color: #7dd3fc;
+    padding: 3px 9px; border-radius: 999px; font-weight: 600; font-size: 11.5px; white-space: nowrap;
+  }
+
+  /* ── 页面骨架 ───────────────────────────── */
+  .page { max-width: 1060px; margin: 0 auto; padding: 34px 28px 64px; }
+  .intro h1 { margin: 0 0 9px; font-size: 26px; font-weight: 700; letter-spacing: -.015em; }
+  .intro p { margin: 0; max-width: 680px; color: var(--ink-3); font-size: 13.5px; line-height: 1.7; }
+  .highlights { display: flex; flex-wrap: wrap; gap: 7px; margin: 16px 0 0; padding: 0; list-style: none; }
+  .highlights li {
+    font-size: 12px; color: var(--ink-2);
+    background: #fff; border: 1px solid var(--line);
+    padding: 4px 11px; border-radius: 999px;
+  }
+  .highlights b { font-weight: 600; color: var(--ink); }
+
+  .stage { margin-top: 28px; }
+  .stage-cap {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 14px;
+    margin-bottom: 10px; font-size: 12px; color: var(--ink-4);
+  }
+  .stage-cap .lead { color: var(--ink-3); font-weight: 600; font-size: 12.5px; }
+
+  .sheet { background: var(--card); border: 1px solid var(--line); border-radius: 18px; box-shadow: var(--shadow-md); overflow: hidden; }
+  .sheet-head {
+    display: flex; justify-content: space-between; align-items: flex-start; gap: 16px;
+    padding: 20px 24px 16px; border-bottom: 1px solid var(--line-soft);
+  }
+  .sheet-title { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 700; }
+  .sheet-title .tag {
+    font-size: 11px; font-weight: 500; color: var(--primary);
+    background: var(--primary-soft); border: 1px solid #cfe3ff;
+    border-radius: 999px; padding: 1px 8px;
+  }
+  .sheet-sub { margin-top: 4px; font-size: 12.5px; color: var(--ink-3); }
+  .sheet-x { color: var(--ink-4); font-size: 22px; line-height: 1; padding-top: 2px; }
+  .sheet-body { padding: 20px 24px 26px; background: linear-gradient(#fbfcfe, #f8fafd); }
+
+  /* ── 头像字段（沿用现有控件布局） ───────── */
+  .field { border: 1px solid var(--line); border-radius: 14px; background: #fff; padding: 16px 18px 15px; }
+  .field-label-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .field-label { display: flex; align-items: center; gap: 6px; font-size: 13.5px; font-weight: 600; color: var(--ink-2); }
+  .qmark {
+    width: 16px; height: 16px; border-radius: 50%;
+    display: inline-grid; place-items: center;
+    border: 1px solid #cbd5e1; color: var(--ink-4);
+    font-size: 10px; font-weight: 600; cursor: help;
+  }
+  .avatar-row { display: flex; align-items: center; gap: 14px; margin-top: 12px; }
+  .preview {
+    width: 52px; height: 52px; border-radius: 50%; flex: none;
+    display: grid; place-items: center; background: #fff;
+  }
+  .preview.is-empty { border: 1px dashed #c9d4e2; }
+  .preview .mini-label { font-size: 11px; color: var(--ink-4); }
+  .avatar-main { flex: 1; min-width: 0; }
+  .url-row { display: flex; gap: 8px; }
+  .url-row input {
+    width: 100%; min-width: 0; height: 36px;
+    border: 1px solid #d7dee8; border-radius: 9px;
+    padding: 0 11px; font-size: 12.5px; color: var(--ink-2);
+    background: #fff; outline: none;
+  }
+  .url-row input:focus { border-color: #96c2ff; box-shadow: 0 0 0 3px rgba(22, 119, 255, .12); }
+  .btn {
+    flex: none; height: 36px; padding: 0 14px;
+    border: 1px solid #d7dee8; border-radius: 9px;
+    background: #fff; color: var(--ink-2);
+    font-size: 12.5px; font-weight: 500; white-space: nowrap;
+  }
+  .btn:hover { background: #f6f8fb; }
+  .hint { margin: 6px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--ink-4); }
+
+  /* 快选区：一行放不下就收进「更多」 */
+  .quick-row {
+    display: flex; align-items: center; gap: 8px;
+    margin-top: 14px; overflow: hidden;
+  }
+  .quick-item {
+    flex: 0 0 40px; width: 40px; height: 40px; padding: 0;
+    border: none; background: none; border-radius: 50%;
+    transition: transform .15s ease;
+  }
+  .quick-item svg { width: 40px; height: 40px; border-radius: 50%; }
+  .quick-item:hover { transform: translateY(-2px) scale(1.06); }
+  .quick-item.active { box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--primary); }
+  .quick-more {
+    flex: 0 0 auto; height: 40px;
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 0 12px 0 6px;
+    border: 1px dashed #c6d2e2; border-radius: 999px;
+    background: #fff; color: var(--ink-2); font-size: 12px; font-weight: 500;
+    transition: background .15s ease, border-color .15s ease, box-shadow .15s ease;
+  }
+  .quick-more:hover { border-color: #96c2ff; background: var(--primary-soft); color: var(--primary-dark); }
+  .quick-more.active { border-style: solid; border-color: var(--primary); box-shadow: 0 0 0 3px rgba(22, 119, 255, .14); }
+  .qm-mini {
+    width: 26px; height: 26px; flex: none; border-radius: 50%;
+    display: grid; place-items: center; overflow: hidden;
+    background: #eef3fa; color: var(--ink-3);
+  }
+  .quick-more.has-selection .qm-mini { background: transparent; }
+  .qm-count { font-size: 11.5px; color: var(--ink-4); font-variant-numeric: tabular-nums; }
+  .quick-more:hover .qm-count { color: var(--primary); }
+  .quick-note { margin-top: 9px; font-size: 11.5px; color: var(--ink-4); }
+  .quick-note b { font-weight: 500; color: var(--ink-3); }
+
+  /* ── 实现要点 ───────────────────────────── */
+  .notes { margin-top: 34px; }
+  .notes h2 { margin: 0 0 12px; font-size: 14px; font-weight: 600; color: var(--ink-2); letter-spacing: .01em; }
+  .note-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .note { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 15px 17px; }
+  .note h3 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
+  .note p { margin: 0; font-size: 12px; line-height: 1.75; color: var(--ink-3); }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px; background: #eef2f8; border-radius: 5px;
+    padding: 1px 5px; color: #334155;
+  }
+
+  /* ── 图标选择弹框 ───────────────────────── */
+  .overlay {
+    position: fixed; inset: 0; z-index: 60;
+    display: flex; align-items: center; justify-content: center;
+    padding: 24px; background: rgba(15, 23, 42, .44);
+    -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
+  }
+  .overlay.open { animation: overlayIn .16s ease-out; }
+  .picker {
+    display: flex; flex-direction: column;
+    width: min(900px, 100%); height: min(720px, calc(100vh - 32px));
+    background: #fff; border-radius: 20px; box-shadow: var(--shadow-lg);
+    overflow: hidden;
+  }
+  .overlay.open .picker { animation: pickerIn .2s cubic-bezier(.2, .8, .2, 1); }
+  .picker-head { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 24px 14px; }
+  .picker-head h2 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -.01em; }
+  .picker-head p { margin: 5px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-3); }
+  .picker-close {
+    flex: none; width: 32px; height: 32px; border: none; border-radius: 9px;
+    background: transparent; color: var(--ink-3); display: grid; place-items: center;
+  }
+  .picker-close:hover { background: #f1f5f9; color: var(--ink); }
+
+  .picker-tools { flex: none; display: flex; align-items: center; gap: 12px; padding: 0 24px 12px; }
+  .search { position: relative; flex: 1; max-width: 380px; }
+  .search > svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--ink-4); pointer-events: none; }
+  .search input {
+    width: 100%; height: 36px; padding: 0 34px 0 34px;
+    border: 1px solid #d7dee8; border-radius: 9px;
+    background: #fff; font-size: 13px; outline: none;
+  }
+  .search input::-webkit-search-cancel-button { -webkit-appearance: none; }
+  .search input::placeholder { color: var(--ink-3); opacity: .75; }
+  .search input:focus { border-color: #8fbcff; box-shadow: 0 0 0 3px rgba(22, 119, 255, .12); }
+  .search .clear {
+    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    width: 22px; height: 22px; border: none; border-radius: 50%;
+    background: #eef2f7; color: var(--ink-3); font-size: 14px; line-height: 1;
+    display: none; place-items: center;
+  }
+  .search .clear.show { display: grid; }
+  .search .clear:hover { background: #e2e8f0; color: var(--ink); }
+  .tool-count { margin-left: auto; font-size: 12px; color: var(--ink-4); font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  .tabs { flex: none; display: flex; flex-wrap: wrap; gap: 6px; padding: 0 24px 14px; }
+  .tab {
+    display: inline-flex; align-items: center; gap: 6px;
+    height: 30px; padding: 0 12px;
+    border: 1px solid transparent; border-radius: 999px;
+    background: #f3f6fa; color: var(--ink-2); font-size: 12.5px; white-space: nowrap;
+    transition: background .12s ease;
+  }
+  .tab:hover { background: #e9eff7; }
+  .tab.active { background: var(--primary); color: #fff; font-weight: 600; }
+  .tab .n { font-size: 11px; opacity: .55; font-variant-numeric: tabular-nums; }
+  .tab.active .n { opacity: .8; }
+
+  .picker-body {
+    flex: 1; min-height: 0; overflow-y: auto;
+    border-top: 1px solid var(--line-soft);
+    padding: 16px 24px 20px;
+    background: linear-gradient(#fbfcff, #fff 180px);
+    overscroll-behavior: contain;
+  }
+  .picker-body::-webkit-scrollbar { width: 9px; }
+  .picker-body::-webkit-scrollbar-thumb { background: #d5deeb; border-radius: 999px; border: 2px solid #fff; }
+  .group-head { display: flex; align-items: baseline; gap: 8px; margin: 0 0 10px 2px; }
+  .group-head b { font-size: 13px; font-weight: 600; }
+  .group-head span { font-size: 11.5px; color: var(--ink-4); }
+
+  .grid { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px 6px; }
+  .icon-btn {
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+    padding: 9px 4px 9px;
+    border: 1px solid transparent; border-radius: 12px;
+    background: transparent; transition: background .12s ease;
+  }
+  .icon-btn:hover { background: #f3f7fc; }
+  .icon-btn .wrap { position: relative; width: 52px; height: 52px; display: grid; place-items: center; }
+  .icon-btn .wrap > svg { width: 52px; height: 52px; border-radius: 50%; transition: transform .15s ease; }
+  .icon-btn:hover .wrap > svg { transform: scale(1.06); }
+  .icon-btn .name {
+    max-width: 100%; font-size: 11.5px; color: var(--ink-3);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .icon-btn:hover .name { color: var(--ink-2); }
+  .icon-btn.selected { background: var(--primary-soft); border-color: #bcd9ff; }
+  .icon-btn.selected .name { color: var(--primary-dark); font-weight: 600; }
+  .icon-btn.selected .wrap::after {
+    content: ''; position: absolute; inset: -3px; border-radius: 50%;
+    border: 2px solid var(--primary); pointer-events: none;
+  }
+  .icon-btn .check {
+    position: absolute; right: -3px; bottom: -3px;
+    width: 18px; height: 18px; border-radius: 50%;
+    background: var(--primary); border: 2px solid #fff;
+    display: none; place-items: center;
+  }
+  .icon-btn.selected .check { display: grid; }
+
+  .empty { padding: 54px 20px 58px; text-align: center; color: var(--ink-3); font-size: 12.5px; line-height: 1.7; }
+  .empty b { display: block; margin-bottom: 5px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+  .empty .link-btn { margin-top: 10px; font-size: 12.5px; }
+
+  .picker-foot {
+    flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 12px 24px; border-top: 1px solid var(--line); background: #fff;
+  }
+  .current { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .current .mini { flex: none; width: 34px; height: 34px; border-radius: 50%; overflow: hidden; }
+  .current .txt { min-width: 0; font-size: 11.5px; line-height: 1.45; color: var(--ink-4); }
+  .current .txt b { display: block; font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .foot-actions { flex: none; display: flex; gap: 9px; }
+  .btn-primary {
+    background: var(--primary); border-color: var(--primary); color: #fff;
+    box-shadow: 0 4px 12px -4px rgba(22, 119, 255, .5);
+  }
+  .btn-primary:hover { background: var(--primary-dark); }
+  .btn-primary:disabled { background: #b9d4ff; border-color: #b9d4ff; box-shadow: none; cursor: not-allowed; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 28px; z-index: 80;
+    transform: translate(-50%, 10px);
+    padding: 9px 16px; border-radius: 10px;
+    background: #0f172a; color: #fff; font-size: 12.5px;
+    box-shadow: var(--shadow-lg); opacity: 0; pointer-events: none;
+    transition: opacity .2s ease, transform .2s ease; white-space: nowrap;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @keyframes overlayIn { from { opacity: 0; } to { opacity: 1; } }
+  @keyframes pickerIn { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+
+  /* ── 响应式 ─────────────────────────────── */
+  @media (max-width: 860px) {
+    .grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  }
+  @media (max-width: 720px) {
+    .topbar { padding: 10px 16px; }
+    .topbar-right .tb-hint { display: none; }
+    .page { padding: 26px 16px 48px; }
+    .intro h1 { font-size: 22px; }
+    .sheet-head { padding: 16px 16px 13px; }
+    .sheet-body { padding: 14px; }
+    .field { padding: 14px 12px 13px; }
+    .note-grid { grid-template-columns: 1fr; }
+    .overlay { padding: 0; }
+    .picker { width: 100%; height: 100%; max-height: none; border-radius: 0; }
+    .picker-head, .picker-tools, .tabs, .picker-foot { padding-left: 16px; padding-right: 16px; }
+    .picker-body { padding: 14px 14px 18px; }
+    .grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .stage-cap { flex-direction: column; gap: 2px; }
+  }
+  @media (max-width: 420px) {
+    .grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .avatar-row { align-items: flex-start; gap: 10px; }
+    .preview { width: 44px; height: 44px; }
+    .hint { display: none; }
+    .current .txt { display: none; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+
+<header class="topbar">
+  <div class="brand">
+    <i></i>
+    <span>云枢智能体平台</span>
+    <span class="sep">/</span>
+    <span class="muted">头像图标库原型</span>
+  </div>
+  <div class="topbar-right">
+    <span class="pill">交互原型</span>
+    <span class="tb-hint">点「更多」打开图标库，可搜索、切换分组、确认或取消</span>
+  </div>
+</header>
+
+<main class="page">
+  <section class="intro">
+    <h1>智能体头像，从 18 个扩充到 100 个</h1>
+    <p>保留现有 18 个，新增 82 个场景图标。原来的平铺一行改成「常用 12 个直达 + 更多」，弹框里按 6 个场景分组并支持搜索；选中的图标确认后才写回头像。</p>
+    <ul class="highlights">
+      <li>现有 <b>18 个</b>全部保留</li>
+      <li>新增 <b>82 个</b>矢量图标</li>
+      <li><b>6 个</b>场景分组</li>
+      <li>搜索 + 分组过滤</li>
+      <li>确认后才写回表单</li>
+    </ul>
+  </section>
+
+  <section class="stage">
+    <div class="stage-cap">
+      <span class="lead">新建智能体 · 头像字段</span>
+      <span>仅截取「智能体头像」这段，其余表单项已省略</span>
+    </div>
+
+    <div class="sheet">
+      <div class="sheet-head">
+        <div>
+          <div class="sheet-title">新建智能体 <span class="tag">新建</span></div>
+          <div class="sheet-sub">创建智能体并配置初始版本 V1</div>
+        </div>
+        <span class="sheet-x" aria-hidden="true">×</span>
+      </div>
+
+      <div class="sheet-body">
+        <div class="field">
+          <div class="field-label-row">
+            <div class="field-label">
+              <span>智能体头像</span>
+              <span class="qmark" title="仅影响该智能体在对话气泡与智能体列表中的形象；留空则继承全局 AI 形象">?</span>
+            </div>
+            <button type="button" class="link-btn" id="inheritBtn" hidden>继承全局形象</button>
+          </div>
+
+          <div class="avatar-row">
+            <div class="preview is-empty" id="preview" aria-live="polite"><span class="mini-label">未设置</span></div>
+            <div class="avatar-main">
+              <div class="url-row">
+                <input id="avatarUrl" type="text" maxlength="255" placeholder="可选：填写图片 URL，或点右侧上传" autocomplete="off" aria-label="智能体头像地址">
+                <button type="button" class="btn" id="uploadBtn">上传</button>
+              </div>
+              <p class="hint">未设置时继承管理员配置的全局 AI 形象；上传会裁剪为 256×256 圆形头像，地址上限 255 字符。</p>
+            </div>
+          </div>
+
+          <div class="quick-row" id="quickRow" aria-label="常用头像图标"></div>
+          <div class="quick-note">
+            <b>常用图标</b>直接点选；放不下的收进「<b>更多</b>」，在弹框里按分组查找全部 100 个。
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="notes">
+    <h2>实现要点</h2>
+    <div class="note-grid">
+      <div class="note">
+        <h3>图标资源</h3>
+        <p>新增图标同样落在 <code>public/agent-avatars/</code>，每个一张独立 SVG、短路径，不写 data URI；智能体头像地址 255 字符的上限与校验逻辑不变（全局 AI 形象另为 2048）。</p>
+      </div>
+      <div class="note">
+        <h3>数据结构</h3>
+        <p><code>presetAgentAvatars.ts</code> 的每个预设增加 <code>group</code>，并导出分组常量；快选区单独维护常用 12 个的 id 列表，与全量列表解耦。</p>
+      </div>
+      <div class="note">
+        <h3>交互与状态</h3>
+        <p>新建 / 编辑共用的 <code>AgentAvatarField</code> 改成「快选 + 更多」。弹框里是草稿态，点「使用这个头像」才写回 <code>avatar_url</code>；取消、Esc、点遮罩都不改动。选「官方默认」等价于清空、继承全局形象。</p>
+      </div>
+      <div class="note">
+        <h3>响应式与测试</h3>
+        <p>快选行按容器宽度决定展示几个，剩余数量实时标在「更多」上。实现时补契约：预设总数 100、分组字段齐全、对应 SVG 文件存在、弹框确认 / 取消行为。</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- 图标选择弹框 -->
+<div class="overlay" id="overlay" hidden>
+  <section class="picker" id="picker" role="dialog" aria-modal="true" aria-labelledby="pickerTitle">
+    <header class="picker-head">
+      <div>
+        <h2 id="pickerTitle">选择智能体头像</h2>
+        <p>100 个图标按使用场景分组；选中后点「使用这个头像」才会写回表单。</p>
+      </div>
+      <button type="button" class="picker-close" id="pickerClose" aria-label="关闭图标选择">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>
+      </button>
+    </header>
+
+    <div class="picker-tools">
+      <label class="search">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.3"/><path d="M15.2 15.2l5.3 5.3"/></svg>
+        <input id="searchInput" type="search" placeholder="搜索图标，如：数据、客服、文档" autocomplete="off" aria-label="搜索图标">
+        <button type="button" class="clear" id="searchClear" aria-label="清空搜索">×</button>
+      </label>
+      <span class="tool-count" id="resultCount" aria-live="polite">共 100 个</span>
+    </div>
+
+    <div class="tabs" id="tabs" role="group" aria-label="图标分组"></div>
+
+    <div class="picker-body" id="pickerBody">
+      <div class="group-head">
+        <b id="bodyTitle">全部图标</b>
+        <span id="bodyCount">100 个</span>
+      </div>
+      <div class="grid" id="grid"></div>
+      <div class="empty" id="empty" hidden></div>
+    </div>
+
+    <footer class="picker-foot">
+      <div class="current">
+        <span class="mini" id="footMini" aria-hidden="true"></span>
+        <span class="txt"><b id="footName">官方默认</b><span id="footNote">清空头像，继承全局 AI 形象</span></span>
+      </div>
+      <div class="foot-actions">
+        <button type="button" class="btn" id="cancelBtn">取消</button>
+        <button type="button" class="btn btn-primary" id="confirmBtn">使用这个头像</button>
+      </div>
+    </footer>
+  </section>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ── 分组与图标数据 ─────────────────────── */
+  var GROUPS = [
+    { id: 'all', name: '全部' },
+    { id: 'official', name: '通用与官方' },
+    { id: 'tech', name: '技术研发' },
+    { id: 'data', name: '数据洞察' },
+    { id: 'work', name: '办公与业务' },
+    { id: 'create', name: '内容与创意' },
+    { id: 'life', name: '生活与服务' }
+  ];
+  var GROUP_NAME = {};
+  GROUPS.forEach(function (g) { GROUP_NAME[g.id] = g.name; });
+
+  // [id, 名称, 分组, 渐变起色, 渐变止色, 24×24 图形（白色描边）]
+  var RAW = [
+    // 通用与官方（14）
+    ['default', '官方默认', 'official', '#1d4ed8', '#38bdf8', '<path d="M8.5 19V5l7 14V5"/>'],
+    ['spark', '智慧星火', 'official', '#7c3aed', '#d946ef', '<path d="M12 3l2.3 6.7L21 12l-6.7 2.3L12 21l-2.3-6.7L3 12l6.7-2.3z"/><circle cx="18.6" cy="5.4" r="1" fill="#fff" stroke="none"/>'],
+    ['scholar', '博识专家', 'official', '#0f766e', '#2dd4bf', '<path d="M2.5 9L12 4.5 21.5 9 12 13.5z"/><path d="M6.5 11.2v4.3c0 1.6 2.5 2.9 5.5 2.9s5.5-1.3 5.5-2.9v-4.3"/><path d="M21.5 9v4.5"/>'],
+    ['assistant', '日程助理', 'official', '#0891b2', '#22d3ee', '<rect x="4" y="4" width="16" height="17" rx="2.5"/><path d="M8 2.5V6M16 2.5V6M4 9h16"/><circle cx="12" cy="15" r="3.2"/><path d="M12 13.4V15l1.4 1"/>'],
+    ['gem', '宝石专家', 'official', '#4338ca', '#818cf8', '<path d="M7 4h10l4 5.5L12 21 3 9.5z"/><path d="M3 9.5h18M9 4l3 5.5L15 4M12 9.5V21"/>'],
+    ['bolt', '高效执行', 'official', '#d97706', '#fbbf24', '<path d="M13.2 2.5L5 13.5h5.2L10 21.5l8.5-11.5h-5.6z"/>'],
+    ['cloud', '云端服务', 'official', '#0284c7', '#7dd3fc', '<path d="M7.2 18.5a4.2 4.2 0 0 1-.4-8.4 6 6 0 0 1 11.6 1.2 3.7 3.7 0 0 1-.6 7.2z"/>'],
+    ['compass', '探索向导', 'official', '#be123c', '#fb7185', '<circle cx="12" cy="12" r="9"/><path d="M15.6 8.4l-2.1 5.1-5.1 2.1 2.1-5.1z"/>'],
+    ['heart', '贴心伙伴', 'official', '#db2777', '#f472b6', '<path d="M12 20.5C10 18.7 4.5 14.6 4.5 10.7A4.1 4.1 0 0 1 12 8.3a4.1 4.1 0 0 1 7.5 2.4c0 3.9-5.5 8-7.5 9.8z"/>'],
+    ['leaf', '绿色办公', 'official', '#15803d', '#4ade80', '<path d="M5 19.5C5 11 10 5.5 19.5 4.5 20.5 14 15 19.5 5 19.5z"/><path d="M5 19.5c3.5-5.5 7.5-9 12.5-11.5"/>'],
+    ['crown', '领航旗舰', 'official', '#b45309', '#fcd34d', '<path d="M3 18.5h18M4.2 18l-1.4-8.8L8.2 13l3.8-8 3.8 8 5.4-3.8L19.8 18"/>'],
+    ['cube', '通用模块', 'official', '#1e40af', '#60a5fa', '<path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/>'],
+    ['medal', '荣誉认证', 'official', '#9a3412', '#fdba74', '<circle cx="12" cy="9" r="5"/><path d="M8.6 12.8L7 21l5-2.5L17 21l-1.6-8.2"/><path d="M10 9.2l1.4 1.4 2.7-3"/>'],
+    ['chat', '通用对话', 'official', '#0e7490', '#67e8f9', '<path d="M4 5h16v11.5H9.6L5 20v-3.5H4z"/><path d="M8 9h8M8 12h5"/>'],
+
+    // 技术研发（20）
+    ['robot', '智能小机', 'tech', '#0284c7', '#2563eb', '<rect x="5" y="7.5" width="14" height="11.5" rx="4"/><circle cx="9.5" cy="13" r="1.4" fill="#fff" stroke="none"/><circle cx="14.5" cy="13" r="1.4" fill="#fff" stroke="none"/><path d="M12 7.5V5M6.5 12H3.5M17.5 12h3M9.5 16h5"/>'],
+    ['cyber', '赛博科技', 'tech', '#0f172a', '#10b981', '<path d="M12 3.2l7.8 4.4v8.8L12 20.8l-7.8-4.4V7.6z"/><circle cx="12" cy="12" r="3.2"/>'],
+    ['shield', '安全守护', 'tech', '#047857', '#34d399', '<path d="M12 3l8 3v6.2c0 4.7-3.3 7.7-8 8.8-4.7-1.1-8-4.1-8-8.8V6z"/><path d="M8.6 12.2l2.4 2.4 4.4-5"/>'],
+    ['code', '代码开发', 'tech', '#4f46e5', '#818cf8', '<path d="M8.5 6.5L3 12l5.5 5.5M15.5 6.5L21 12l-5.5 5.5M13.4 4.5l-2.8 15"/>'],
+    ['devops', '运维监控', 'tech', '#0e7490', '#67e8f9', '<path d="M20 12a8 8 0 0 1-13.6 5.7M4 12a8 8 0 0 1 13.6-5.7"/><path d="M17.6 2.6v4h-4M6.4 21.4v-4h4"/>'],
+    ['terminal', '命令行', 'tech', '#334155', '#0ea5e9', '<rect x="3" y="4.5" width="18" height="15" rx="3"/><path d="M7 9.5l3 2.7-3 2.7M12.4 15h4.6"/>'],
+    ['database', '数据库', 'tech', '#1e40af', '#60a5fa', '<ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/>'],
+    ['server', '服务器', 'tech', '#475569', '#94a3b8', '<rect x="3" y="4" width="18" height="7" rx="2"/><rect x="3" y="13" width="18" height="7" rx="2"/><circle cx="7" cy="7.5" r="1" fill="#fff" stroke="none"/><circle cx="7" cy="16.5" r="1" fill="#fff" stroke="none"/><path d="M11.5 7.5H17M11.5 16.5H17"/>'],
+    ['chip', '芯片算力', 'tech', '#7c3aed', '#a78bfa', '<rect x="7" y="7" width="10" height="10" rx="2"/><path d="M10 3v4M14 3v4M10 17v4M14 17v4M3 10h4M3 14h4M17 10h4M17 14h4"/>'],
+    ['branch', '代码分支', 'tech', '#0369a1', '#38bdf8', '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="8" r="2"/><path d="M6 7v10M18 10c0 3.6-4.4 4-8 4H6"/>'],
+    ['rocket', '发布上线', 'tech', '#c2410c', '#fb923c', '<path d="M12 3c3 1.9 4.9 4.7 4.9 8.5L15 14.5H9L7.1 11.5C7.1 7.7 9 4.9 12 3z"/><circle cx="12" cy="9.7" r="1.7"/><path d="M9 14.5l-2.7 2.6M15 14.5l2.7 2.6M12 15.5v4.3"/>'],
+    ['bug', '缺陷排查', 'tech', '#b91c1c', '#f87171', '<rect x="8" y="7.5" width="8" height="11" rx="4"/><path d="M8 12H3.5M20.5 12H16M8 16l-3 2M16 16l3 2M9 7.5L7.2 4.5M15 7.5l1.8-3M12 7.5v11"/>'],
+    ['lock', '访问控制', 'tech', '#334155', '#64748b', '<rect x="5" y="10" width="14" height="10.5" rx="2.5"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/><circle cx="12" cy="15" r="1.3" fill="#fff" stroke="none"/><path d="M12 15v2.4"/>'],
+    ['plug', '插件接入', 'tech', '#0f766e', '#2dd4bf', '<path d="M9 3v5M15 3v5M6.5 8h11v3a5.5 5.5 0 0 1-11 0z"/><path d="M12 16.5V21"/>'],
+    ['flow', '工作流编排', 'tech', '#4f46e5', '#a5b4fc', '<circle cx="5" cy="6" r="2"/><circle cx="19" cy="18" r="2"/><path d="M7 6h5a3 3 0 0 1 3 3v4a3 3 0 0 0 3 3"/>'],
+    ['laptop', '开发终端', 'tech', '#1e3a8a', '#3b82f6', '<rect x="4.5" y="5" width="15" height="10.5" rx="2"/><path d="M2.5 19.5h19l-1.8-4H4.3z"/>'],
+    ['wifi', '网络连接', 'tech', '#0369a1', '#7dd3fc', '<path d="M3 9.2a13.5 13.5 0 0 1 18 0M6.2 12.6a9 9 0 0 1 11.6 0M9.4 16a4.2 4.2 0 0 1 5.2 0"/><circle cx="12" cy="19.3" r="1.1" fill="#fff" stroke="none"/>'],
+    ['sliders', '参数配置', 'tech', '#475569', '#94a3b8', '<path d="M4 7h7M15 7h5M4 12h3M11 12h9M4 17h10M18 17h2"/><circle cx="13" cy="7" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="16" cy="17" r="2"/>'],
+    ['brain', 'AI 模型', 'tech', '#7c3aed', '#f0abfc', '<path d="M12 5.2a3 3 0 0 0-5.4 1.7A3.8 3.8 0 0 0 4.1 12a3.8 3.8 0 0 0 .9 5.5A3.4 3.4 0 0 0 12 18z"/><path d="M12 5.2a3 3 0 0 1 5.4 1.7 3.8 3.8 0 0 1 2.5 5.1 3.8 3.8 0 0 1-.9 5.5A3.4 3.4 0 0 1 12 18z"/><path d="M9 9.2c1 0 1.6.7 1.6 1.6M15 9.2c-1 0-1.6.7-1.6 1.6M8.4 14.6c.6-.4 1.3-.5 2-.2M15.6 14.6c-.6-.4-1.3-.5-2-.2"/>'],
+    ['upload', '云端同步', 'tech', '#0284c7', '#38bdf8', '<path d="M4 16v3.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V16"/><path d="M12 16V4M7.5 8.5L12 4l4.5 4.5"/>'],
+
+    // 数据洞察（16）
+    ['analytics', '数据分析', 'data', '#2563eb', '#22d3ee', '<path d="M3.5 19.5V13M8 19.5V8.5M12.5 19.5v-4"/><circle cx="15.5" cy="13.5" r="4.2"/><path d="M18.7 16.7l2.8 2.8"/>'],
+    ['chart', '柱状图表', 'data', '#0d9488', '#5eead4', '<path d="M4.5 20V11M10 20V5.5M15.5 20v-7"/><path d="M3 20h18"/>'],
+    ['line', '趋势曲线', 'data', '#7c3aed', '#c084fc', '<path d="M3.5 19.5V4.5M3.5 19.5H21"/><path d="M6 15l4-4.8 3.5 3 5-7"/>'],
+    ['pie', '占比分析', 'data', '#c026d3', '#f0abfc', '<circle cx="12" cy="12" r="8.8"/><path d="M12 3.2V12h8.8"/>'],
+    ['funnel', '转化漏斗', 'data', '#0891b2', '#67e8f9', '<path d="M3 5h18l-7 8v5l-4 2v-7z"/>'],
+    ['radar', '雷达扫描', 'data', '#15803d', '#86efac', '<path d="M12 3.2l7.8 4.5v8.6L12 20.8l-7.8-4.5V7.7z"/><path d="M12 3.2v17.6M4.2 7.7l15.6 8.6M19.8 7.7L4.2 16.3"/>'],
+    ['gauge', '指标监控', 'data', '#d97706', '#fcd34d', '<path d="M4 16.5a8 8 0 1 1 16 0"/><path d="M12 16.5l4-5.2"/><circle cx="12" cy="16.5" r="1.2" fill="#fff" stroke="none"/>'],
+    ['table', '数据表格', 'data', '#4f46e5', '#a5b4fc', '<rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M3 14h18M9 4v16"/>'],
+    ['search', '信息检索', 'data', '#0f766e', '#2dd4bf', '<circle cx="10.5" cy="10.5" r="6.3"/><path d="M15.2 15.2l5.3 5.3"/>'],
+    ['calculator', '计算核算', 'data', '#475569', '#cbd5e1', '<rect x="5" y="3" width="14" height="18" rx="2.5"/><path d="M8 7h8M8 12h.01M12 12h.01M16 12h.01M8 16h.01M12 16h.01M16 16h.01"/>'],
+    ['report', '分析报表', 'data', '#1d4ed8', '#93c5fd', '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 16.5v-3M12 16.5v-6.5M15 16.5v-4.5"/>'],
+    ['forecast', '趋势预测', 'data', '#0d9488', '#5eead4', '<path d="M3.5 19.5V4.5M3.5 19.5H21"/><path d="M6 15l4-4.4 3 2.4 4.4-5.8"/><path d="M14.4 7.2h3v3"/>'],
+    ['scatter', '散点分布', 'data', '#7c3aed', '#c4b5fd', '<path d="M3.5 19.5V4.5M3.5 19.5H21"/><circle cx="8" cy="14" r="1.5"/><circle cx="11.5" cy="9.5" r="1.3"/><circle cx="15.5" cy="13" r="1.6"/><circle cx="18" cy="7.5" r="1.2"/><circle cx="10.5" cy="16" r="1.1"/>'],
+    ['abtest', 'A/B 实验', 'data', '#c026d3', '#f0abfc', '<path d="M9 3h6M10 3v5.5L4.7 18a2 2 0 0 0 1.8 2.9h11a2 2 0 0 0 1.8-2.9L14 8.5V3"/><path d="M7.5 15h9"/>'],
+    ['heatmap', '热力分布', 'data', '#b91c1c', '#fca5a5', '<rect x="4" y="4" width="6" height="6" rx="1.2" fill="#fff" fill-opacity=".22"/><rect x="14" y="4" width="6" height="6" rx="1.2" fill="#fff" fill-opacity=".6"/><rect x="4" y="14" width="6" height="6" rx="1.2"/><rect x="14" y="14" width="6" height="6" rx="1.2" fill="#fff" fill-opacity=".9"/>'],
+    ['cluster', '聚类分群', 'data', '#4d7c0f', '#bef264', '<ellipse cx="7.5" cy="8" rx="4.8" ry="3.4" transform="rotate(-14 7.5 8)"/><ellipse cx="16.5" cy="16" rx="4.8" ry="3.4" transform="rotate(-14 16.5 16)"/><circle cx="6" cy="8" r="1" fill="#fff" stroke="none"/><circle cx="9" cy="7" r="1" fill="#fff" stroke="none"/><circle cx="15" cy="16" r="1" fill="#fff" stroke="none"/><circle cx="18" cy="15" r="1" fill="#fff" stroke="none"/>'],
+
+    // 办公与业务（18）
+    ['legal', '法务合规', 'work', '#6d28d9', '#c4b5fd', '<path d="M12 4v15M8 20h8M5 7h14"/><path d="M5 7L2 13a3.1 3.1 0 0 0 6 0zM19 7l-3 6a3.1 3.1 0 0 0 6 0z"/><circle cx="12" cy="4" r="1.2" fill="#fff" stroke="none"/>'],
+    ['finance', '财务金融', 'work', '#047857', '#6ee7b7', '<path d="M6 5l6 7 6-7M12 12v8M7 13h10M7 17h10"/>'],
+    ['marketing', '营销增长', 'work', '#be123c', '#fb7185', '<path d="M3 10.2v3.6a1 1 0 0 0 1 1h3l9 4.7V4.5L7 9.2H4a1 1 0 0 0-1 1z"/><path d="M19 9.5a4 4 0 0 1 0 5M7 14.8l1 5h3l-1-4.4"/>'],
+    ['doc', '文档撰写', 'work', '#1d4ed8', '#93c5fd', '<path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>'],
+    ['mail', '邮件处理', 'work', '#0e7490', '#67e8f9', '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.6 7.2L12 13l8.4-5.8"/>'],
+    ['calendar', '日程安排', 'work', '#c2410c', '#fdba74', '<rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>'],
+    ['checklist', '任务清单', 'work', '#0f766e', '#5eead4', '<path d="M4 5.5l1.5 1.5 2.6-2.6M4 11.5l1.5 1.5 2.6-2.6M4 17.5l1.5 1.5 2.6-2.6"/><path d="M11.5 6h8M11.5 12h8M11.5 18h8"/>'],
+    ['users', '团队协作', 'work', '#7c3aed', '#d8b4fe', '<circle cx="9" cy="8" r="3.5"/><path d="M2.6 20a6.4 6.4 0 0 1 12.8 0"/><path d="M16 4.9a3.5 3.5 0 0 1 0 6.9M17.6 14.5A6.2 6.2 0 0 1 21.4 20"/>'],
+    ['briefcase', '商务方案', 'work', '#92400e', '#fbbf24', '<rect x="3" y="7" width="18" height="13" rx="2.5"/><path d="M8.5 7V5.2A2 2 0 0 1 10.5 3.2h3A2 2 0 0 1 15.5 5.2V7M3 12.5h18"/>'],
+    ['target', '目标管理', 'work', '#b91c1c', '#fca5a5', '<circle cx="12" cy="12" r="8.7"/><circle cx="12" cy="12" r="4.7"/><circle cx="12" cy="12" r="1.1" fill="#fff" stroke="none"/>'],
+    ['stamp', '审批盖章', 'work', '#b91c1c', '#fda4af', '<path d="M9 3h6v5a2 2 0 0 1-2 2h-2a2 2 0 0 1-2-2z"/><path d="M5 14a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v4H5z"/><path d="M3.5 20.5h17"/>'],
+    ['receipt', '票据报销', 'work', '#047857', '#6ee7b7', '<path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>'],
+    ['kanban', '项目看板', 'work', '#4338ca', '#a5b4fc', '<rect x="3" y="4" width="5" height="16" rx="1.6"/><rect x="9.5" y="4" width="5" height="11" rx="1.6"/><rect x="16" y="4" width="5" height="7" rx="1.6"/>'],
+    ['presentation', '方案宣讲', 'work', '#c2410c', '#fdba74', '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 12l2.5-2.5 2 2L16 8"/><path d="M12 16v4M8.5 21l3.5-3 3.5 3"/>'],
+    ['contract', '合同签署', 'work', '#6d28d9', '#c4b5fd', '<path d="M4 18.5c2.5-.6 3.6-5.4 6-8 1.6-1.8 3.4-1.8 3.4.4 0 1.8-1.9 4.2-1.9 6 0 1.5 2 1.5 3.2.4 1.1-1 1.8-2.4 2.8-2.4 1.2 0 1.2 2.2 2.5 2.2"/><path d="M4 20.5h16"/>'],
+    ['feedback', '客户反馈', 'work', '#0e7490', '#67e8f9', '<path d="M4 4.5h16v12H9.6L5 20v-3.5H4z"/><path d="M12 8l1.1 2.2 2.4.35-1.75 1.7.4 2.4L12 13.5l-2.15 1.15.4-2.4L8.5 10.55l2.4-.35z"/>'],
+    ['meeting', '会议纪要', 'work', '#475569', '#94a3b8', '<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 21h8M12 17v4"/><circle cx="9" cy="11" r="1.4"/><circle cx="15" cy="11" r="1.4"/><path d="M7 14.2c.6-.8 3.4-.8 4 0M13 14.2c.6-.8 3.4-.8 4 0"/>'],
+    ['recruit', '招聘面试', 'work', '#be123c', '#fb7185', '<circle cx="10" cy="8" r="3.3"/><path d="M3.5 19.5a6.5 6.5 0 0 1 12 0"/><path d="M18 7v6M15 10h6"/>'],
+
+    // 内容与创意（18）
+    ['creative', '创意设计', 'create', '#db2777', '#f9a8d4', '<path d="M12 3.2a8.8 8.8 0 1 0 0 17.6c1.3 0 2.1-.9 2.1-2 0-1.4-.9-1.9-1.4-2.8-.4-.8.2-1.6 1-1.6h2.5a4 4 0 0 0 4-4c0-4.3-3.7-7.2-8.2-7.2z"/><circle cx="7.6" cy="12.3" r="1.1" fill="#fff" stroke="none"/><circle cx="9.2" cy="8" r="1.1" fill="#fff" stroke="none"/><circle cx="13.6" cy="6.6" r="1.1" fill="#fff" stroke="none"/><circle cx="17.2" cy="9.2" r="1.1" fill="#fff" stroke="none"/>'],
+    ['writer', '文案写作', 'create', '#ea580c', '#fdba74', '<path d="M4 4.5h11V19H4z"/><path d="M7 8.5h5M7 12h5"/><path d="M14.6 19l1.5-5.8 3.9 1-1.5 5.8-2.4 1.5z"/>'],
+    ['translate', '多语翻译', 'create', '#2563eb', '#93c5fd', '<circle cx="12" cy="12" r="8.8"/><path d="M3.2 12h17.6M12 3.2c2.9 3 2.9 14.6 0 17.6M12 3.2c-2.9 3-2.9 14.6 0 17.6"/>'],
+    ['pen', '文字润色', 'create', '#4338ca', '#a5b4fc', '<path d="M4 20l1.1-4.2L15.8 5.1l3.1 3.1L8.2 18.9z"/><path d="M13.8 7.1l3.1 3.1M4 20l4.2-1.1"/>'],
+    ['camera', '图像识别', 'create', '#334155', '#94a3b8', '<path d="M3.5 8h3.2l1.9-2.8h6.8L17.3 8h3.2v11H3.5z"/><circle cx="12" cy="13.3" r="3.4"/>'],
+    ['music', '音乐音频', 'create', '#7c3aed', '#f0abfc', '<path d="M9 18V5.6l10-2V16"/><circle cx="6.4" cy="18" r="2.6"/><circle cx="16.4" cy="16" r="2.6"/>'],
+    ['video', '视频剪辑', 'create', '#be123c', '#fda4af', '<rect x="3" y="6" width="12.5" height="12" rx="2.5"/><path d="M15.5 10l5.5-3v10l-5.5-3z"/>'],
+    ['book', '知识阅读', 'create', '#0f766e', '#5eead4', '<path d="M4 5a2.2 2.2 0 0 1 2.2-2.2h13v15.4h-13A2.2 2.2 0 0 0 4 20.4z"/><path d="M4 20.4a2.2 2.2 0 0 1 2.2-2.2h13M8 7.2h7"/>'],
+    ['mic', '语音播报', 'create', '#0891b2', '#7dd3fc', '<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.2 11a6.8 6.8 0 0 0 13.6 0M12 17.8V21M8.2 21h7.6"/>'],
+    ['film', '影视创意', 'create', '#92400e', '#fdba74', '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/>'],
+    ['bulb', '灵感创意', 'create', '#b45309', '#fde68a', '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.8 10.6c.6.5 1 1.3 1 2.1V16h5.6v-.3c0-.8.4-1.6 1-2.1A6 6 0 0 0 12 3z"/>'],
+    ['magic', '智能生成', 'create', '#7c3aed', '#d8b4fe', '<path d="M4 20L15 9"/><path d="M13.5 7.5l3 3"/><path d="M17 3l.8 2.2L20 6l-2.2.8L17 9l-.8-2.2L14 6l2.2-.8z"/><circle cx="20" cy="15" r="1" fill="#fff" stroke="none"/><circle cx="8" cy="5" r="1" fill="#fff" stroke="none"/>'],
+    ['image', '图片生成', 'create', '#2563eb', '#93c5fd', '<rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="M4 17l5-5 3.5 3.5L15.5 12l4.5 4"/>'],
+    ['audio', '音频波形', 'create', '#0891b2', '#67e8f9', '<path d="M3 12h1M6.5 8v8M10 5v14M13.5 9v6M17 7v10M20.5 11v2"/>'],
+    ['slide', '演示幻灯片', 'create', '#ea580c', '#fdba74', '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 9h8M8 12.5h5M12 17v3M8.5 21l3.5-3 3.5 3"/>'],
+    ['edit', '内容编辑', 'create', '#0f766e', '#5eead4', '<path d="M4 5h9M4 10h6M4 15h4"/><path d="M13 18.5l.6-2.4 5.4-5.4 1.8 1.8-5.4 5.4z"/>'],
+    ['color', '配色方案', 'create', '#db2777', '#f9a8d4', '<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/><path d="M9 14a3 3 0 0 0 3 3"/>'],
+    ['podcast', '播客节目', 'create', '#4f46e5', '#a5b4fc', '<circle cx="12" cy="9" r="2.2"/><path d="M8 14.5a5 5 0 0 1 8 0"/><path d="M5.5 17.5a8.5 8.5 0 0 1 13 0"/><path d="M12 13v8"/>'],
+
+    // 生活与服务（14）
+    ['service', '智能客服', 'life', '#0e7490', '#22d3ee', '<path d="M4 14.2v-2.4a8 8 0 0 1 16 0v2.4"/><rect x="3" y="13" width="4" height="7.2" rx="2"/><rect x="17" y="13" width="4" height="7.2" rx="2"/><path d="M21 18a3.8 3.8 0 0 1-3.8 3.8H14"/>'],
+    ['medical', '医疗健康', 'life', '#dc2626', '#fca5a5', '<path d="M9 3.5h6v5.5h5.5v6H15v5.5H9V15H3.5V9H9z"/>'],
+    ['cart', '电商导购', 'life', '#d97706', '#fcd34d', '<path d="M2.5 4h3l2.4 10.8h10.2L20.5 7H6"/><circle cx="9" cy="19" r="1.5"/><circle cx="17" cy="19" r="1.5"/>'],
+    ['coffee', '咖啡休闲', 'life', '#92400e', '#fbbf24', '<path d="M4 7.5h12.5v6.2a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M16.5 9.2h2.3a2.6 2.6 0 0 1 0 5.2h-2.3M3 21.2h15"/><path d="M7.5 3.2v2M11 2.8v2.4"/>'],
+    ['plane', '差旅出行', 'life', '#0284c7', '#7dd3fc', '<path d="M21 14.5l-8-3V5a1.5 1.5 0 0 0-3 0v6.5l-8 3v2l8-2v3l-2.6 2v2l4.6-1.2 4.6 1.2v-2L14 18v-3l8 2z"/>'],
+    ['clock', '时间管理', 'life', '#4f46e5', '#a5b4fc', '<circle cx="12" cy="12" r="8.8"/><path d="M12 7v5.3l3.4 2"/>'],
+    ['home', '智能家居', 'life', '#15803d', '#86efac', '<path d="M3 11.2L12 3.5l9 7.7"/><path d="M5.2 10v10h13.6V10M9.8 20v-6h4.4v6"/>'],
+    ['car', '汽车出行', 'life', '#334155', '#94a3b8', '<path d="M3 13.5l2.2-5.8h13.6l2.2 5.8v3H3z"/><path d="M5.2 13h13.6"/><circle cx="7.5" cy="16.5" r="2"/><circle cx="16.5" cy="16.5" r="2"/>'],
+    ['food', '美食菜谱', 'life', '#c2410c', '#fdba74', '<path d="M5 3v7a2.5 2.5 0 0 0 5 0V3M7.5 3v18"/><path d="M16 3c-1.5 1.5-2.2 3.5-2.2 5.6 0 1.4.9 2.4 2.2 2.4s2.2-1 2.2-2.4C18.2 6.5 17.5 4.5 16 3zM16 11v10"/>'],
+    ['fitness', '运动健身', 'life', '#047857', '#6ee7b7', '<rect x="6" y="7" width="3" height="10" rx="1.2"/><rect x="15" y="7" width="3" height="10" rx="1.2"/><path d="M9 12h6M4 9.5v5M20 9.5v5"/>'],
+    ['pet', '萌宠陪伴', 'life', '#b45309', '#fbbf24', '<circle cx="7" cy="8" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="17" cy="8" r="1.8"/><path d="M12 11.5c3.2 0 6 2.4 6 5 0 3-2 4-6 4s-6-1-6-4c0-2.6 2.8-5 6-5z"/>'],
+    ['map', '地图导航', 'life', '#0d9488', '#5eead4', '<path d="M3 6l6-2.5 6 2.5 6-2.5v14L15 20l-6-2.5L3 20z"/><path d="M9 3.5v14M15 6v14"/>'],
+    ['weather', '天气查询', 'life', '#0284c7', '#7dd3fc', '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.5M12 19v2.5M2.5 12H5M19 12h2.5M5.3 5.3L7 7M17 17l1.7 1.7M18.7 5.3L17 7M7 17l-1.7 1.7"/>'],
+    ['game', '游戏娱乐', 'life', '#7c3aed', '#c084fc', '<path d="M7 8h10a4 4 0 0 1 4 4l.6 4.2a2 2 0 0 1-3.4 1.8L16 16H8l-2.2 2a2 2 0 0 1-3.4-1.8L3 12a4 4 0 0 1 4-4z"/><path d="M8 11v3M6.5 12.5h3M15.5 11.7h.01M17.5 13.3h.01"/>']
+  ];
+
+  var ICONS = RAW.map(function (row) {
+    return { id: row[0], name: row[1], group: row[2], c1: row[3], c2: row[4], glyph: row[5] };
+  });
+  var ICON_BY_ID = {};
+  ICONS.forEach(function (icon) { ICON_BY_ID[icon.id] = icon; });
+
+  // 快选区：前 12 个（与现有头像字段前 12 个一致）
+  var QUICK = ['default', 'robot', 'spark', 'cyber', 'scholar', 'service', 'analytics', 'shield', 'code', 'creative', 'writer', 'translate'];
+
+  /* ── 工具函数 ───────────────────────────── */
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, function (c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
+  }
+  function presetUrl(id) {
+    return id === 'default' ? '' : '/agent-avatars/nanzi-agent-avatar-' + id + '.svg';
+  }
+  function iconByUrl(url) {
+    var v = String(url || '').trim();
+    if (!v) return ICON_BY_ID['default'];
+    for (var i = 0; i < ICONS.length; i++) {
+      if (ICONS[i].id !== 'default' && presetUrl(ICONS[i].id) === v) return ICONS[i];
+    }
+    return null;
+  }
+  var uid = 0;
+  function svgOf(icon, size) {
+    var gid = 'av' + (++uid);
+    return '<svg viewBox="0 0 64 64" width="' + size + '" height="' + size + '" aria-hidden="true" focusable="false">' +
+      '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="1" y2="1">' +
+      '<stop offset="0" stop-color="' + icon.c1 + '"/><stop offset="1" stop-color="' + icon.c2 + '"/>' +
+      '</linearGradient></defs>' +
+      '<circle cx="32" cy="32" r="30.5" fill="url(#' + gid + ')"/>' +
+      '<g transform="translate(16 16) scale(1.3333)" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+      icon.glyph + '</g></svg>';
+  }
+  var GRID_GLYPH = '<svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">' +
+    '<rect x="2" y="2" width="5" height="5" rx="1.5"/><rect x="9" y="2" width="5" height="5" rx="1.5"/>' +
+    '<rect x="2" y="9" width="5" height="5" rx="1.5"/><rect x="9" y="9" width="5" height="5" rx="1.5"/></svg>';
+  var CHECK_GLYPH = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4"/></svg>';
+
+  /* ── DOM 引用 ───────────────────────────── */
+  var els = {
+    preview: document.getElementById('preview'),
+    url: document.getElementById('avatarUrl'),
+    upload: document.getElementById('uploadBtn'),
+    inherit: document.getElementById('inheritBtn'),
+    quick: document.getElementById('quickRow'),
+    overlay: document.getElementById('overlay'),
+    picker: document.getElementById('picker'),
+    pickerClose: document.getElementById('pickerClose'),
+    search: document.getElementById('searchInput'),
+    searchClear: document.getElementById('searchClear'),
+    resultCount: document.getElementById('resultCount'),
+    tabs: document.getElementById('tabs'),
+    body: document.getElementById('pickerBody'),
+    bodyTitle: document.getElementById('bodyTitle'),
+    bodyCount: document.getElementById('bodyCount'),
+    grid: document.getElementById('grid'),
+    empty: document.getElementById('empty'),
+    footMini: document.getElementById('footMini'),
+    footName: document.getElementById('footName'),
+    footNote: document.getElementById('footNote'),
+    cancel: document.getElementById('cancelBtn'),
+    confirm: document.getElementById('confirmBtn'),
+    toast: document.getElementById('toast')
+  };
+
+  /* ── 状态 ─────────────────────────────── */
+  var state = {
+    current: 'default', // 预设 id；null 表示用户自己填的外链
+    draft: 'default',   // 弹框内的草稿选择
+    group: 'all',
+    query: '',
+    open: false,
+    lastFocus: null
+  };
+
+  function iconOfCurrent() {
+    return state.current && state.current !== 'default' ? ICON_BY_ID[state.current] : null;
+  }
+
+  /* ── 字段渲染 ───────────────────────────── */
+  function renderPreview() {
+    var url = els.url.value.trim();
+    var icon = iconOfCurrent();
+    var custom = state.current === null && url;
+    els.preview.classList.toggle('is-empty', !icon);
+    els.preview.innerHTML = icon
+      ? svgOf(icon, 52)
+      : '<span class="mini-label">' + (custom ? '外链' : '未设置') + '</span>';
+    els.preview.title = icon ? icon.name : (custom ? '自定义图片地址' : '');
+  }
+
+  function renderInheritBtn() {
+    els.inherit.hidden = state.current === 'default';
+  }
+
+  function renderQuick() {
+    var row = els.quick;
+    if (!row) return;
+    var focusKey = document.activeElement && document.activeElement.dataset ? document.activeElement.dataset.key : '';
+    var width = row.clientWidth || 640;
+    var MORE_W = 122; // 「更多 +NN」按钮占的宽度，留一点余量
+    var fit = Math.floor((width - MORE_W + 8) / 48);
+    var n = Math.max(1, Math.min(QUICK.length, fit));
+    var shown = QUICK.slice(0, n);
+    var hiddenSelected = !!(state.current && shown.indexOf(state.current) === -1);
+
+    var html = '';
+    for (var i = 0; i < shown.length; i++) {
+      var id = shown[i];
+      var icon = ICON_BY_ID[id];
+      var active = state.current === id;
+      html += '<button type="button" class="quick-item' + (active ? ' active' : '') + '"' +
+        ' data-key="' + id + '" title="' + esc(icon.name) + (id === 'default' ? '（继承全局形象）' : '') + '"' +
+        ' aria-label="使用头像：' + esc(icon.name) + '" aria-pressed="' + active + '">' +
+        svgOf(icon, 40) + '</button>';
+    }
+    var moreCount = ICONS.length - shown.length;
+    var selectedIcon = hiddenSelected ? ICON_BY_ID[state.current] : null;
+    html += '<button type="button" class="quick-more' + (hiddenSelected ? ' has-selection active' : '') + '"' +
+      ' data-key="more" id="moreBtn" aria-haspopup="dialog" title="打开图标库，按分组查找全部 ' + ICONS.length + ' 个图标"' +
+      ' aria-label="更多图标，还有 ' + moreCount + ' 个未展示，点击打开图标库">' +
+      '<span class="qm-mini">' + (selectedIcon ? svgOf(selectedIcon, 26) : GRID_GLYPH) + '</span>' +
+      '<span class="qm-label">更多</span><span class="qm-count">+' + moreCount + '</span></button>';
+
+    row.innerHTML = html;
+
+    if (focusKey) {
+      var target = row.querySelector('[data-key="' + focusKey + '"]');
+      if (target) target.focus({ preventScroll: true });
+    }
+  }
+
+  function renderAll() {
+    renderPreview();
+    renderInheritBtn();
+    renderQuick();
+  }
+
+  /* ── 弹框：分组 tabs ─────────────────────── */
+  function groupCounts() {
+    var map = { all: ICONS.length };
+    GROUPS.forEach(function (g) {
+      if (g.id === 'all') return;
+      map[g.id] = ICONS.filter(function (i) { return i.group === g.id; }).length;
+    });
+    return map;
+  }
+
+  function renderTabs() {
+    var counts = groupCounts();
+    els.tabs.innerHTML = GROUPS.map(function (g) {
+      var on = g.id === state.group;
+      return '<button type="button" class="tab' + (on ? ' active' : '') + '" data-group="' + g.id + '"' +
+        ' aria-pressed="' + on + '">' + esc(g.name) + '<span class="n">' + counts[g.id] + '</span></button>';
+    }).join('');
+  }
+
+  function syncTabs() {
+    var tabs = els.tabs.querySelectorAll('.tab');
+    Array.prototype.forEach.call(tabs, function (tab) {
+      var on = tab.dataset.group === state.group;
+      tab.classList.toggle('active', on);
+      tab.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  /* ── 弹框：过滤与网格 ────────────────────── */
+  function filtered(group) {
+    var g = group || state.group;
+    var q = state.query.trim().toLowerCase();
+    return ICONS.filter(function (icon) {
+      if (g !== 'all' && icon.group !== g) return false;
+      if (!q) return true;
+      var hay = (icon.name + ' ' + GROUP_NAME[icon.group] + ' ' + icon.id).toLowerCase();
+      return hay.indexOf(q) !== -1;
+    });
+  }
+
+  function iconBtnHtml(icon) {
+    var selected = state.draft === icon.id;
+    return '<button type="button" class="icon-btn' + (selected ? ' selected' : '') + '" data-id="' + icon.id + '"' +
+      ' aria-pressed="' + selected + '" aria-label="' + esc(icon.name) + '" title="' + esc(icon.name) + '">' +
+      '<span class="wrap">' + svgOf(icon, 52) + '<span class="check">' + CHECK_GLYPH + '</span></span>' +
+      '<span class="name">' + esc(icon.name) + '</span></button>';
+  }
+
+  function renderPicker() {
+    var list = filtered();
+    var q = state.query.trim();
+
+    syncTabs();
+    els.resultCount.textContent = q ? '匹配 ' + list.length + ' 个' : '共 ' + list.length + ' 个';
+    els.bodyTitle.textContent = q
+      ? '搜索结果「' + q + '」'
+      : (state.group === 'all' ? '全部图标' : GROUP_NAME[state.group]);
+    els.bodyCount.textContent = list.length + ' 个';
+
+    if (!list.length) {
+      var globalCount = q ? filtered('all').length : 0;
+      els.grid.hidden = true;
+      els.empty.hidden = false;
+      els.empty.innerHTML = '<b>' + (q ? '没有找到匹配的图标' : '这个分组暂时没有图标') + '</b>' +
+        (q ? '换个关键词试试，比如「数据」「客服」「文档」。' : '') +
+        (globalCount > 0 && state.group !== 'all'
+          ? '<div><button type="button" class="link-btn" id="searchAllBtn">在全部图标中查看 ' + globalCount + ' 个结果</button></div>'
+          : '');
+      return;
+    }
+
+    els.empty.hidden = true;
+    els.grid.hidden = false;
+    els.grid.innerHTML = list.map(iconBtnHtml).join('');
+  }
+
+  function renderFooter() {
+    var icon = state.draft ? ICON_BY_ID[state.draft] : null;
+    els.footMini.innerHTML = icon ? svgOf(icon, 34) : '';
+    els.footMini.style.visibility = icon ? 'visible' : 'hidden';
+    els.footName.textContent = icon ? (icon.id === 'default' ? '官方默认（继承全局形象）' : icon.name) : '尚未选择图标';
+    els.footNote.textContent = icon
+      ? (icon.id === 'default' ? '清空头像，继承全局 AI 形象' : GROUP_NAME[icon.group] + ' · 确认后写入头像地址')
+      : '点上方任意图标进行选择';
+    els.confirm.disabled = !icon;
+  }
+
+  /* ── 弹框：开 / 关 / 确认 ────────────────── */
+  function openPicker() {
+    if (state.open) return;
+    state.open = true;
+    state.group = 'all';
+    state.query = '';
+    els.search.value = '';
+    els.searchClear.classList.remove('show');
+    state.draft = state.current && ICON_BY_ID[state.current] ? state.current : null;
+    state.lastFocus = document.activeElement;
+    els.toast.classList.remove('show');
+
+    renderTabs();
+    renderPicker();
+    renderFooter();
+
+    els.overlay.hidden = false;
+    document.body.classList.add('no-scroll');
+    // 触发进入动画
+    void els.overlay.offsetWidth;
+    els.overlay.classList.add('open');
+
+    window.setTimeout(function () {
+      var selected = els.grid.querySelector('.icon-btn.selected');
+      if (selected) selected.focus({ preventScroll: true });
+      else els.search.focus({ preventScroll: true });
+    }, 40);
+  }
+
+  function closePicker() {
+    if (!state.open) return;
+    state.open = false;
+    els.overlay.classList.remove('open');
+    els.overlay.hidden = true;
+    document.body.classList.remove('no-scroll');
+    if (state.lastFocus && document.contains(state.lastFocus)) {
+      state.lastFocus.focus({ preventScroll: true });
+    }
+  }
+
+  function confirmPicker() {
+    if (!state.draft || !ICON_BY_ID[state.draft]) return;
+    state.current = state.draft;
+    els.url.value = presetUrl(state.current);
+    renderAll();
+    var icon = ICON_BY_ID[state.current];
+    closePicker();
+    showToast(state.current === 'default' ? '已清空头像，继承全局 AI 形象' : '已使用「' + icon.name + '」');
+  }
+
+  /* ── 轻提示 ─────────────────────────────── */
+  var toastTimer = null;
+  function showToast(msg) {
+    els.toast.textContent = msg;
+    els.toast.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { els.toast.classList.remove('show'); }, 2400);
+  }
+
+  /* ── 事件绑定 ───────────────────────────── */
+  // 快选区：事件委托，重渲染后仍生效
+  els.quick.addEventListener('click', function (e) {
+    var btn = e.target.closest('button');
+    if (!btn) return;
+    var key = btn.dataset.key;
+    if (key === 'more') {
+      openPicker();
+      return;
+    }
+    var icon = ICON_BY_ID[key];
+    if (!icon) return;
+    state.current = key;
+    els.url.value = presetUrl(key);
+    renderAll();
+  });
+
+  els.inherit.addEventListener('click', function () {
+    state.current = 'default';
+    els.url.value = '';
+    renderAll();
+  });
+
+  els.upload.addEventListener('click', function () {
+    showToast('上传流程沿用现有裁剪弹窗，本原型不演示');
+  });
+
+  // 手动输入地址：能对上预设就同步高亮，否则显示外链占位
+  els.url.addEventListener('input', function () {
+    var hit = iconByUrl(els.url.value);
+    state.current = hit ? hit.id : null;
+    renderAll();
+  });
+
+  els.tabs.addEventListener('click', function (e) {
+    var tab = e.target.closest('.tab');
+    if (!tab) return;
+    state.group = tab.dataset.group;
+    renderPicker();
+    els.body.scrollTop = 0;
+  });
+
+  els.search.addEventListener('input', function () {
+    state.query = els.search.value;
+    els.searchClear.classList.toggle('show', !!state.query);
+    renderPicker();
+    els.body.scrollTop = 0;
+  });
+
+  els.searchClear.addEventListener('click', function () {
+    els.search.value = '';
+    state.query = '';
+    els.searchClear.classList.remove('show');
+    renderPicker();
+    els.search.focus();
+  });
+
+  els.grid.addEventListener('click', function (e) {
+    var btn = e.target.closest('.icon-btn');
+    if (!btn) return;
+    state.draft = btn.dataset.id;
+    renderPicker();
+    renderFooter();
+    var fresh = els.grid.querySelector('.icon-btn.selected');
+    if (fresh) fresh.focus({ preventScroll: true });
+  });
+
+  // 空状态里的「在全部图标中查看」
+  els.empty.addEventListener('click', function (e) {
+    var btn = e.target.closest('#searchAllBtn');
+    if (!btn) return;
+    state.group = 'all';
+    renderPicker();
+    els.body.scrollTop = 0;
+  });
+
+  els.pickerClose.addEventListener('click', closePicker);
+  els.cancel.addEventListener('click', closePicker);
+  els.confirm.addEventListener('click', confirmPicker);
+
+  // 点遮罩关闭（不改动）
+  els.overlay.addEventListener('mousedown', function (e) {
+    if (e.target === els.overlay) closePicker();
+  });
+
+  // Esc 关闭 + Tab 焦点圈在弹框内
+  document.addEventListener('keydown', function (e) {
+    if (!state.open) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      closePicker();
+      return;
+    }
+    if (e.key === 'Tab') {
+      var focusables = els.picker.querySelectorAll('button:not([disabled]), input:not([disabled]), [href], [tabindex]:not([tabindex="-1"])');
+      var list = Array.prototype.filter.call(focusables, function (el) { return el.offsetParent !== null; });
+      if (!list.length) return;
+      var first = list[0];
+      var last = list[list.length - 1];
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === els.picker)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  });
+
+  // 容器宽度变化时重算快选个数
+  if (window.ResizeObserver) {
+    new ResizeObserver(function () { renderQuick(); }).observe(els.quick);
+  } else {
+    window.addEventListener('resize', renderQuick);
+  }
+
+  /* ── 初始化 ─────────────────────────────── */
+  els.url.value = '';
+  renderAll();
+  renderTabs();
+
+  // 方便直接查看弹框态：文件地址后加 #picker 即可自动打开
+  if (location.hash === '#picker' || /[?&]open(=|&|$)/.test(location.search)) {
+    openPicker();
+  }
+})();
+</script>
+</body>
+</html>

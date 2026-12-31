@@ -1,7 +1,12 @@
 /**
  * 预设 AI 智能体头像列表
  * 提供不同设计风格的现代化矢量头像（机器人、智慧光芒、极客科技、睿智学者等），
- * 并覆盖常见业务场景（研发 / 设计 / 写作 / 翻译 / 法务 / 财务 / 医疗 / 运维 / 营销 / 行政）。
+ * 并覆盖常见业务场景（研发 / 设计 / 写作 / 翻译 / 法务 / 财务 / 医疗 / 运维 / 营销 / 行政 / 生活等）。
+ *
+ * 100 个预设的元数据（id / 名称 / 分组[ / 是否默认]）放在 `agentAvatarLibrary.ts`，
+ * 本文件只负责两件事：
+ * 1. 把「官方默认」绑定到打包资源，其余项拼成 `/agent-avatars/nanzi-agent-avatar-<id>.svg` 短路径；
+ * 2. 保留头像地址长度上限与校验函数，供全局头像设置面板使用。
  *
  * 注意：所有预设必须使用**短的静态资源路径**，禁止使用内联 `data:` URI
  * （把 SVG 源码 URL 编码后塞进链接）那种超长串。预设值会被写入 Redis 全局键并在
@@ -14,11 +19,21 @@
  * 带回来；public 目录下的文件按原样拷贝，URL 短且稳定。
  */
 import defaultAgentAvatarUrl from "@/assets/nanzi-agent-avatar.svg";
+import {
+  AGENT_AVATAR_DIR,
+  PRESET_AGENT_AVATAR_RECORDS,
+  agentAvatarUrl,
+  type AgentAvatarGroupId,
+} from "./agentAvatarLibrary";
 
 /**
  * 头像 URL 长度上限，必须与后端 `AgentAvatarUpdate.avatar` 的 `max_length` 保持一致
  * （`app/api/portal/endpoints/portal_prefs.py`）。超长时在前端直接拦截并给出明确提示，
  * 避免用户只看到一条 422 校验错误。
+ *
+ * 这是**全局 AI 形象**（Redis / 门户配置）的上限；`ai_agents.avatar_url` 是
+ * `String(255)`，智能体头像字段的上限见 `@/utils/agentAvatar` 的
+ * `AGENT_AVATAR_URL_MAX_LENGTH`，两者不要混用。
  */
 export const MAX_AGENT_AVATAR_URL_LENGTH = 2048;
 
@@ -26,102 +41,18 @@ export interface PresetAgentAvatar {
   id: string;
   name: string;
   url: string;
+  /** 所属选择弹框分组；用于「更多」里的分组标签与过滤。 */
+  group: AgentAvatarGroupId;
   isDefault?: boolean;
 }
 
-export const PRESET_AGENT_AVATARS: PresetAgentAvatar[] = [
-  {
-    id: "default",
-    name: "官方默认",
-    url: defaultAgentAvatarUrl,
-    isDefault: true,
-  },
-  {
-    id: "robot",
-    name: "智能小机",
-    url: "/agent-avatars/nanzi-agent-avatar-robot.svg",
-  },
-  {
-    id: "spark",
-    name: "智慧星火",
-    url: "/agent-avatars/nanzi-agent-avatar-spark.svg",
-  },
-  {
-    id: "cyber",
-    name: "赛博科技",
-    url: "/agent-avatars/nanzi-agent-avatar-cyber.svg",
-  },
-  {
-    id: "scholar",
-    name: "博识专家",
-    url: "/agent-avatars/nanzi-agent-avatar-scholar.svg",
-  },
-  {
-    id: "service",
-    name: "智能客服",
-    url: "/agent-avatars/nanzi-agent-avatar-service.svg",
-  },
-  {
-    id: "analytics",
-    name: "数据分析",
-    url: "/agent-avatars/nanzi-agent-avatar-analytics.svg",
-  },
-  {
-    id: "shield",
-    name: "安全守护",
-    url: "/agent-avatars/nanzi-agent-avatar-shield.svg",
-  },
-  {
-    id: "code",
-    name: "代码开发",
-    url: "/agent-avatars/nanzi-agent-avatar-code.svg",
-  },
-  {
-    id: "creative",
-    name: "创意设计",
-    url: "/agent-avatars/nanzi-agent-avatar-creative.svg",
-  },
-  {
-    id: "writer",
-    name: "文案写作",
-    url: "/agent-avatars/nanzi-agent-avatar-writer.svg",
-  },
-  {
-    id: "translate",
-    name: "多语翻译",
-    url: "/agent-avatars/nanzi-agent-avatar-translate.svg",
-  },
-  {
-    id: "legal",
-    name: "法务合规",
-    url: "/agent-avatars/nanzi-agent-avatar-legal.svg",
-  },
-  {
-    id: "finance",
-    name: "财务金融",
-    url: "/agent-avatars/nanzi-agent-avatar-finance.svg",
-  },
-  {
-    id: "medical",
-    name: "医疗健康",
-    url: "/agent-avatars/nanzi-agent-avatar-medical.svg",
-  },
-  {
-    id: "devops",
-    name: "运维监控",
-    url: "/agent-avatars/nanzi-agent-avatar-devops.svg",
-  },
-  {
-    id: "marketing",
-    name: "营销增长",
-    url: "/agent-avatars/nanzi-agent-avatar-marketing.svg",
-  },
-  {
-    id: "assistant",
-    name: "日程助理",
-    url: "/agent-avatars/nanzi-agent-avatar-assistant.svg",
-  },
-];
+/** 100 个预设头像：默认项走打包资源，其余 99 项走 public 短路径。 */
+export const PRESET_AGENT_AVATARS: PresetAgentAvatar[] = PRESET_AGENT_AVATAR_RECORDS.map(
+  (record) => ({
+    ...record,
+    url: record.isDefault ? defaultAgentAvatarUrl : agentAvatarUrl(record.id),
+  }),
+);
 
 /** 头像 URL 是否超出服务端可接受长度（粘贴超长外链/内联 data URI 时提前拦截）。 */
 export function isAgentAvatarUrlTooLong(url: string): boolean {
@@ -129,4 +60,4 @@ export function isAgentAvatarUrlTooLong(url: string): boolean {
 }
 
 /** 预设头像资源所在的公共目录（供测试与文档引用，避免路径漂移）。 */
-export const PRESET_AGENT_AVATAR_DIR = "/agent-avatars";
+export const PRESET_AGENT_AVATAR_DIR = AGENT_AVATAR_DIR;
