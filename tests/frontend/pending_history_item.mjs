@@ -9,6 +9,7 @@ import assert from 'node:assert/strict'
 
 import {
   mergePendingHistoryItem,
+  mergePendingConversationHistory,
   resolvePendingHistoryItem,
 } from '../../frontend/src/composables/chat/useChatHistoryGroups.ts'
 
@@ -106,6 +107,75 @@ const defaultSeed = {
     mergePendingHistoryItem([{ conversation_id: 'conv_new' }], pending).length,
     1,
     '同会话已存在时不得重复插入',
+  )
+}
+
+// 8) 用户模式侧栏：多会话种子合并，后上报的排在更前，时间用上报时刻（不随列表重算漂移）
+{
+  const history = [{ conversation_id: 'conv_old', query: '旧会话' }]
+  const merged = mergePendingConversationHistory(
+    history,
+    {
+      conv_a: { title: '先发的提问', at: now.getTime() - 60_000 },
+      conv_b: { title: '后发的提问', at: now.getTime() },
+    },
+    { historyLoaded: true, keyword: '', isDefaultFilters: true, now },
+  )
+  assert.equal(merged.length, 3)
+  assert.equal(merged[0].conversation_id, 'conv_b', '后上报的占位要排最前')
+  assert.equal(merged[1].conversation_id, 'conv_a')
+  assert.equal(merged[2].conversation_id, 'conv_old', '原有历史顺序不能被打乱')
+  assert.equal(merged[0].is_pending, true)
+  assert.equal(merged[0].query, '后发的提问')
+  assert.equal(
+    merged[1].created_at,
+    new Date(now.getTime() - 60_000).toISOString(),
+    '占位时间取上报时刻，而不是每次重算的当前时间',
+  )
+}
+
+// 9) 字符串种子也能用；已落库的会话不再插占位
+{
+  const history = [{ conversation_id: 'conv_done', query: '已落库' }]
+  const merged = mergePendingConversationHistory(
+    history,
+    { conv_done: '标题变了也不该重复', conv_new: '新会话提问' },
+    { historyLoaded: true, keyword: '', isDefaultFilters: true, now },
+  )
+  assert.equal(merged.length, 2)
+  assert.equal(merged[0].conversation_id, 'conv_new')
+  assert.equal(merged.filter((item) => item.conversation_id === 'conv_done').length, 1)
+}
+
+// 10) 与单会话同一套闸门：搜索 / 筛选 / 历史未加载 -> 一条都不插，原样返回
+{
+  const history = [{ conversation_id: 'conv_old', query: '旧会话' }]
+  const seeds = { conv_new: '新会话提问' }
+  const mergedSearching = mergePendingConversationHistory(history, seeds, {
+    historyLoaded: true,
+    keyword: '新会话',
+    isDefaultFilters: true,
+    now,
+  })
+  assert.deepEqual(mergedSearching, history, '搜索时不得出现占位')
+  const mergedFiltered = mergePendingConversationHistory(history, seeds, {
+    historyLoaded: true,
+    keyword: '',
+    isDefaultFilters: false,
+    now,
+  })
+  assert.deepEqual(mergedFiltered, history, '非默认筛选时不得出现占位')
+  const mergedNotLoaded = mergePendingConversationHistory(history, seeds, {
+    historyLoaded: false,
+    keyword: '',
+    isDefaultFilters: true,
+    now,
+  })
+  assert.deepEqual(mergedNotLoaded, history, '历史未加载时不得出现占位')
+  assert.equal(
+    mergePendingConversationHistory(history, null, { historyLoaded: true, isDefaultFilters: true }).length,
+    history.length,
+    '没有种子时不得改动列表',
   )
 }
 

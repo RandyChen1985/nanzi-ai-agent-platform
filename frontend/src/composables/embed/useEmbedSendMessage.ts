@@ -174,6 +174,8 @@ export interface UseEmbedSendMessageOptions {
   buildOutboundMessages: () => any[];
   clearLocalModelOverride: () => void;
   clearKnownEmptyConversation: (cid: string) => void;
+  /** 该会话是否「本地已知为空」：新会话 / 后端确认尚无轮次。首条消息发出时库中必无历史。 */
+  isKnownEmptyConversation: (cid: string) => boolean;
   refreshCurrentRunStatus: () => Promise<any>;
   attachBrowserSession: (
     sessionId: string,
@@ -435,6 +437,12 @@ export function useEmbedSendMessage(options: UseEmbedSendMessageOptions) {
     options.showCommandMenu.value = false;
 
     // 1. User Message（content 含 --- 分隔的隐式系统指令，气泡内分区展示）
+    // 新会话的首条消息：此刻 DB 里还没有这条会话（历史在 FinalizeStep 才落库）。
+    // 先把 id 与首条提问报给宿主，用户模式侧栏据此补一条占位——不能依赖挂件自己的
+    // 历史侧栏是否打开（用户模式下它默认关闭，挂件内的历史列表根本不会加载）。
+    const pendingConversationId = options.isKnownEmptyConversation(turnConversationId)
+      ? turnConversationId
+      : "";
     options.messages.value.push({
       id: Date.now(),
       role: "user",
@@ -442,6 +450,13 @@ export function useEmbedSendMessage(options: UseEmbedSendMessageOptions) {
       files: files.length > 0 ? files : undefined,
       timestamp: new Date().toISOString(),
     });
+    if (pendingConversationId) {
+      options.postMessageToHost({
+        type: "CONVERSATION_PENDING",
+        conversation_id: pendingConversationId,
+        title: messageContent,
+      });
+    }
     if (options.chatInputRef.value) {
       options.chatInputRef.value.uploadedFiles = [];
     }

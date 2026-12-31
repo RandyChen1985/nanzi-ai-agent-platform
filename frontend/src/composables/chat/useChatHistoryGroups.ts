@@ -132,6 +132,53 @@ export const mergePendingHistoryItem = <T extends ChatHistoryItem>(
   return [pending as unknown as T, ...history];
 };
 
+/** 宿主收到的一次「当前会话首轮未落库」上报：标题 + 上报时刻。 */
+export type PendingConversationSeed =
+  | string
+  | { title?: string | null; at?: string | number | null };
+
+export interface PendingConversationMergeOptions {
+  historyLoaded?: boolean;
+  keyword?: string | null;
+  isDefaultFilters?: boolean;
+  now?: Date;
+}
+
+/**
+ * 把多个「首轮未落库」会话并进侧栏列表（用户模式侧栏跨 iframe，拿不到挂件里的首条提问，
+ * 只能靠宿主转发的上报）。每个种子复用单会话的插入闸门：历史已加载、默认筛选、
+ * 无关键词、该 cid 不在历史里，否则一条都不插。
+ *
+ * 种子时间在上报时固化，避免列表重算让占位条目的时间不断漂移；后上报的排在更前。
+ */
+export const mergePendingConversationHistory = <T extends ChatHistoryItem>(
+  history: T[],
+  seeds: Record<string, PendingConversationSeed> | null | undefined,
+  options: PendingConversationMergeOptions = {},
+): T[] => {
+  const entries = Object.entries(seeds || {});
+  if (!entries.length) return history;
+
+  const pendingItems: T[] = [];
+  for (const [conversationId, seed] of entries) {
+    const title = typeof seed === "string" ? seed : seed?.title;
+    const at = typeof seed === "string" ? undefined : seed?.at;
+    const item = resolvePendingHistoryItem({
+      conversationId,
+      firstUserQuery: title,
+      history,
+      historyLoaded: options.historyLoaded,
+      keyword: options.keyword,
+      isDefaultFilters: options.isDefaultFilters,
+      now: at ? new Date(at) : options.now,
+    });
+    if (item) pendingItems.push(item as unknown as T);
+  }
+  if (!pendingItems.length) return history;
+
+  return [...pendingItems.reverse(), ...history];
+};
+
 /** 置顶会话的快照：不依赖当前分页也能渲染置顶区（见后端 PinnedConversation）。 */
 export interface PinnedConversationSnapshot {
   conversation_id: string;

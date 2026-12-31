@@ -6014,6 +6014,7 @@ const {
   buildOutboundMessages,
   clearLocalModelOverride,
   clearKnownEmptyConversation,
+  isKnownEmptyConversation: (cid) => isKnownEmptyConversation(cid),
   refreshCurrentRunStatus,
   attachBrowserSession,
   settleRecoveredTimeline,

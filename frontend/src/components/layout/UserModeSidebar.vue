@@ -370,6 +370,7 @@
                 <!-- 操作按钮不能嵌在行按钮里（HTML 不允许 button 套 button），改成同层绝对定位：
                      不占宽度，时间才能真正贴到右边缘 -->
                 <button
+                  v-if="!item.is_pending"
                   type="button"
                   data-task-menu
                   class="absolute right-1 top-1/2 flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-gray-400 transition-opacity hover:bg-gray-200/70 hover:text-gray-700 focus-visible:opacity-100 focus-visible:outline-none dark:hover:bg-white/10"
@@ -433,7 +434,7 @@
         <!-- 到底提示不再独占一行「结论」，改成一条带渐隐线的分隔：先表达「列表到此为止」，
              文字只是注脚 -->
         <div
-          v-else-if="tasks.length && !hasMoreTasks && !taskKeyword.trim()"
+          v-else-if="displayedTasks.length && !hasMoreTasks && !taskKeyword.trim()"
           class="flex items-center gap-2 px-2.5 py-2 text-[10.5px] tracking-[0.08em]"
           :class="lightTheme ? 'text-[#a3adb9]' : 'text-[#3f4756]'"
         >
@@ -636,8 +637,13 @@ import { usePinnedConversations } from "@/composables/chat/usePinnedConversation
 import {
   DEFAULT_HISTORY_FILTERS,
   buildHistoryFilterParams,
+  isDefaultHistoryFilters,
   type ChatHistoryFilters,
 } from "@/composables/chat/useHistoryFilters"
+import {
+  mergePendingConversationHistory,
+  type PendingConversationSeed,
+} from "@/composables/chat/useChatHistoryGroups"
 import {
   buildUserModeActiveRunStates,
   parseActiveRunsPayload,
@@ -701,6 +707,8 @@ interface ChatHistoryItem {
   agent_name?: string
   /** 本地标记：这一条来自置顶快照 / 当前在置顶区 */
   __pinned?: boolean
+  /** 本地标记：首轮尚未落库的临时占位（无 trace_id，不能置顶/分享/删除） */
+  is_pending?: boolean
 }
 
 const route = useRoute()
@@ -904,6 +912,14 @@ const loadingMore = ref(false)
 const hasMoreTasks = ref(true)
 const tasksPage = ref(1)
 const loadError = ref(false)
+/** 历史接口是否成功返回过一次：没成功前不插占位，避免先闪一条假的再被真数据替换 */
+const tasksLoaded = ref(false)
+/**
+ * 挂件上报的首轮未落库会话（id → 标题 + 上报时刻）。
+ * 侧栏在宿主里跨 iframe，拿不到挂件内的用户提问；种子只用于临时占位，
+ * 一旦历史接口返回了该会话（已落库）就从这里清掉。
+ */
+const pendingConversationSeeds = ref<Record<string, PendingConversationSeed>>({})
 const pageSize = ref(USER_MODE_TASK_PAGE_SIZE)
 const scrollRef = ref<HTMLElement | null>(null)
 
@@ -962,6 +978,38 @@ const fetchTaskPage = async (page: number) => {
   return res?.data?.data || {}
 }
 
+/** 记住一次首轮未落库上报；重设键保持「后上报的在末尾」，空标题等于撤回 */
+const rememberPendingConversation = (conversationId: string, title: string) => {
+  const id = String(conversationId || "").trim()
+  if (!id) return
+  const next = { ...pendingConversationSeeds.value }
+  delete next[id]
+  if (title.trim()) {
+    next[id] = { title, at: Date.now() }
+    // 种子只是临时占位：限长避免长时间不刷新页面时无限累积
+    const keys = Object.keys(next)
+    for (const key of keys.slice(0, Math.max(0, keys.length - 30))) delete next[key]
+  }
+  pendingConversationSeeds.value = next
+}
+
+/** 历史里已出现过（真正落库）的会话，占位种子即可丢弃 */
+const dropResolvedPendingConversations = () => {
+  const seeds = pendingConversationSeeds.value
+  const ids = Object.keys(seeds)
+  if (!ids.length || !tasks.value.length) return
+  const present = new Set(tasks.value.map((item) => String(item.conversation_id || "")))
+  const next = { ...seeds }
+  let changed = false
+  for (const id of ids) {
+    if (present.has(id)) {
+      delete next[id]
+      changed = true
+    }
+  }
+  if (changed) pendingConversationSeeds.value = next
+}
+
 /** 搜索输入：300ms 防抖后从第一页重新拉（沿用同一套分页与滚动加载） */
 let taskSearchTimer: ReturnType<typeof setTimeout> | null = null
 const onTaskSearchInput = () => {
@@ -1002,10 +1050,12 @@ const loadTasks = async () => {
     if (serial !== loadSerial) return
     const items: ChatHistoryItem[] = Array.isArray(data.items) ? data.items : []
     tasks.value = items
+    tasksLoaded.value = true
     taskTotal.value = Number(data.total ?? items.length) || items.length
     // 不足一页 = 没有更多了
     hasMoreTasks.value = items.length >= pageSize.value
     tasksPage.value = 2
+    dropResolvedPendingConversations()
   } catch {
     if (serial !== loadSerial) return
     // 保留旧列表：刷新失败不等于「没有任务」
@@ -1135,6 +1185,7 @@ const loadMoreTasks = async () => {
     taskTotal.value = Number(data.total ?? taskTotal.value) || taskTotal.value
     hasMoreTasks.value = items.length >= pageSize.value
     tasksPage.value += 1
+    dropResolvedPendingConversations()
   } catch {
     if (serial !== loadSerial) return
     // 失败就停在当前列表，不反复重试；用户滚动一次会再触发
@@ -1231,6 +1282,18 @@ interface TaskSection {
 }
 
 /**
+ * 侧栏展示用的列表：服务端历史之外，补上挂件刚上报、首轮还没落库的当前会话。
+ * 搜索 / 非默认筛选、历史未加载时一条都不补（闸门收敛在纯函数里）。
+ */
+const displayedTasks = computed<ChatHistoryItem[]>(() =>
+  mergePendingConversationHistory(tasks.value, pendingConversationSeeds.value, {
+    historyLoaded: tasksLoaded.value,
+    keyword: taskKeyword.value,
+    isDefaultFilters: isDefaultHistoryFilters(taskFilters.value),
+  }) as ChatHistoryItem[],
+)
+
+/**
  * 任务分组：置顶 / 今天 / 昨天 / 更早。
  *
  * 置顶项优先用当前列表里的实时数据（标题、时间更新过也能反映），列表里没有时
@@ -1270,7 +1333,7 @@ const taskSections = computed<TaskSection[]>(() => {
   }
   const now = new Date()
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-  for (const item of tasks.value) {
+  for (const item of displayedTasks.value) {
     const id = String(item.conversation_id || "")
     if (!keyword && pinnedIds.has(id)) continue
     const ts = parseTime(item.created_at)
@@ -1365,10 +1428,21 @@ const onConversationActive = (event: Event) => {
   scheduleActiveRunsRefresh()
 }
 
+/** 挂件上报首轮未落库会话：记住标题，先插一条占位；落库后由历史接口数据接替 */
+const onConversationPending = (event: Event) => {
+  const detail = (event as CustomEvent<{ conversationId?: string; title?: string }>).detail
+  rememberPendingConversation(
+    String(detail?.conversationId || ""),
+    String(detail?.title || ""),
+  )
+}
+
 /* ---------------- 任务操作（置顶 / 分享 / 删除） ---------------- */
 const menuTaskKey = ref("")
 const isMenuOpen = (item: ChatHistoryItem): boolean => menuTaskKey.value === taskKeyOf(item)
 const toggleTaskMenu = (item: ChatHistoryItem) => {
+  // 占位项没有 trace_id，置顶 / 分享 / 删除都无从谈起：连菜单都不给展开
+  if (item.is_pending) return
   const key = taskKeyOf(item)
   menuTaskKey.value = menuTaskKey.value === key ? "" : key
 }
@@ -1504,6 +1578,7 @@ onMounted(() => {
   document.addEventListener("click", onDocumentClick)
   window.addEventListener("resize", handleResize)
   window.addEventListener("nanzi:conversation-active", onConversationActive)
+  window.addEventListener("nanzi:conversation-pending", onConversationPending)
   installActiveRunsRuntime()
   void nextTick(updateMenuOverflow)
   if (typeof ResizeObserver !== "undefined" && menuScrollRef.value) {
@@ -1525,6 +1600,7 @@ onUnmounted(() => {
   document.removeEventListener("click", onDocumentClick)
   window.removeEventListener("resize", handleResize)
   window.removeEventListener("nanzi:conversation-active", onConversationActive)
+  window.removeEventListener("nanzi:conversation-pending", onConversationPending)
   uninstallActiveRunsRuntime()
   if (taskRefreshTimer) {
     clearTimeout(taskRefreshTimer)

@@ -650,6 +650,18 @@ const handleMessage = (event: MessageEvent) => {
         return;
     }
     
+    // 挂件上报「当前会话首轮尚未落库」：用户模式侧栏在宿主里，拿不到挂件内的首条提问，
+    // 由挂件把标题带过来，侧栏先补一条占位（落库后由 /chat/history 的数据接替）。
+    if (data.source === 'nanzi-agent-embed' && data.type === 'CONVERSATION_PENDING') {
+        window.dispatchEvent(new CustomEvent('nanzi:conversation-pending', {
+            detail: {
+                conversationId: String(data.conversation_id || ''),
+                title: String(data.title || ''),
+            },
+        }));
+        return;
+    }
+
     // 挂件上报当前视图：切到账号页时要收起宿主自己的「我的账号」把手，
     // 否则两颗按钮叠在同一像素上，点到的永远是上层那颗（表现为「点了没反应」）
     if (data.source === 'nanzi-agent-embed' && data.type === 'EMBED_VIEW') {
