@@ -309,7 +309,7 @@ onBeforeUnmount(() => {
       <section
         ref="dialogRef"
         tabindex="-1"
-        class="my-auto flex max-h-[calc(100vh-24px)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl outline-none sm:max-h-[90vh] dark:border-gray-800 dark:bg-gray-900"
+        class="my-auto flex h-[min(90vh,760px)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl outline-none dark:border-gray-800 dark:bg-gray-900"
         role="dialog"
         aria-modal="true"
         aria-labelledby="workbench-view-share-title"

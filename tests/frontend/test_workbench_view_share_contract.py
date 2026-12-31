@@ -187,6 +187,20 @@ def test_share_center_handles_received_sent_save_and_open():
         assert fragment in source, f"分享中心缺少: {fragment}"
 
 
+def test_share_center_and_share_dialog_use_the_same_fixed_dialog_size():
+    center = _read(
+        "frontend/src/components/workbench/WorkbenchViewShareCenterModal.vue"
+    )
+    dialog = _read("frontend/src/components/workbench/WorkbenchViewShareDialog.vue")
+    fixed_size = "flex h-[min(90vh,760px)] w-full max-w-5xl flex-col overflow-hidden"
+    assert fixed_size in center, "分享中心必须和分享视图使用同一套固定宽高"
+    assert fixed_size in dialog, "分享视图必须保持相同固定宽高，避免两个弹窗大小不一致"
+    assert "max-w-4xl" not in center, "分享中心宽度应与分享视图统一为 max-w-5xl"
+    assert "max-h-[calc(100vh-24px)]" not in center, (
+        "仅限制最大高度会让分享中心随 Tab 内容高度跳动，必须改为固定高度"
+    )
+
+
 def test_save_dialog_names_copy_and_explains_copy_and_permissions():
     source = _read(
         "frontend/src/components/workbench/WorkbenchViewShareSaveDialog.vue"

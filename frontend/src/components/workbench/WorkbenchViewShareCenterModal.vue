@@ -329,7 +329,7 @@ onBeforeUnmount(() => {
         tabindex="-1"
         :inert="saveDialogOpen"
         :aria-hidden="saveDialogOpen ? 'true' : undefined"
-        class="my-auto flex max-h-[calc(100vh-24px)] w-full max-w-4xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl outline-none sm:max-h-[90vh] dark:border-gray-800 dark:bg-gray-900"
+        class="my-auto flex h-[min(90vh,760px)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-2xl outline-none dark:border-gray-800 dark:bg-gray-900"
         role="dialog"
         aria-modal="true"
         aria-labelledby="workbench-view-share-center-title"
@@ -433,7 +433,7 @@ onBeforeUnmount(() => {
           <template v-if="activeTab === 'received'">
             <div
               v-if="errorReceived && !receivedItems.length"
-              class="flex min-h-60 flex-col items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-8 text-center dark:border-amber-800/60 dark:bg-amber-950/20"
+              class="flex h-full min-h-60 flex-col items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-8 text-center dark:border-amber-800/60 dark:bg-amber-950/20"
             >
               <p class="text-xs font-medium text-amber-800 dark:text-amber-200">{{ errorReceived }}</p>
               <button
@@ -454,7 +454,7 @@ onBeforeUnmount(() => {
             </div>
             <div
               v-else-if="!receivedItems.length"
-              class="flex min-h-60 flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-white px-4 py-8 text-center dark:border-gray-700 dark:bg-gray-900"
+              class="flex h-full min-h-60 flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-white px-4 py-8 text-center dark:border-gray-700 dark:bg-gray-900"
             >
               <span class="flex h-11 w-11 items-center justify-center rounded-xl bg-gray-100 text-gray-400 dark:bg-gray-800 dark:text-gray-500" aria-hidden="true">
                 <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
@@ -605,7 +605,7 @@ onBeforeUnmount(() => {
           <template v-else>
             <div
               v-if="errorSent && !sentItems.length"
-              class="flex min-h-60 flex-col items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-8 text-center dark:border-amber-800/60 dark:bg-amber-950/20"
+              class="flex h-full min-h-60 flex-col items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-4 py-8 text-center dark:border-amber-800/60 dark:bg-amber-950/20"
             >
               <p class="text-xs font-medium text-amber-800 dark:text-amber-200">{{ errorSent }}</p>
               <button
@@ -622,7 +622,7 @@ onBeforeUnmount(() => {
             </div>
             <div
               v-else-if="!sentItems.length"
-              class="flex min-h-60 flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-white px-4 py-8 text-center dark:border-gray-700 dark:bg-gray-900"
+              class="flex h-full min-h-60 flex-col items-center justify-center rounded-xl border border-dashed border-gray-300 bg-white px-4 py-8 text-center dark:border-gray-700 dark:bg-gray-900"
             >
               <span class="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/10 text-primary" aria-hidden="true">
                 <svg class="h-5 w-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

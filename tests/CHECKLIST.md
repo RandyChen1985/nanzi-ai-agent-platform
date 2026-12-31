@@ -20,6 +20,12 @@
 |---|---|---|---|---|---|
 | 对已落地的工作台视图分享做独立 Review 并修复确认问题：① 待保存状态 `persistTimer` / `pendingPersistTasks` 改为响应式，修复自动保存完成后分享入口与接收保存入口长期停留在「正在保存布局」及防抖窗口可绕过门禁；② 接收列表移除同批 `targets`，避免接收人枚举其他接收人名单；③ 接收副本所有组件重新分配 ID，避免删除后重收时沿用旧 `widget_id` 读取接收人残留的个人卡片状态；④ 接收列表 `total` 跟随 `status` 过滤；⑤ 保存弹窗 Enter 兼容中文输入法组合态；⑥ 打开分享中心时刷新头部摘要角标；⑦ 修复实机截图反馈的 MySQL 排序规则混合：移除用户查询与接收列表对 `users.dept_code` / `departments.code` 的列对列字符串关联，改为应用层按 code 映射部门名 | 后端：`app/services/workbench_view_share_service.py`；前端：`frontend/src/composables/useWorkbenchLayout.ts`、`frontend/src/views/PersonalWorkbench.vue`、`frontend/src/api/workbenchViewShare.ts`、`frontend/src/components/workbench/WorkbenchViewShareSaveDialog.vue`；测试：`tests/services/test_workbench_view_share_service.py`、`tests/frontend/test_workbench_view_share_contract.py`、`tests/frontend/test_personal_workbench_contract.py`；清单：`tests/CHECKLIST.md` | 用户要求再次 review；独立复核确认待保存状态非响应式会把正常自动保存误判为长期保存中，且接收列表目标名单泄露与组件 ID 复用会造成接收人隐私/旧个人状态回灌；实机截图补充暴露 MySQL 排序规则冲突 | 后端分享三文件与删除用户分享定向 **64 passed**（正常 conftest）；前端 workbench/view_share/notification 相关契约 **239 passed, 1 skipped**；Node 分享纯函数探针通过；Vue 模板 **451 SFC / 0 problems**；`vue-tsc -b` **exit 0**；`git diff --check` 通过。**未跑**：后端全量、前端全量、真实浏览器 E2E、`./dev.sh`、迁移/数据库操作；未执行 `git commit` | ✅ Review 确认问题已修复，已用正常 conftest 回归，待迁移后实机验收（未提交） | 2026-12-31 |
 
+## 2026-12-31 工作台视图分享：分享中心固定尺寸
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 修复分享中心切换 Tab 时弹窗随卡片、空态高度上下跳动：分享中心与分享视图统一为 `max-w-5xl` 宽、`h-[min(90vh,760px)]` 固定高，标题、Tab、页脚固定，内容区独立滚动；空态与错误态填满内容区并保持居中 | 前端：`frontend/src/components/workbench/WorkbenchViewShareCenterModal.vue`、`frontend/src/components/workbench/WorkbenchViewShareDialog.vue`；测试：`tests/frontend/test_workbench_view_share_contract.py`；清单：`tests/CHECKLIST.md` | 用户截图反馈分享中心切换「收到的分享 / 我发出的」时弹窗上下变大变小，要求做成像分享视图一样的固定大小。根因是分享中心外层只有 `max-h`，高度由 Tab 内容撑开 | 前端分享与工作台定向契约 **60 passed**（含新增固定尺寸断言）；Vue 模板 **451 SFC / 0 problems**；`vue-tsc -b` **exit 0**；`git diff --check` 通过；未跑前端全量、真实浏览器 E2E、后端测试与 `./dev.sh`；未提交 | ✅ 已修复，待用户重新构建/重启前端后实机验收（未提交） | 2026-12-31 |
+
 ## 2026-12-31 OAuth2 登录保护账号口径调整（只保护内置 admin 用户名）
 
 | 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
