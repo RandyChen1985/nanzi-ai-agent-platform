@@ -1110,6 +1110,7 @@ class AgentScopeRuntimeTool:
         self.input_schema = spec.parameters_schema
         self.is_read_only = spec.is_read_only
         self.approval_mode = _normalize_runtime_approval_mode(approval_mode)
+        self.auto_confirm_modes: list[str] = []
         self.loop_detector = loop_detector
         self.user_id = user_id
         self.conversation_id = conversation_id
@@ -1144,6 +1145,9 @@ class AgentScopeRuntimeTool:
         except Exception:
             return None
 
+        _clear_pending_auto_confirm_modes(self)
+        approval_mode = await _resolve_effective_approval_mode(self)
+
         deletion_result = _assess_shell_deletion_permission(
             self.name,
             tool_input,
@@ -1175,7 +1179,7 @@ class AgentScopeRuntimeTool:
         # （如动态变量 / 命令替换 / 非字面量路径），必须 fail-closed 硬拒绝，
         # 防止绕过受保护目录检测。硬性 DENY 已在上方返回，不受影响。
         if deletion_decision:
-            if self.approval_mode == "unattended":
+            if approval_mode == "unattended":
                 if deletion_result and not deletion_result.analyzable:
                     return PermissionDecision(
                         behavior=PermissionBehavior.DENY,
@@ -1183,11 +1187,11 @@ class AgentScopeRuntimeTool:
                         decision_reason="unattended_unanalyzable_shell_deletion",
                         bypass_immune=True,
                     )
-            elif self.approval_mode == "deny":
+            elif approval_mode == "deny":
                 return PermissionDecision(
                     behavior=PermissionBehavior.DENY,
                     message=f"Tool '{self.name}' is denied by runtime approval mode.",
-                    decision_reason=f"runtime approval mode: {self.approval_mode}",
+                    decision_reason=f"runtime approval mode: {approval_mode}",
                     bypass_immune=True,
                 )
             else:
@@ -1205,6 +1209,12 @@ class AgentScopeRuntimeTool:
                 )
                 if once_decision is not None:
                     return once_decision
+                _mark_pending_auto_confirm_modes(
+                    self,
+                    ["unattended"]
+                    if deletion_result and deletion_result.analyzable
+                    else [],
+                )
                 return deletion_decision
 
         # 同步文件工具（read_file / search_text / directory_tree_navigator）内部无法 await：
@@ -1234,11 +1244,11 @@ class AgentScopeRuntimeTool:
             "browser_set_cookies",
             "browser_handle_dialog",
         }:
-            if self.approval_mode == "deny":
+            if approval_mode == "deny":
                 return PermissionDecision(
                     behavior=PermissionBehavior.DENY,
                     message=f"Tool '{self.name}' is denied by runtime approval mode.",
-                    decision_reason=f"runtime approval mode: {self.approval_mode}",
+                    decision_reason=f"runtime approval mode: {approval_mode}",
                     bypass_immune=True,
                 )
             browser_decision = await _browser_permission_decision(self.name, tool_input)
@@ -1246,9 +1256,11 @@ class AgentScopeRuntimeTool:
                 # 无人值守只跳过「需要确认」的 ASK；快照过期、无权 session 等
                 # DENY 仍必须原样返回，不能把整个浏览器决策函数一起绕过。
                 if (
-                    self.approval_mode != "unattended"
+                    approval_mode != "unattended"
                     or browser_decision.behavior != PermissionBehavior.ASK
                 ):
+                    if browser_decision.behavior == PermissionBehavior.ASK:
+                        _mark_pending_auto_confirm_modes(self, ["unattended"])
                     return browser_decision
 
         if self.spec.permission_scope == "read":
@@ -1256,7 +1268,7 @@ class AgentScopeRuntimeTool:
                 behavior=PermissionBehavior.ALLOW,
                 message=f"Tool '{self.name}' is read-only and can run automatically.",
             )
-        if self.approval_mode == "unattended":
+        if approval_mode == "unattended":
             # 与 allow 的区别：前面所有 ASK 分支（删除保护 / 浏览器 guarded /
             # 原生 safety ASK）都被跳过，一律直接执行；hard DENY 仍保持原样。
             return PermissionDecision(
@@ -1264,17 +1276,17 @@ class AgentScopeRuntimeTool:
                 message=f"Tool '{self.name}' is allowed without confirmation by unattended runtime approval mode.",
                 decision_reason="runtime approval mode: unattended",
             )
-        if self.approval_mode == "allow":
+        if approval_mode == "allow":
             return PermissionDecision(
                 behavior=PermissionBehavior.ALLOW,
                 message=f"Tool '{self.name}' is allowed by runtime approval mode.",
-                decision_reason=f"runtime approval mode: {self.approval_mode}",
+                decision_reason=f"runtime approval mode: {approval_mode}",
             )
-        if self.approval_mode == "deny":
+        if approval_mode == "deny":
             return PermissionDecision(
                 behavior=PermissionBehavior.DENY,
                 message=f"Tool '{self.name}' is denied by runtime approval mode.",
-                decision_reason=f"runtime approval mode: {self.approval_mode}",
+                decision_reason=f"runtime approval mode: {approval_mode}",
                 bypass_immune=True,
             )
         auto_approved = _auto_approve_decision(self.name)
@@ -1296,6 +1308,7 @@ class AgentScopeRuntimeTool:
         )
         if grant_decision is not None:
             return grant_decision
+        _mark_pending_auto_confirm_modes(self, ["allow", "unattended"])
         return PermissionDecision(
             behavior=PermissionBehavior.ASK,
             message=f"Tool '{self.name}' requires user confirmation before execution.",
@@ -1536,6 +1549,7 @@ class AgentScopeNativeApprovalTool:
         self.input_schema = getattr(native_tool, "input_schema", {"type": "object", "properties": {}})
         self.is_read_only = bool(getattr(native_tool, "is_read_only", False))
         self.approval_mode = _normalize_runtime_approval_mode(approval_mode)
+        self.auto_confirm_modes: list[str] = []
         self.permission_scope = permission_scope or _infer_native_permission_scope(native_tool)
         self.loop_detector = loop_detector
         self.user_id = user_id
@@ -1574,6 +1588,9 @@ class AgentScopeNativeApprovalTool:
         except Exception:
             return None
 
+        _clear_pending_auto_confirm_modes(self)
+        approval_mode = await _resolve_effective_approval_mode(self)
+
         deletion_result = _assess_shell_deletion_permission(
             self.name,
             tool_input,
@@ -1609,7 +1626,7 @@ class AgentScopeNativeApprovalTool:
         # （如动态变量 / 命令替换 / 非字面量路径），必须 fail-closed 硬拒绝，
         # 同时保留上方的硬性 DENY 与下方的 path_checker 越权拦截。
         if deletion_decision:
-            if self.approval_mode == "unattended":
+            if approval_mode == "unattended":
                 if deletion_result and not deletion_result.analyzable:
                     return PermissionDecision(
                         behavior=PermissionBehavior.DENY,
@@ -1617,11 +1634,11 @@ class AgentScopeNativeApprovalTool:
                         decision_reason="unattended_unanalyzable_shell_deletion",
                         bypass_immune=True,
                     )
-            elif self.approval_mode == "deny":
+            elif approval_mode == "deny":
                 return PermissionDecision(
                     behavior=PermissionBehavior.DENY,
                     message=f"Tool '{self.name}' is denied by runtime approval mode.",
-                    decision_reason=f"runtime approval mode: {self.approval_mode}",
+                    decision_reason=f"runtime approval mode: {approval_mode}",
                     bypass_immune=True,
                 )
             else:
@@ -1636,6 +1653,12 @@ class AgentScopeNativeApprovalTool:
                 )
                 if once_decision is not None:
                     return once_decision
+                _mark_pending_auto_confirm_modes(
+                    self,
+                    ["unattended"]
+                    if deletion_result and deletion_result.analyzable
+                    else [],
+                )
                 return deletion_decision
 
         path_checker = getattr(self.native_tool, "check_path_access", None)
@@ -1657,7 +1680,7 @@ class AgentScopeNativeApprovalTool:
                 behavior=PermissionBehavior.ALLOW,
                 message=f"Tool '{self.name}' is read-only and can run automatically.",
             )
-        if self.approval_mode == "unattended":
+        if approval_mode == "unattended":
             # 原生工具的 safety ASK 与浏览器 guarded 确认都不再出现：这里在
             # native_check 之前直接放行，使「无人值守」真正做到不产生确认卡。
             return PermissionDecision(
@@ -1665,17 +1688,17 @@ class AgentScopeNativeApprovalTool:
                 message=f"Tool '{self.name}' is allowed without confirmation by unattended runtime approval mode.",
                 decision_reason="runtime approval mode: unattended",
             )
-        if self.approval_mode == "allow":
+        if approval_mode == "allow":
             return PermissionDecision(
                 behavior=PermissionBehavior.ALLOW,
                 message=f"Tool '{self.name}' is allowed by runtime approval mode.",
-                decision_reason=f"runtime approval mode: {self.approval_mode}",
+                decision_reason=f"runtime approval mode: {approval_mode}",
             )
-        if self.approval_mode == "deny":
+        if approval_mode == "deny":
             return PermissionDecision(
                 behavior=PermissionBehavior.DENY,
                 message=f"Tool '{self.name}' is denied by runtime approval mode.",
-                decision_reason=f"runtime approval mode: {self.approval_mode}",
+                decision_reason=f"runtime approval mode: {approval_mode}",
                 bypass_immune=True,
             )
         # 原生判定在前：它自己的 safety ASK（`bypass_immune`）与 DONT_ASK 语义不能
@@ -1697,6 +1720,14 @@ class AgentScopeNativeApprovalTool:
                 )
                 if grant_decision is not None:
                     return grant_decision
+                # 原生工具的普通调用返回 PASSTHROUGH（引擎随后会落成 ASK），
+                # 例如 Bash/Write/Edit 的主路径；它和 ASK 一样在 allow/unattended
+                # 档会被上方分支直接放行，所以两种非终态都要记为可自动确认。
+                if getattr(result, "behavior", None) in (
+                    PermissionBehavior.ASK,
+                    PermissionBehavior.PASSTHROUGH,
+                ):
+                    _mark_pending_auto_confirm_modes(self, ["allow", "unattended"])
                 return result
         auto_approved = _auto_approve_decision(self.name)
         if auto_approved is not None:
@@ -1717,6 +1748,8 @@ class AgentScopeNativeApprovalTool:
         )
         if grant_decision is not None:
             return grant_decision
+        if self.permission_scope != "read":
+            _mark_pending_auto_confirm_modes(self, ["allow", "unattended"])
         return PermissionDecision(
             behavior=(
                 PermissionBehavior.ALLOW
@@ -2157,6 +2190,70 @@ def _preview_result(result: Any, max_length: int = 500) -> str:
     if len(text) <= max_length:
         return text
     return text[: max_length - 3] + "..."
+
+
+def _pending_auto_confirm_bucket(*, create: bool) -> dict[str, list[str]] | None:
+    """当前平台 AgentContext 上的「工具名 → 可自动确认模式」暂存表。
+
+    事件流拿到的是 ``RuntimeToolSpec``（真正的 ``AgentScopeRuntimeTool`` 实例藏在
+    toolkit 里），无法从 spec 读到实例的 ``auto_confirm_modes``。审批判定与确认事件
+    在同一次执行的 AgentContext 下发生，因此把 ASK 的元数据挂到这个上下文对象上，
+    事件流再从同一上下文取。
+    """
+    try:
+        from app.core.context import get_current_agent_context
+
+        agent_ctx = get_current_agent_context()
+    except Exception:
+        return None
+    if agent_ctx is None:
+        return None
+    bucket = getattr(agent_ctx, "_pending_auto_confirm_modes", None)
+    if isinstance(bucket, dict):
+        return bucket
+    if not create:
+        return None
+    bucket = {}
+    try:
+        setattr(agent_ctx, "_pending_auto_confirm_modes", bucket)
+    except Exception:
+        return None
+    return bucket
+
+
+def _mark_pending_auto_confirm_modes(tool: Any, modes: list[str]) -> None:
+    """记录这条 ASK 在各审批模式下是否会被放行（供确认事件下发给前端）。"""
+    tool.auto_confirm_modes = list(modes)
+    bucket = _pending_auto_confirm_bucket(create=True)
+    if bucket is not None:
+        bucket[str(getattr(tool, "name", "") or "")] = list(modes)
+
+
+def _clear_pending_auto_confirm_modes(tool: Any) -> None:
+    """每次权限判定开始前清掉上一次的 ASK 记录，避免陈旧元数据被事件读到。"""
+    tool.auto_confirm_modes = []
+    bucket = _pending_auto_confirm_bucket(create=False)
+    if bucket is not None:
+        bucket.pop(str(getattr(tool, "name", "") or ""), None)
+
+
+async def _resolve_effective_approval_mode(tool: Any) -> str:
+    """本轮生效的审批模式：会话运行时覆盖（含委派父会话）→ 工具实例固化值。"""
+    from app.core.context import get_current_agent_context
+    from app.services.ai.runtime.agentscope.runtime_approval_mode import (
+        resolve_runtime_approval_mode,
+    )
+
+    agent_ctx = get_current_agent_context()
+    parent_conversation_id = (
+        getattr(agent_ctx, "parent_conversation_id", None) if agent_ctx else None
+    )
+    return await resolve_runtime_approval_mode(
+        getattr(tool, "approval_mode", None),
+        getattr(tool, "user_id", None),
+        getattr(tool, "conversation_id", None),
+        parent_conversation_id=parent_conversation_id,
+    )
 
 
 def _normalize_runtime_approval_mode(

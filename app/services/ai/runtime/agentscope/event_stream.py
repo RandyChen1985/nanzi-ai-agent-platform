@@ -257,6 +257,47 @@ def _supports_session_grant(
     return False
 
 
+def _pending_auto_confirm_modes(
+    tool_name: str,
+    *containers: Any,
+) -> list[str]:
+    """这条待确认调用在哪些审批模式下本就不会弹确认（供前端切换后自动放行）。
+
+    取值来自工具实例最近一次 ``check_permissions`` 的 ASK 记录：普通 ASK 是
+    ``["allow", "unattended"]``，删除保护 / 浏览器 guarded 只有 ``["unattended"]``，
+    无法静态解析目标的删除为空（``unattended`` 下是 DENY，不能自动允许）。
+    查不到工具实例时返回空列表（保守：不自动确认）。
+    """
+
+    for container in containers:
+        if not container:
+            continue
+        if isinstance(container, dict):
+            matched = container.get(tool_name)
+            if matched is not None and hasattr(matched, "auto_confirm_modes"):
+                return list(getattr(matched, "auto_confirm_modes", []) or [])
+            continue
+        if isinstance(container, (list, tuple, set)):
+            for tool in container:
+                if (
+                    getattr(tool, "name", None) == tool_name
+                    and hasattr(tool, "auto_confirm_modes")
+                ):
+                    return list(getattr(tool, "auto_confirm_modes", []) or [])
+    # 事件流通常是拿 specs 调用的（真正的运行时工具实例在 toolkit 内部，读不到），
+    # 所以再读一次当前 AgentContext 上由 check_permissions 写入的暂存表。
+    try:
+        from app.core.context import get_current_agent_context
+
+        agent_ctx = get_current_agent_context()
+    except Exception:
+        agent_ctx = None
+    bucket = getattr(agent_ctx, "_pending_auto_confirm_modes", None) if agent_ctx else None
+    if isinstance(bucket, dict):
+        return list(bucket.get(tool_name) or [])
+    return []
+
+
 def _subagent_delegation_metadata(context: Any) -> Dict[str, Any]:
     """子智能体上下文的委派来源；主会话返回空 dict。
 
@@ -365,6 +406,15 @@ async def stream_pending_tool_interrupt(
                 else f"需要外部执行工具: {display_name}"
             ),
             "details": f"参数: {json.dumps(tool_args, ensure_ascii=False)}",
+            "auto_confirm_modes": (
+                _pending_auto_confirm_modes(
+                    tool_name,
+                    tools,
+                    getattr(runner, "tools", None),
+                )
+                if kind == "permission"
+                else []
+            ),
             "supports_session_grant": (
                 kind == "permission"
                 and _supports_session_grant(

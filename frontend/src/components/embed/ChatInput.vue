@@ -2,7 +2,7 @@
 import { ref, reactive, nextTick, computed, watch, onMounted, onUnmounted, type ComponentPublicInstance } from "vue";
 import MentionList from "@/components/agent/MentionList.vue";
 import ConfirmModal from "@/components/ConfirmModal.vue";
-import { needsUnattendedConfirmation, type ApprovalMode } from "@/utils/approvalMode";
+import { needsUnattendedConfirmation, isApprovalModeWidening, type ApprovalMode } from "@/utils/approvalMode";
 import AttachmentImageThumb from "@/components/embed/AttachmentImageThumb.vue";
 import SkillCascadeMenu from "@/components/embed/SkillCascadeMenu.vue";
 import GeneratingWalker from "@/components/embed/GeneratingWalker.vue";
@@ -156,6 +156,11 @@ const props = withDefaults(defineProps<{
   authHeaders?: Record<string, string> | (() => Record<string, string> | undefined);
   windowWidth: number;
   approvalMode?: ApprovalMode;
+  /**
+   * 是否允许在生成中切换审批模式并即时生效（仅嵌入页有对应后端接口）。
+   * false 时保持旧行为：生成中整个审批控件锁定。
+   */
+  allowRuntimeApprovalSwitch?: boolean;
   selectedModel?: string;
   availableModels?: ModelOption[];
   /** 当前会话的上下文使用情况，由页面通过只读接口刷新，不依赖 SSE。 */
@@ -258,6 +263,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   showGeneratingAnimation: true,
   allowModelSwitch: true,
+  allowRuntimeApprovalSwitch: false,
   boundDatasetCount: 0,
   allowedDatasetIds: null,
   allowedKnowledgeBaseIds: null,
@@ -267,6 +273,11 @@ const props = withDefaults(defineProps<{
 });
 
 const isInteractionLocked = computed(() => props.isProcessing || props.isSubmitting === true);
+
+/** 审批控件是否整体锁定：只有不支持生成中运行时切换的页面（如 AgentDebug）才在生成中锁死。 */
+const approvalControlLocked = computed(
+  () => isInteractionLocked.value && !props.allowRuntimeApprovalSwitch,
+);
 
 /**
  * 展示用当前占用：后端用最近一次模型调用的实测样本校准后给 current_tokens，
@@ -967,7 +978,10 @@ watch(isInteractionLocked, (processing) => {
     showPlusMenu.value = false;
     showImageParamPop.value = false;
     showApprovalMenu.value = false;
-    pendingUnattendedApproval.value = false;
+    // 支持运行时切换的页面：生成开始也不该把已打开的无人值守二次确认弹窗关掉。
+    if (!props.allowRuntimeApprovalSwitch) {
+      pendingUnattendedApproval.value = false;
+    }
     closeContextUsageDetails();
     isDrawerExpanded.value = false;
     showCommandMenu.value = false;
@@ -976,7 +990,7 @@ watch(isInteractionLocked, (processing) => {
 });
 
 const toggleApprovalMenu = () => {
-  if (isInteractionLocked.value) return;
+  if (approvalControlLocked.value) return;
   const next = !showApprovalMenu.value;
   showApprovalMenu.value = next;
   if (next) {
@@ -995,6 +1009,11 @@ const UNATTENDED_CONFIRM_DETAILS = [
 
 const selectApprovalMode = (mode: ApprovalMode) => {
   showApprovalMenu.value = false;
+  // 菜单项已对收严方向禁用；这里再兜一层，防止键盘/程序触发绕过。
+  if (
+    isInteractionLocked.value
+    && (!props.allowRuntimeApprovalSwitch || !isApprovalModeWidening(activeApprovalMode.value, mode))
+  ) return;
   if (needsUnattendedConfirmation(activeApprovalMode.value, mode)) {
     pendingUnattendedApproval.value = true;
     return;
@@ -1003,7 +1022,9 @@ const selectApprovalMode = (mode: ApprovalMode) => {
 };
 
 const confirmUnattendedApproval = () => {
-  if (isInteractionLocked.value) return;
+  // 支持运行时切换的页面：生成中也允许确认（切到无人值守是放宽方向，二次确认弹窗仍保留）。
+  // 不支持该能力的页面保持旧行为，生成中不能确认。
+  if (approvalControlLocked.value) return;
   pendingUnattendedApproval.value = false;
   emit("update:approvalMode", "unattended");
 };
@@ -1621,6 +1642,14 @@ const toggleModelDropdown = () => {
 const activeApprovalMode = computed(
   () => props.approvalMode || "ask",
 );
+
+/**
+ * 生成中只允许把审批模式往更宽松的一档切（请求批准 → 自动批准 / 无人值守）。
+ * 收严涉及运行中并发批次与挂起确认的语义，需等生成结束后再切。
+ */
+const isApprovalOptionDisabled = (mode: ApprovalMode) =>
+  isInteractionLocked.value
+  && (!props.allowRuntimeApprovalSwitch || !isApprovalModeWidening(activeApprovalMode.value, mode));
 
 const activeApprovalLabel = computed(() => {
   const option = APPROVAL_MODE_OPTIONS.find((item) => item.value === activeApprovalMode.value);
@@ -6180,13 +6209,13 @@ defineExpose({
                     <button
                       ref="approvalTriggerRef"
                       type="button"
-                      :disabled="isInteractionLocked"
+                      :disabled="approvalControlLocked"
                       :title="`工具批准：${activeApprovalLabel}`"
                       :aria-label="`工具批准：${activeApprovalLabel}`"
                       class="flex h-7 max-w-[7.25rem] sm:max-w-none items-center gap-0.5 sm:gap-1 rounded-full px-1.5 sm:px-2.5 text-[11px] sm:text-xs font-semibold leading-none transition-colors disabled:cursor-not-allowed disabled:opacity-40"
                       :class="[
                         approvalTriggerToneClass,
-                        showApprovalMenu && !isInteractionLocked
+                        showApprovalMenu
                           ? (activeApprovalMode === 'ask'
                             ? 'bg-gray-100 dark:bg-gray-700/70'
                             : 'ring-1 ring-[color-mix(in_srgb,currentColor_25%,transparent)] shadow-sm')
@@ -6304,6 +6333,10 @@ defineExpose({
                                             </svg>
                                         </button>
                                     </div>
+                                    <p
+                                      v-if="isInteractionLocked && allowRuntimeApprovalSwitch"
+                                      class="border-b border-gray-100 bg-amber-50 px-3 py-2 text-[11px] leading-snug text-amber-700 dark:border-gray-700 dark:bg-amber-950/40 dark:text-amber-300"
+                                    >生成中只能切到更宽松模式；收严请生成结束后再切。</p>
                                     <div
                                       class="overflow-y-auto py-1 custom-scrollbar"
                                       :class="isMobileViewport ? 'max-h-[min(70vh,420px)] pb-[max(0.75rem,env(safe-area-inset-bottom))]' : 'max-h-[min(50vh,360px)]'"
@@ -6314,7 +6347,8 @@ defineExpose({
                                           type="button"
                                           role="option"
                                           :aria-selected="activeApprovalMode === option.value"
-                                          class="flex w-full items-start gap-2.5 text-left transition-colors hover:bg-gray-50 dark:hover:bg-gray-700/50"
+                                          :disabled="isApprovalOptionDisabled(option.value)"
+                                          class="flex w-full items-start gap-2.5 text-left transition-colors hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-transparent dark:hover:bg-gray-700/50"
                                           :class="[
                                             isMobileViewport ? 'px-4 py-3.5' : 'px-3 py-2.5',
                                             activeApprovalMode === option.value ? 'bg-primary/10 dark:bg-primary/20' : '',

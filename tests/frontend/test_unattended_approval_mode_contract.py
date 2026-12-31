@@ -17,7 +17,7 @@ SESSION_CLEANUP = ROOT / "frontend/src/utils/sessionCleanup.ts"
 def test_chat_input_exposes_unattended_with_confirmation():
     text = CHAT_INPUT.read_text(encoding="utf-8")
 
-    assert 'import { needsUnattendedConfirmation, type ApprovalMode } from "@/utils/approvalMode";' in text
+    assert 'import { needsUnattendedConfirmation, isApprovalModeWidening, type ApprovalMode } from "@/utils/approvalMode";' in text
     assert "needsUnattendedConfirmation(activeApprovalMode.value, mode)" in text
     assert 'value: "unattended"' in text
     assert 'label: "无人值守"' in text
@@ -110,9 +110,11 @@ def test_unattended_ui_and_docs_hardening_contracts():
     lock_watch_idx = chat.index("watch(isInteractionLocked, (processing)")
     lock_watch_block = chat[lock_watch_idx : lock_watch_idx + 500]
     assert "pendingUnattendedApproval.value = false;" in lock_watch_block
+    # 生成中也可以把审批模式切到无人值守：二次确认弹窗仍保留，但不再被生成锁拦截
     confirm_fn_idx = chat.index("const confirmUnattendedApproval")
-    confirm_fn_block = chat[confirm_fn_idx : confirm_fn_idx + 220]
-    assert "if (isInteractionLocked.value) return;" in confirm_fn_block
+    confirm_fn_block = chat[confirm_fn_idx : confirm_fn_idx + 320]
+    assert "if (isInteractionLocked.value) return;" not in confirm_fn_block
+    assert "pendingUnattendedApproval.value = false;" in confirm_fn_block
 
     # TaskPromptComposer：fallback 回退「请求批准」，unattended 使用盾牌+感叹号图标
     assert "APPROVAL_OPTIONS.find((item) => item.value === props.approvalMode)?.label || '请求批准'" in composer

@@ -176,6 +176,28 @@ class ContextStep(BasePipelineStep):
                         conversation_id,
                         exc_info=True,
                     )
+                try:
+                    # 运行时审批覆盖只属于上一轮：epoch+1 使旧覆盖自动失效，同时记下
+                    # 本轮真实的基准模式（请求体固化的值），供切换接口校验「只放宽」。
+                    from app.services.ai.runtime.agentscope.runtime_approval_mode import (
+                        normalize_runtime_approval_mode,
+                        runtime_approval_modes,
+                    )
+
+                    permission_options = getattr(context, "permission_options", None) or {}
+                    await runtime_approval_modes.begin_turn(
+                        u_id,
+                        conversation_id,
+                        normalize_runtime_approval_mode(
+                            permission_options.get("approval_mode")
+                        ),
+                    )
+                except Exception:
+                    logger.warning(
+                        "[ContextStep] 重置运行时审批模式失败 (conv=%s)",
+                        conversation_id,
+                        exc_info=True,
+                    )
             raw_history = await memory_service.get_history(u_id, conversation_id)
             server_history = _regular_completion_history(raw_history, messages)
             server_history = await _apply_context_snapshot(

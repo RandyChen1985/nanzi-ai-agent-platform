@@ -64,6 +64,12 @@ export interface PendingToolPermission {
   expanded?: boolean;
   /** 后端判定该工具可以提供「本会话总是允许」选项。 */
   supports_session_grant?: boolean;
+  /**
+   * 这条确认在哪些审批模式下本来就不会弹（如普通 ASK 是 ["allow","unattended"]，
+   * 删除保护 / 浏览器 guarded 只有 ["unattended"]）。生成中切换到其中任意一档后，
+   * 前端据此自动确认已挂起的卡片；空数组表示不能自动放行（例如不可解析目标的删除）。
+   */
+  auto_confirm_modes?: string[];
   /** 用户已点过「撤销本会话授权」：卡片据此给一句明确回执。 */
   sessionGrantRevoked?: boolean;
   /**
@@ -280,6 +286,9 @@ export function handlePermissionRequired<T extends AgentStreamMessage>(
     status: "pending",
     expanded: true,
     supports_session_grant: Boolean(data.supports_session_grant),
+    auto_confirm_modes: Array.isArray(data.auto_confirm_modes)
+      ? (data.auto_confirm_modes as unknown[]).map((item) => String(item))
+      : [],
     subagent: data.subagent as PendingToolPermission["subagent"],
     // 必须从事件里抄过来（后端 event_stream 已经在发）：漏抄就等于关掉了整块过期逻辑。
     expires_at: typeof data.expires_at === "number" ? data.expires_at : undefined,

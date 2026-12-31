@@ -755,6 +755,17 @@ class ToolPermissionConfirmRequest(BaseModel):
     )
 
 
+class RuntimeApprovalModeUpdateRequest(BaseModel):
+    approval_mode: str = Field(..., description="目标审批模式：ask / allow / deny / unattended")
+    from_approval_mode: Optional[str] = Field(
+        default=None,
+        description="切换前的审批模式，用于校验是否放宽；缺省时用运行时覆盖的现值",
+    )
+    instance_id: Optional[str] = Field(
+        default=None, max_length=128, description="嵌入实例 id"
+    )
+
+
 class ExternalExecutionResultItem(BaseModel):
     id: str = Field(..., description="tool_call id")
     name: str = Field(..., description="tool name")
@@ -3112,6 +3123,83 @@ async def confirm_tool_permission(
     )
 
 
+@router.post(
+    "/conversations/{conversation_id}/approval-mode",
+    summary="生成中切换审批模式（仅放宽）",
+    description=(
+        "会话生成中把审批模式切换到更宽松的一档（如 请求批准 → 自动批准），"
+        "当前这一轮后续的工具调用立即按新模式判定。收严请等生成结束后再切。"
+    ),
+)
+async def update_runtime_approval_mode(
+    conversation_id: str,
+    payload: RuntimeApprovalModeUpdateRequest,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    from app.services.ai.runtime.agentscope.runtime_approval_mode import (
+        is_approval_mode_widening,
+        normalize_runtime_approval_mode,
+        runtime_approval_modes,
+    )
+
+    user_id = _require_chat_user_id(user_info)
+    if not await _conversation_belongs_to_user(
+        db, user_id, conversation_id, instance_id=payload.instance_id
+    ):
+        raise HTTPException(status_code=404, detail="会话不存在")
+
+    target = normalize_runtime_approval_mode(payload.approval_mode)
+    if target is None:
+        raise HTTPException(status_code=400, detail="无效的审批模式")
+
+    # 目标必须比三种已知的当前值都更宽松：客户端自报的当前模式、本轮真实基准模式
+    # （runner 固化值，刷新页面后客户端未必知道）、当前已生效的运行时覆盖。
+    # 缺少本轮基准时至少要有 from 或覆盖，不能凭空放宽。
+    from_mode = normalize_runtime_approval_mode(payload.from_approval_mode)
+    base_mode = await runtime_approval_modes.get_turn_base(user_id, conversation_id)
+    active_mode = await runtime_approval_modes.get_active_mode(user_id, conversation_id)
+    known_modes: list[str] = []
+    for mode in (from_mode, base_mode, active_mode):
+        if mode is not None and mode not in known_modes:
+            known_modes.append(mode)
+    if not known_modes:
+        raise HTTPException(status_code=400, detail="缺少当前审批模式，无法确认是否为放宽切换")
+
+    # 幂等重试：目标已等于当前生效覆盖，且不违反任何已知基准时视为成功（不重复写）。
+    if active_mode == target and all(
+        mode == target or is_approval_mode_widening(mode, target) for mode in known_modes
+    ):
+        return StandardResponse(
+            data={
+                "conversation_id": conversation_id,
+                "approval_mode": target,
+                "applied": False,
+            }
+        )
+
+    if any(not is_approval_mode_widening(base, target) for base in known_modes):
+        raise HTTPException(
+            status_code=400,
+            detail="生成中只能切换到更宽松的审批模式，收严请在生成结束后切换",
+        )
+
+    applied, effective = await runtime_approval_modes.set_if_widening(
+        user_id, conversation_id, target, from_mode=from_mode
+    )
+    final_mode = normalize_runtime_approval_mode(effective)
+    if final_mode is None:
+        raise HTTPException(status_code=400, detail="当前状态不允许切换到该审批模式，请稍后重试")
+    # 并发写入时存储里可能已是更宽松的一方：返回真正生效的模式，前端据此展示与自动确认。
+    return StandardResponse(
+        data={
+            "conversation_id": conversation_id,
+            "approval_mode": final_mode,
+            "applied": applied,
+        }
+    )
+
+
 @router.get(
     "/permissions/grants/{conversation_id}",
     summary="列出本会话已放行的工具",
@@ -4126,6 +4214,20 @@ async def _clear_conversation_runtime_state(user_id: Any, conversation_id: Optio
     """删除或截断会话历史后同步清理 AgentState、挂起确认与断线回放日志。"""
     if user_id is None or not conversation_id:
         return
+    # 运行时审批覆盖「只属于当前轮」：单独推进 epoch，前面任何清理步骤失败都不能
+    # 让旧的放宽覆盖继续存活到后续轮次。
+    try:
+        from app.services.ai.runtime.agentscope.runtime_approval_mode import (
+            runtime_approval_modes,
+        )
+
+        await runtime_approval_modes.begin_turn(user_id, conversation_id)
+    except Exception as cleanup_err:
+        logger.warning(
+            "[ChatAPI] Failed to invalidate runtime approval mode for conversation=%s: %s",
+            conversation_id,
+            cleanup_err,
+        )
     try:
         from app.services.ai.runtime.agentscope.confirmations import (
             pending_agentscope_confirmations,

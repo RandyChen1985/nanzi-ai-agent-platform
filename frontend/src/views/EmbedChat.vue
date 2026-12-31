@@ -463,6 +463,7 @@
         :auth-headers="embedAuthHeaders"
         :window-width="windowWidth"
         :approval-mode="config.approvalMode"
+        :allow-runtime-approval-switch="true"
         :selected-model="effectiveOverrideModel"
         :available-models="chatInputModelOptions"
         :context-usage="contextUsage"
@@ -521,7 +522,7 @@
         @open-my-sandboxes="showMySandboxes = true"
         @open-docker-terminal="openDockerTerminal"
         @sandbox-health-report="sendSandboxHealthReport"
-        @update:approval-mode="(mode) => { config.approvalMode = mode; saveRoutingSettings(); }"
+        @update:approval-mode="handleEmbedApprovalModeChange"
         @manage-model-issue="handleManageModelIssue"
         @update:selected-model="handleEmbedModelSelection"
         @update:thinking-enable-override="thinkingEnableOverride = $event"
@@ -1053,6 +1054,7 @@ import { createConversationId } from "@/utils/conversationId";
 import { shouldStartConversationHistoryLoad } from "@/utils/conversationHistoryRequest";
 import { FIRST_SCREEN_SKELETON_TIMEOUT_MS, shouldStartThreadSkeleton, threadSkeletonRemainingVisibleMs } from "@/utils/embedFirstScreen";
 import { isApiSuccess } from "@/utils/apiEnvelope";
+import { isApprovalMode, isApprovalModeWidening, type ApprovalMode } from "@/utils/approvalMode";
 import { computePinnedDrawerLayout } from "@/utils/pinnedDrawerLayout";
 import { mergeEmbedBusinessContext } from "@/utils/embedBusinessContext";
 import { useToast, type ToastType } from "../composables/useToast";
@@ -6095,6 +6097,175 @@ const {
   openKnowledgePortal: () => openKnowledgePortal(),
   dispatchResumeDirective: (msg, directive) => dispatchResumeDirective(msg, directive),
 });
+
+/** 本轮生成中通过运行时切换生效的审批模式（仅无人值守/自动批准这类放宽） */
+let runtimeAutoConfirmMode: ApprovalMode | null = null;
+let runtimeAutoConfirmConversationId = "";
+let runtimeAutoConfirmBusy = false;
+
+/**
+ * 自动确认「在新模式下本来就不会弹」的挂起卡片。串行进行：每张卡的确认会接续一条
+ * 恢复流，等它结束再确认下一张；扫描期间新到的卡片也会在 while 循环里被处理。
+ * 切换响应之后才到达的卡片由下方 watcher 触发补扫。
+ */
+const autoConfirmPendingPermissionsForMode = async (
+  mode: ApprovalMode,
+  originConversationId: string,
+) => {
+  if (runtimeAutoConfirmBusy) return;
+  runtimeAutoConfirmBusy = true;
+  const attempted = new Set<string>();
+  try {
+    // 串行处理：每张卡的确认都会接续一条恢复流，等它结束再确认下一张，避免抢写同一条消息。
+    // 用 while 而不是一次性快照：切换响应返回前后才到达的卡片也要覆盖到。
+    while (!embedUnmounted && String(conversationId.value || "") === originConversationId) {
+      const msg = messages.value.find((item) => {
+        const pending = item.pendingPermission;
+        if (!pending || pending.status !== "pending" || pending.isSubmitting) return false;
+        if (!(pending.auto_confirm_modes || []).includes(mode)) return false;
+        return !attempted.has(pending.permission_request_id || "");
+      });
+      if (!msg) break;
+      const requestId = msg.pendingPermission?.permission_request_id || "";
+      attempted.add(requestId);
+      await confirmPendingPermission(msg, true, "once");
+    }
+  } finally {
+    runtimeAutoConfirmBusy = false;
+  }
+  // 扫描期间用户又切到了更宽松的模式（如 allow → unattended）：按新模式下能放行的
+  // 卡片再补扫一次，避免这次切换被 busy 挡掉后遗漏（仅当仍在本会话且标记未清除）。
+  const latestMode = runtimeAutoConfirmMode;
+  if (
+    latestMode
+    && latestMode !== mode
+    && !embedUnmounted
+    && runtimeAutoConfirmConversationId === originConversationId
+    && String(conversationId.value || "") === originConversationId
+  ) {
+    await autoConfirmPendingPermissionsForMode(latestMode, originConversationId);
+  }
+};
+
+/** 审批模式切换请求序号：快速连点或生成中途结束时，只认最后一次选择的结果。 */
+let approvalModeSwitchSeq = 0;
+
+const handleEmbedApprovalModeChange = async (mode: ApprovalMode) => {
+  // 发起请求时的会话就是这次切换的唯一目标：响应回来后若已切会话/卸载，整次结果作废。
+  const originConversationId = String(conversationId.value || "").trim();
+  // 与 ChatInput 的 is-processing / is-submitting 锁定口径一致：只要输入框处于
+  // 这些“生成中/运行中”状态，切换就必须走后端运行时接口才能立即生效。
+  const generating =
+    isProcessing.value
+    || remoteRunBusy.value
+    || recoveryLocking.value
+    || pendingPermissionLocking.value
+    || sendLocked.value;
+  if (!generating) {
+    // 空闲切换只改本地：让任何在飞的运行时切换响应作废，避免覆盖这次本地选择。
+    approvalModeSwitchSeq += 1;
+    config.approvalMode = mode;
+    saveRoutingSettings();
+    return;
+  }
+  if (!isApprovalModeWidening(config.approvalMode, mode)) {
+    showToast("生成中只能切换到更宽松的审批模式，收严请在生成结束后切换", "warning");
+    return;
+  }
+  if (!originConversationId) {
+    showToast("会话尚未创建，暂无法切换审批模式", "warning");
+    return;
+  }
+  const seq = ++approvalModeSwitchSeq;
+  const from = config.approvalMode;
+  try {
+    const res = await axios.post(
+      `/api/v1/chat/conversations/${encodeURIComponent(originConversationId)}/approval-mode`,
+      {
+        approval_mode: mode,
+        from_approval_mode: from,
+        ...(config.instanceId ? { instance_id: config.instanceId } : {}),
+      },
+      { headers: embedAuthHeaders() },
+    );
+    // 期间用户又切了别的模式、换了会话或组件已卸载：这次响应作废。
+    if (seq !== approvalModeSwitchSeq || embedUnmounted) return;
+    if (String(conversationId.value || "").trim() !== originConversationId) return;
+    if (!isApiSuccess(res.data)) {
+      showToast("切换审批模式失败，请稍后重试", "error");
+      return;
+    }
+    const data = (res.data?.data || {}) as Record<string, unknown>;
+    // 并发下存储里可能已是更宽松的一方：以服务端返回的生效模式为准，而不是本地目标。
+    const effectiveMode: ApprovalMode = isApprovalMode(data.approval_mode)
+      ? data.approval_mode
+      : mode;
+    config.approvalMode = effectiveMode;
+    saveRoutingSettings();
+    // 记住本轮运行时生效的模式：切换响应之后才到达的挂起卡片也要能自动确认。
+    runtimeAutoConfirmConversationId = originConversationId;
+    runtimeAutoConfirmMode = effectiveMode;
+    showToast("已切换审批模式，当前生成后续的工具调用将按新模式执行", "success");
+    try {
+      await autoConfirmPendingPermissionsForMode(effectiveMode, originConversationId);
+    } catch {
+      // 模式切换已经生效；自动确认失败时卡片仍留在界面上，用户可手动点。
+    }
+  } catch (err: any) {
+    if (seq !== approvalModeSwitchSeq || embedUnmounted) return;
+    const detail = err?.response?.data?.detail;
+    showToast(
+      typeof detail === "string" && detail ? detail : "切换审批模式失败，请稍后重试",
+      "error",
+    );
+  }
+};
+
+// 切换成功后才到达的待确认卡片：只要仍在本轮运行时宽松模式内，也按可自动确认模式处理。
+const runtimeAutoConfirmSignature = computed(() =>
+  messages.value
+    .filter((m) => m.pendingPermission?.status === "pending" && !m.pendingPermission.isSubmitting)
+    .map(
+      (m) =>
+        `${m.pendingPermission?.permission_request_id || ""}:${(m.pendingPermission?.auto_confirm_modes || []).join(",")}`,
+    )
+    .join("|"),
+);
+
+watch(runtimeAutoConfirmSignature, () => {
+  const mode = runtimeAutoConfirmMode;
+  const origin = runtimeAutoConfirmConversationId;
+  if (!mode || !origin || embedUnmounted) return;
+  if (String(conversationId.value || "") !== origin) return;
+  void autoConfirmPendingPermissionsForMode(mode, origin).catch(() => {
+    // 自动确认失败时卡片仍留在界面上，用户可手动点。
+  });
+});
+
+// 切会话或本轮彻底结束（不再生成、也没有待确认）后，清除运行时自动确认标记。
+watch(
+  () => String(conversationId.value || ""),
+  (cid) => {
+    if (cid !== runtimeAutoConfirmConversationId) {
+      runtimeAutoConfirmMode = null;
+      runtimeAutoConfirmConversationId = "";
+    }
+  },
+);
+watch(
+  () =>
+    isProcessing.value
+    || remoteRunBusy.value
+    || recoveryLocking.value
+    || pendingPermissionLocking.value
+    || sendLocked.value,
+  (busy) => {
+    if (!busy) {
+      runtimeAutoConfirmMode = null;
+      runtimeAutoConfirmConversationId = "";
+    }
+  },
+);
 
 onUnmounted(() => {
   // 观察者持有消息对象，组件卸载后不能再复活任何卡片。
