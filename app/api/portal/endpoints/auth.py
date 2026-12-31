@@ -750,11 +750,8 @@ async def two_factor_login(
                 "OAuth2 两步验证状态已失效，请重新登录",
             )
 
-        # 已有绑定的账号在进入 2FA 窗口期内若被提权为系统管理员，仍必须拦下。
-        if (
-            user_name.strip().lower() in BUILTIN_PROTECTED_USERS
-            or str(user.get("role") or "").strip().lower() == "admin"
-        ):
+        # 内置保护账号在进入 2FA 窗口期内仍必须拦下；普通系统管理员允许 OAuth2 登录。
+        if user_name.strip().lower() in BUILTIN_PROTECTED_USERS:
             await LoginLogService.record(
                 user_name=user_name or "(2fa_pending)",
                 user_id=user_id,

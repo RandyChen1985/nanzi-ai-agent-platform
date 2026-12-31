@@ -377,7 +377,7 @@ def test_workbench_layout_state_guards_failed_load_and_stale_responses():
     assert "AUTOSAVE_DEBOUNCE_MS" in source
     assert "REPORT_METRICS_BATCH_SIZE" in source
     assert "for (let start = 0; start < ids.length; start += REPORT_METRICS_BATCH_SIZE)" in source
-    assert "const hadPendingPersist = persistTimer !== null" in source
+    assert "const hadPendingPersist = persistTimer.value !== null" in source
     assert "loadSeq += 1" in source
     assert "if (seq !== loadSeq) return" in source
     assert "layoutFingerprint(" in source
@@ -415,9 +415,9 @@ def test_workbench_layout_drains_queued_saves_before_edit_and_freezes_queued_pay
     assert "async function drainPendingPersists" in source
     assert "await drainPendingPersists()" in source
     assert "editEnterPromise" in source
-    assert "pendingPersistTasks <= 1" in source
+    assert "pendingPersistTasks.value <= 1" in source
     assert "cloneViews(nextViews ?? layout.value.views)" in source
-    assert "persistTimer !== null || pendingPersistTasks > 0" in source
+    assert "persistTimer.value !== null || pendingPersistTasks.value > 0" in source
     assert "lastPersistOutcome" in source
     assert "const drained = await drainPendingPersists()" in source
     assert "if (!drained) return" in source

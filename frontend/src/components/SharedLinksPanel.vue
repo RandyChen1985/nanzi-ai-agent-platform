@@ -70,9 +70,18 @@
             <p v-if="item.rel_path" class="mt-0.5 truncate text-[10.5px] text-gray-400" :title="item.rel_path">
               {{ item.rel_path }}
             </p>
-            <p class="mt-1 text-[11px] text-gray-400">
-              {{ fileExpiryText(item) }} · {{ formatTime(item.created_at) }} 创建
-            </p>
+            <div class="mt-1 flex items-center gap-2">
+              <p class="min-w-0 flex-1 text-[11px] text-gray-400">
+                {{ fileExpiryText(item) }} · {{ formatTime(item.created_at) }} 创建
+              </p>
+              <button
+                v-if="canRenew(item)"
+                type="button"
+                class="shrink-0 rounded-full border border-primary/25 bg-primary/5 px-2 py-0.5 text-[10.5px] font-bold text-primary hover:bg-primary/10"
+                :aria-label="`续期 ${item.file_name || '文件链接'}`"
+                @click="openRenew('file', item)"
+              >续期</button>
+            </div>
 
             <div
               v-if="confirmingFileId === item.share_id"
@@ -167,9 +176,18 @@
             已打开 <b class="text-gray-700 dark:text-gray-200">{{ item.view_count }}</b> 次
             <template v-if="item.last_viewed_at"> · 最近 {{ relativeTime(item.last_viewed_at) }}</template>
           </p>
-          <p class="mt-0.5 text-[10.5px] text-gray-400">
-            {{ expiryText(item) }} · {{ formatTime(item.created_at) }} 创建
-          </p>
+          <div class="mt-0.5 flex items-center gap-2">
+            <p class="min-w-0 flex-1 text-[10.5px] text-gray-400">
+              {{ expiryText(item) }} · {{ formatTime(item.created_at) }} 创建
+            </p>
+            <button
+              v-if="canRenew(item)"
+              type="button"
+              class="shrink-0 rounded-full border border-primary/25 bg-primary/5 px-2 py-0.5 text-[10.5px] font-bold text-primary hover:bg-primary/10"
+              :aria-label="`续期 ${item.title || '会话链接'}`"
+              @click="openRenew('conversation', item)"
+            >续期</button>
+          </div>
 
           <!-- 作废：行内二次确认，不弹新窗 -->
           <div
@@ -216,6 +234,18 @@
         </div>
       </div>
     </div>
+
+    <ShareRenewDialog
+      v-if="renewTarget"
+      :open="true"
+      :title="renewTarget.title"
+      :type-label="renewTarget.kind === 'file' ? '文件链接' : '会话链接'"
+      :expires-at="renewTarget.expiresAt"
+      :status="renewTarget.status"
+      :busy="renewBusy"
+      @close="closeRenew"
+      @confirm="confirmRenew"
+    />
   </div>
 </template>
 
@@ -224,18 +254,22 @@ import { computed, onMounted, ref } from "vue";
 
 import {
   listConversationShares,
+  renewConversationShare,
   revokeConversationShare,
   type AuthHeaders,
+  type ShareExpiryPayload,
   type ShareListItem,
 } from "@/api/chatShare";
 import {
   listFileShares,
+  renewFileShare,
   revokeFileShare,
   type FileShareItem,
 } from "@/api/fileShare";
 import { copyToClipboard } from "@/utils/clipboard";
 import { buildShareCopyText } from "@/utils/shareCopy";
 import { deriveShareStatus, formatRemaining, type ShareStatus } from "@/utils/shareExpiry";
+import ShareRenewDialog from "@/components/ShareRenewDialog.vue";
 
 /**
  * 「我分享的」面板（所有者视角）。
@@ -283,6 +317,23 @@ const confirmingId = ref("");
 
 const hasMore = ref(false);
 
+/** 续期目标：会话与文件共用同一个弹层，按 kind 调各自接口。 */
+interface RenewTarget {
+  kind: "conversation" | "file";
+  shareId: string;
+  title: string;
+  expiresAt: string | null;
+  status: ShareStatus;
+}
+const renewTarget = ref<RenewTarget | null>(null);
+const renewBusy = ref(false);
+/**
+ * 列表请求代次：续期成功后就地更新并作废在途的旧列表响应，避免一个更早发出、
+ * 但更晚返回的 GET 把刚续期的新到期时间覆盖回旧值。
+ */
+let conversationListSeq = 0;
+let fileListSeq = 0;
+
 /** 列表行 + 推导出的展示状态：作废优先于过期。 */
 type ShareRow = ShareListItem & { state: ShareStatus };
 
@@ -298,6 +349,80 @@ function statusLabel(status: ShareStatus): string {
   if (status === "revoked") return "已作废";
   if (status === "expired") return "已过期";
   return "生效中";
+}
+
+/** 限时且未作废的链接才显示续期入口；永久有效没有可延长的期限。 */
+function canRenew(item: { state: ShareStatus; expires_at: string | null }): boolean {
+  return item.state !== "revoked" && Boolean(item.expires_at);
+}
+
+function openRenew(kind: RenewTarget["kind"], item: ShareRow | FileShareRow): void {
+  if (!canRenew(item)) return;
+  confirmingId.value = "";
+  confirmingFileId.value = "";
+  renewTarget.value = {
+    kind,
+    shareId: item.share_id,
+    title: kind === "file"
+      ? ((item as FileShareRow).file_name || "未命名文件")
+      : ((item as ShareRow).title || "未命名会话"),
+    expiresAt: item.expires_at,
+    status: item.state,
+  };
+}
+
+function closeRenew(): void {
+  if (renewBusy.value) return;
+  renewTarget.value = null;
+}
+
+async function confirmRenew(expiry: ShareExpiryPayload): Promise<void> {
+  const target = renewTarget.value;
+  if (!target || renewBusy.value) return;
+  renewBusy.value = true;
+  const wasExpired =
+    deriveShareStatus({ status: target.status, expires_at: target.expiresAt }) === "expired";
+  try {
+    let expiresAt: string | null = null;
+    if (target.kind === "file") {
+      const data = await renewFileShare(target.shareId, expiry, props.authHeaders);
+      expiresAt = data.expires_at;
+      const index = fileItems.value.findIndex((row) => row.share_id === target.shareId);
+      const currentFile = fileItems.value[index];
+      if (currentFile) {
+        fileItems.value[index] = { ...currentFile, ...data };
+      }
+      // 之前发出的文件列表请求可能带的是续期前的快照，不能让它再覆盖本地结果。
+      fileListSeq += 1;
+      fileLoading.value = false;
+    } else {
+      const data = await renewConversationShare(target.shareId, expiry, props.authHeaders);
+      expiresAt = data.expires_at;
+      const index = items.value.findIndex((row) => row.share_id === target.shareId);
+      const current = items.value[index];
+      if (current) {
+        items.value[index] = {
+          ...current,
+          ...data,
+          url: data.url || current.url,
+        };
+      }
+      conversationListSeq += 1;
+      loading.value = false;
+    }
+    renewTarget.value = null;
+    if (!expiresAt) {
+      emit("toast", "已转为永久有效", "success");
+    } else if (wasExpired) {
+      emit("toast", `链接已恢复，续期至 ${formatTime(expiresAt)}`, "success");
+    } else {
+      emit("toast", `已续期至 ${formatTime(expiresAt)}`, "success");
+    }
+  } catch (error: any) {
+    emit("toast", String(error?.response?.data?.detail || "续期失败，请稍后重试"), "error");
+  } finally {
+    renewBusy.value = false;
+  }
 }
 
 function statusClass(status: ShareStatus): string {
@@ -336,6 +461,7 @@ function relativeTime(value: string): string {
 
 async function load(reset = true): Promise<void> {
   if (loading.value) return;
+  const seq = ++conversationListSeq;
   loading.value = true;
   errorMessage.value = "";
   try {
@@ -344,15 +470,17 @@ async function load(reset = true): Promise<void> {
       { page: target, page_size: PAGE_SIZE },
       props.authHeaders,
     );
+    if (seq !== conversationListSeq) return;
     const incoming = data?.items || [];
     items.value = reset ? incoming : [...items.value, ...incoming];
     total.value = Number(data?.total || 0);
     page.value = target;
     hasMore.value = items.value.length < total.value;
   } catch (error: any) {
+    if (seq !== conversationListSeq) return;
     errorMessage.value = String(error?.response?.data?.detail || "加载分享列表失败");
   } finally {
-    loading.value = false;
+    if (seq === conversationListSeq) loading.value = false;
   }
 }
 
@@ -389,7 +517,9 @@ async function revoke(shareId: string): Promise<void> {
 }
 
 function switchView(next: ShareView): void {
+  if (renewBusy.value) return;
   view.value = next;
+  renewTarget.value = null;
   // 切到文件链接时静默刷新：骨架屏只在 fileItems 为空时展示，既不闪烁又能看到外部新建的文件分享
   if (next === "file" && !fileLoading.value) {
     void loadFiles();
@@ -397,15 +527,18 @@ function switchView(next: ShareView): void {
 }
 
 async function loadFiles(): Promise<void> {
+  const seq = ++fileListSeq;
   fileLoading.value = true;
   fileError.value = "";
   try {
     const data = await listFileShares({}, props.authHeaders);
+    if (seq !== fileListSeq) return;
     fileItems.value = data.items || [];
   } catch {
+    if (seq !== fileListSeq) return;
     fileError.value = "读取文件分享失败，请稍后重试";
   } finally {
-    fileLoading.value = false;
+    if (seq === fileListSeq) fileLoading.value = false;
   }
 }
 
@@ -442,6 +575,7 @@ onMounted(() => {
 });
 
 function reload(): void {
+  if (renewBusy.value) return;
   if (view.value === "file") {
     void loadFiles();
   } else {

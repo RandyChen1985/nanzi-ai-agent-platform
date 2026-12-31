@@ -1293,18 +1293,26 @@ async def mark_source_state(
     return result
 
 
-async def get_share(db: AsyncSession, share_id: str) -> Optional[FileShare]:
+async def get_share(
+    db: AsyncSession, share_id: str, *, for_update: bool = False
+) -> Optional[FileShare]:
     """按 share_id 取记录；不存在返回 None。
 
     **取到后必须逐字符比对**：MySQL 默认 collation 大小写不敏感，`WHERE share_id = 'AbC'`
     会命中 `abc` 那一行——错误大小写也能打开别人的分享，而解锁限流 key 按请求串计数，
     轮换大小写即可绕过密码防爆破（review C7；数据库侧另有 V229 迁移）。
+
+    需要串行化「读-改-写」的调用方传 ``for_update=True``：锁住这一行直到本事务提交，
+    避免两个并发续期都基于同一个旧到期时间计算，后提交者覆盖前者的顺延结果。
     """
     wanted = str(share_id or "")
     if not wanted:
         return None
+    stmt = select(FileShare).where(FileShare.share_id == wanted)
+    if for_update:
+        stmt = stmt.with_for_update()
     row = (
-        await db.execute(select(FileShare).where(FileShare.share_id == wanted))
+        await db.execute(stmt)
     ).scalars().first()
     if row is None or str(row.share_id) != wanted:
         return None
@@ -1341,6 +1349,32 @@ async def revoke_share(db: AsyncSession, *, user_id: str, share_id: str) -> bool
     row.revoked_at = datetime.now()
     await db.commit()
     return True
+
+
+async def renew_share(
+    db: AsyncSession,
+    *,
+    user_id: str,
+    share_id: str,
+    expiry: Optional[Dict[str, Any]],
+    now: Optional[datetime] = None,
+) -> FileShare:
+    """续期我的某条文件分享：只更新到期时间，链接、密码与内容模式保持不变。
+
+    非本人与不存在同样抛 ``FileShareNotFoundError``（端点映射 404）；已作废与原本永久
+    抛 ``FileShareConflictError``（409）。已过期但未作废的链接可以续，续完即可访问。
+    """
+    row = await get_share(db, share_id, for_update=True)
+    if row is None or str(row.owner_user_id) != str(user_id):
+        raise FileShareNotFoundError(share_id)
+    if str(row.status) == "revoked":
+        raise FileShareConflictError("已作废的分享不能续期")
+    if row.expires_at is None:
+        raise FileShareConflictError("永久有效的分享无需续期")
+    row.expires_at = conv_share.resolve_renewed_expires_at(row.expires_at, expiry, now)
+    await db.commit()
+    await db.refresh(row)
+    return row
 
 
 async def update_content_mode(

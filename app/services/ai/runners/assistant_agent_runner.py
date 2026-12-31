@@ -636,7 +636,7 @@ class AssistantAgentRunner(BaseExecutor):
         return self._extract_last_user_query(history)
 
     def _is_direct_agent_selection(self) -> bool:
-        """专家模式 / @提及 / 显式 agent_id 直达，不走主专家自动委派。"""
+        """专家模式 / 显式 agent_id 直达，不走主专家自动委派。"""
         return bool(
             self.turn_decision is not None
             and self.turn_decision.provenance == "direct_agent_selection"

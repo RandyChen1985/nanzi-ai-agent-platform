@@ -3,6 +3,7 @@ import { copyToClipboard } from './clipboard'
 import { buildWorkspaceDownloadUrl } from './workspaceDownloadUrl'
 import { readErrorDetail } from './httpErrorDetail'
 import { decodeAxiosTextData } from './textEncoding'
+import { isQuickHref } from './quickButtons'
 import type { WorkspaceTextEncoding } from './textEncoding'
 import type { CanvasPanelData, WorkspaceCanvasType } from '@/types/canvas'
 import {
@@ -275,7 +276,7 @@ export function isDirectRenderableUrl(url: string): boolean {
     url.startsWith('https://') ||
     url.startsWith('data:') ||
     url.startsWith('blob:') ||
-    url.startsWith('quick:') ||
+    isQuickHref(url) ||
     url.startsWith('canvas:') ||
     url.startsWith('/static/') ||
     url.startsWith('/api/') ||

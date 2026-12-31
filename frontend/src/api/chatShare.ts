@@ -151,6 +151,20 @@ export async function revokeConversationShare(
   return Boolean(resp.data.data?.revoked);
 }
 
+/** 续期会话分享（所有者）：只更新到期时间，链接与密码不变。 */
+export async function renewConversationShare(
+  shareId: string,
+  expiry: ShareExpiryPayload,
+  getHeaders?: AuthHeaders,
+): Promise<ShareListItem> {
+  const resp = await request.post<StandardResponse<ShareListItem>>(
+    `/api/portal/chat-shares/${encodeURIComponent(shareId)}/renew`,
+    { expiry },
+    { headers: ownerHeaders(getHeaders) },
+  );
+  return resp.data.data;
+}
+
 /** 访客读取元信息：不计数，用于判断是否需要密码。 */
 export async function fetchShareMeta(shareId: string): Promise<ShareMeta> {
   const resp = await visitorClient.get<StandardResponse<ShareMeta>>(

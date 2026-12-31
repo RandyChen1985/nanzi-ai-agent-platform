@@ -1,0 +1,1405 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="prototype-kind" content="方案对比" />
+  <title>AI 追问按钮 · 悬停显示完整文案的 Tooltip 方案</title>
+  <style>
+    :root {
+      --page: #f6f8fb;
+      --canvas: #edf1f7;
+      --surface: #ffffff;
+      --surface-soft: #f6f8fb;
+      --border: #e4e9f1;
+      --border-strong: #cbd5e2;
+      --text: #0f172a;
+      --text-secondary: #475569;
+      --muted: #7b8a9e;
+      --brand: #1677ff;
+      --brand-deep: #0f5fd7;
+      --brand-soft: #edf5ff;
+      --card-shadow: 0 24px 60px -26px rgba(15, 23, 42, 0.3), 0 3px 8px rgba(15, 23, 42, 0.05);
+      --dot: rgba(100, 116, 139, 0.18);
+      --qt-a-bg: #0e1728;
+      --qt-a-border: rgba(255, 255, 255, 0.1);
+      --qt-c-bg: #111827;
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --page: #090e16;
+      --canvas: #0d141f;
+      --surface: #131b27;
+      --surface-soft: #1a2432;
+      --border: #253143;
+      --border-strong: #37475c;
+      --text: #eef3fa;
+      --text-secondary: #b3c0d1;
+      --muted: #8090a5;
+      --brand: #4b95ff;
+      --brand-deep: #86b9ff;
+      --brand-soft: rgba(75, 149, 255, 0.13);
+      --card-shadow: 0 28px 70px -28px rgba(0, 0, 0, 0.78), 0 3px 10px rgba(0, 0, 0, 0.35);
+      --dot: rgba(148, 163, 184, 0.14);
+      --qt-a-bg: #1c2839;
+      --qt-a-border: rgba(255, 255, 255, 0.16);
+      --qt-c-bg: #e9eff8;
+    }
+
+    * { box-sizing: border-box; }
+
+    html { -webkit-text-size-adjust: 100%; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--page);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+      transition: background-color 0.2s ease, color 0.2s ease;
+    }
+
+    button, input { font-family: inherit; }
+
+    .layout {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 46px 32px 64px;
+      display: grid;
+      grid-template-columns: 302px minmax(0, 1fr);
+      gap: 44px;
+      align-items: start;
+    }
+
+    /* ---------- 左侧评审面板 ---------- */
+    .review {
+      position: sticky;
+      top: 32px;
+      min-width: 0;
+    }
+
+    .proto-mark {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 11px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+    }
+
+    .proto-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--brand);
+      box-shadow: 0 0 0 3px var(--brand-soft);
+    }
+
+    .review h1 {
+      margin: 16px 0 12px;
+      font-size: 31px;
+      line-height: 1.28;
+      letter-spacing: -0.015em;
+      font-weight: 800;
+    }
+
+    .lead {
+      margin: 0;
+      font-size: 13.5px;
+      line-height: 1.78;
+      color: var(--text-secondary);
+    }
+
+    .block {
+      margin-top: 30px;
+    }
+
+    .block h2 {
+      margin: 0 0 12px;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.13em;
+      color: var(--muted);
+    }
+
+    .schemes {
+      display: grid;
+      gap: 8px;
+    }
+
+    .scheme {
+      position: relative;
+      display: grid;
+      grid-template-columns: 16px 1fr;
+      gap: 10px;
+      align-items: start;
+      padding: 11px 12px;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      background: var(--surface);
+      cursor: pointer;
+      transition: border-color 0.16s ease, background-color 0.16s ease, box-shadow 0.16s ease;
+    }
+
+    .scheme:hover {
+      border-color: var(--border-strong);
+    }
+
+    .scheme:has(input:checked) {
+      border-color: color-mix(in srgb, var(--brand) 55%, var(--border));
+      background: var(--brand-soft);
+      box-shadow: 0 8px 22px -16px rgba(22, 119, 255, 0.45);
+    }
+
+    .scheme:has(input:focus-visible) {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+    }
+
+    .scheme input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .scheme-dot {
+      width: 15px;
+      height: 15px;
+      margin-top: 2px;
+      border: 1.5px solid var(--border-strong);
+      border-radius: 50%;
+      background: var(--surface);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      transition: border-color 0.16s ease;
+    }
+
+    .scheme-dot::after {
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--brand);
+      transform: scale(0);
+      transition: transform 0.16s ease;
+    }
+
+    .scheme:has(input:checked) .scheme-dot {
+      border-color: var(--brand);
+    }
+
+    .scheme:has(input:checked) .scheme-dot::after {
+      transform: scale(1);
+    }
+
+    .scheme-copy {
+      display: grid;
+      gap: 3px;
+      min-width: 0;
+    }
+
+    .scheme-title {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 13px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .scheme-title em {
+      font-style: normal;
+      font-size: 10px;
+      font-weight: 700;
+      line-height: 1;
+      padding: 3px 6px;
+      border-radius: 999px;
+      color: #fff;
+      background: var(--brand);
+    }
+
+    .scheme-desc {
+      font-size: 11.5px;
+      line-height: 1.6;
+      color: var(--muted);
+    }
+
+    .switches {
+      display: grid;
+      gap: 11px;
+    }
+
+    .switch {
+      position: relative;
+      display: grid;
+      grid-template-columns: 33px 1fr;
+      gap: 10px;
+      align-items: center;
+      cursor: pointer;
+    }
+
+    .switch input {
+      position: absolute;
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .switch-track {
+      position: relative;
+      width: 33px;
+      height: 19px;
+      border-radius: 999px;
+      background: var(--border-strong);
+      transition: background-color 0.16s ease;
+    }
+
+    .switch-track::after {
+      content: "";
+      position: absolute;
+      top: 2.5px;
+      left: 2.5px;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: #fff;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25);
+      transition: transform 0.16s ease;
+    }
+
+    .switch input:checked + .switch-track {
+      background: var(--brand);
+    }
+
+    .switch input:checked + .switch-track::after {
+      transform: translateX(14px);
+    }
+
+    .switch input:focus-visible + .switch-track {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+    }
+
+    .switch-copy {
+      display: grid;
+      gap: 1px;
+    }
+
+    .switch-title {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--text);
+    }
+
+    .switch-desc {
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.5;
+    }
+
+    .ghost-btn {
+      width: 100%;
+      margin-top: 15px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 7px;
+      padding: 9px 12px;
+      border: 1px solid var(--border-strong);
+      border-radius: 10px;
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: color 0.16s ease, border-color 0.16s ease, background-color 0.16s ease;
+    }
+
+    .ghost-btn svg { width: 12px; height: 12px; color: var(--brand); }
+
+    .ghost-btn:hover {
+      border-color: var(--brand);
+      color: var(--brand-deep);
+      background: var(--brand-soft);
+    }
+
+    .ghost-btn:focus-visible {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+    }
+
+    .ghost-btn:disabled {
+      opacity: 0.6;
+      cursor: wait;
+    }
+
+    .notes {
+      margin: 0;
+      padding: 0;
+      list-style: none;
+      display: grid;
+      gap: 9px;
+    }
+
+    .notes li {
+      position: relative;
+      padding-left: 13px;
+      font-size: 12px;
+      line-height: 1.68;
+      color: var(--text-secondary);
+    }
+
+    .notes li::before {
+      content: "";
+      position: absolute;
+      top: 8px;
+      left: 1px;
+      width: 4px;
+      height: 4px;
+      border-radius: 50%;
+      background: var(--brand);
+      opacity: 0.75;
+    }
+
+    .review-foot {
+      margin: 30px 0 0;
+      padding-top: 16px;
+      border-top: 1px solid var(--border);
+      font-size: 11px;
+      line-height: 1.65;
+      color: var(--muted);
+    }
+
+    /* ---------- 右侧场景 ---------- */
+    .stage { min-width: 0; }
+
+    .stage-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 0 3px 14px;
+    }
+
+    .stage-meta {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      gap: 6px 14px;
+      min-width: 0;
+    }
+
+    .stage-kicker {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--brand);
+      box-shadow: 0 0 0 3px var(--brand-soft);
+    }
+
+    .stage-hint {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+
+    .scheme-badge {
+      flex: none;
+      padding: 5px 12px;
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      background: var(--surface);
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      transition: background-color 0.16s ease, border-color 0.16s ease;
+    }
+
+    .canvas {
+      padding: clamp(16px, 2.8vw, 34px);
+      border: 1px solid var(--border);
+      border-radius: 24px;
+      background-color: var(--canvas);
+      background-image: radial-gradient(var(--dot) 1px, transparent 1px);
+      background-size: 20px 20px;
+      transition: background-color 0.2s ease, border-color 0.2s ease;
+    }
+
+    .chat-card {
+      max-width: 760px;
+      margin: 0 auto;
+      overflow: hidden;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      background: var(--surface);
+      box-shadow: var(--card-shadow);
+      transition: background-color 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .chat-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 17px 24px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .assistant {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .avatar {
+      flex: none;
+      width: 34px;
+      height: 34px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 11px;
+      background: linear-gradient(145deg, #3d8dff 0%, #0f5fd7 100%);
+      color: #fff;
+      font-size: 14px;
+      font-weight: 800;
+      box-shadow: 0 8px 18px -8px rgba(22, 119, 255, 0.65);
+    }
+
+    .assistant-copy {
+      display: grid;
+      gap: 1px;
+      min-width: 0;
+    }
+
+    .assistant-copy strong {
+      font-size: 13.5px;
+      font-weight: 700;
+      color: var(--text);
+    }
+
+    .assistant-copy span {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .chat-more {
+      flex: none;
+      font-size: 18px;
+      line-height: 1;
+      letter-spacing: 2px;
+      color: var(--muted);
+      user-select: none;
+    }
+
+    .chat-body {
+      padding: 22px 24px 14px;
+      font-size: 14px;
+      line-height: 1.82;
+      color: var(--text-secondary);
+    }
+
+    .chat-body p {
+      margin: 0 0 13px;
+    }
+
+    .chat-body strong {
+      color: var(--text);
+      font-weight: 700;
+    }
+
+    .chat-body code {
+      padding: 1px 6px;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-soft);
+      color: var(--brand-deep);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+    }
+
+    .rules {
+      margin: 2px 0 15px;
+      padding: 0;
+      list-style: none;
+      counter-reset: rule;
+      display: grid;
+      gap: 8px;
+    }
+
+    .rules li {
+      counter-increment: rule;
+      display: grid;
+      grid-template-columns: 20px minmax(0, 1fr);
+      gap: 9px;
+      align-items: start;
+      font-size: 13px;
+      line-height: 1.72;
+    }
+
+    .rules li::before {
+      content: counter(rule);
+      width: 20px;
+      height: 20px;
+      margin-top: 2px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      background: var(--surface-soft);
+      color: var(--muted);
+      font-size: 10.5px;
+      font-weight: 700;
+    }
+
+    /* ---------- 追问按钮（复刻现有 quick-action-btn 样式） ---------- */
+    .quick-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px 10px;
+      margin-top: 18px;
+    }
+
+    .quick-btn {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      margin: 0;
+      padding: 6px 16px;
+      border: 1px solid rgba(255, 255, 255, 0.15);
+      border-radius: 12px;
+      background: var(--brand);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 800;
+      line-height: 1.2;
+      box-shadow: 0 4px 14px -2px rgba(22, 119, 255, 0.3);
+      cursor: pointer;
+      -webkit-tap-highlight-color: transparent;
+      touch-action: manipulation;
+      transition: filter 0.2s ease, box-shadow 0.2s ease, transform 0.2s ease;
+    }
+
+    .quick-btn::before {
+      content: "⚡️";
+      margin-right: 6px;
+      font-size: 11px;
+      line-height: 1;
+    }
+
+    .quick-label {
+      display: block;
+      text-align: left;
+      line-height: 1.2;
+    }
+
+    @media (hover: hover) and (pointer: fine) {
+      .quick-btn:hover {
+        filter: brightness(1.05);
+        transform: translateY(-2px) scale(1.03);
+        box-shadow: 0 8px 20px -4px rgba(22, 119, 255, 0.45);
+      }
+    }
+
+    .quick-btn:active {
+      filter: brightness(0.96);
+      transform: scale(0.98);
+    }
+
+    .quick-btn:focus-visible {
+      outline: 2px solid var(--brand);
+      outline-offset: 3px;
+    }
+
+    .quick-btn.is-demo {
+      box-shadow: 0 0 0 3px rgba(22, 119, 255, 0.22), 0 8px 20px -4px rgba(22, 119, 255, 0.45);
+    }
+
+    /* 原型专用：限宽一行，模拟真实页面里文案显示不全的情况 */
+    .truncate-on .quick-label {
+      max-width: 160px;
+      overflow: hidden;
+      white-space: nowrap;
+      text-overflow: ellipsis;
+    }
+
+    .truncate-on .quick-btn {
+      max-width: 100%;
+    }
+
+    /* ---------- 消息操作栏 ---------- */
+    .msg-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 2px 2px;
+      margin-top: 18px;
+      padding-top: 6px;
+      color: var(--muted);
+      font-size: 11px;
+    }
+
+    .msg-time {
+      margin-right: 6px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .icon-action {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 25px;
+      height: 25px;
+      padding: 0;
+      border: 0;
+      border-radius: 7px;
+      background: transparent;
+      color: inherit;
+      cursor: default;
+    }
+
+    .icon-action svg {
+      width: 13px;
+      height: 13px;
+    }
+
+    .action-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 7px;
+      border-radius: 7px;
+      white-space: nowrap;
+    }
+
+    .action-item svg {
+      width: 12px;
+      height: 12px;
+      flex: none;
+    }
+
+    .action-item .chevron {
+      width: 9px;
+      height: 9px;
+      opacity: 0.75;
+    }
+
+    .action-gap {
+      width: 6px;
+    }
+
+    .stage-foot {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 24px;
+      margin-top: 14px;
+      padding: 0 4px;
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .stage-foot b {
+      color: var(--text-secondary);
+      font-weight: 700;
+    }
+
+    /* ---------- Tooltip ---------- */
+    .qt {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 9999;
+      width: max-content;
+      max-width: 340px;
+      visibility: hidden;
+      opacity: 0;
+      pointer-events: none;
+      text-align: left;
+      font-size: 12.5px;
+      font-weight: 400;
+      line-height: 1.6;
+      transition: opacity 0.13s ease, transform 0.16s cubic-bezier(0.2, 0.8, 0.2, 1), visibility 0s linear 0.16s;
+      will-change: transform, opacity;
+    }
+
+    .qt[data-placement="top"] {
+      transform: translateY(5px) scale(0.98);
+      transform-origin: center bottom;
+    }
+
+    .qt[data-placement="bottom"] {
+      transform: translateY(-5px) scale(0.98);
+      transform-origin: center top;
+    }
+
+    .qt[data-open="true"] {
+      visibility: visible;
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      transition-delay: 0s;
+    }
+
+    .qt-label {
+      margin: 0;
+    }
+
+    .qt-kicker {
+      display: block;
+      font-size: 10.5px;
+      font-weight: 600;
+      line-height: 1.4;
+      letter-spacing: 0.02em;
+    }
+
+    .qt-question {
+      margin: 3px 0 0;
+      font-size: 12px;
+      line-height: 1.6;
+    }
+
+    .qt-arrow {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      left: 50%;
+      transform: translateX(-50%) rotate(45deg);
+      pointer-events: none;
+    }
+
+    .qt[data-placement="top"] .qt-arrow {
+      bottom: -5.5px;
+      border-right: 1px solid var(--qt-arrow-border, transparent);
+      border-bottom: 1px solid var(--qt-arrow-border, transparent);
+    }
+
+    .qt[data-placement="bottom"] .qt-arrow {
+      top: -5.5px;
+      border-left: 1px solid var(--qt-arrow-border, transparent);
+      border-top: 1px solid var(--qt-arrow-border, transparent);
+    }
+
+    /* 方案 A：深色气泡 */
+    .qt--a {
+      padding: 11px 13px;
+      border: 1px solid var(--qt-a-border);
+      border-radius: 12px;
+      background: var(--qt-a-bg);
+      color: #f8fafc;
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 20px 46px -16px rgba(6, 12, 24, 0.6), 0 4px 12px rgba(6, 12, 24, 0.2);
+    }
+
+    .qt--a .qt-arrow {
+      background: var(--qt-a-bg);
+      --qt-arrow-border: var(--qt-a-border);
+    }
+
+    .qt--a .qt-label {
+      font-size: 13px;
+      font-weight: 650;
+      line-height: 1.55;
+      letter-spacing: 0.005em;
+      color: #ffffff;
+    }
+
+    .qt--a .qt-target {
+      margin-top: 9px;
+      padding-top: 8px;
+      border-top: 1px solid rgba(255, 255, 255, 0.1);
+    }
+
+    .qt--a .qt-kicker { color: rgba(181, 212, 255, 0.72); }
+    .qt--a .qt-question { color: rgba(226, 232, 240, 0.86); }
+
+    /* 方案 B：主题卡片 */
+    .qt--b {
+      padding: 12px 14px;
+      border: 1px solid var(--border-strong);
+      border-radius: 13px;
+      background: var(--surface);
+      color: var(--text);
+      box-shadow: 0 26px 60px -26px rgba(15, 23, 42, 0.34), 0 4px 12px rgba(15, 23, 42, 0.08);
+    }
+
+    .qt--b .qt-arrow {
+      background: var(--surface);
+      --qt-arrow-border: var(--border-strong);
+    }
+
+    .qt-head {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      margin-bottom: 7px;
+      font-size: 10.5px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      color: var(--text-secondary);
+    }
+
+    .qt-head svg {
+      width: 11px;
+      height: 11px;
+      color: var(--brand);
+    }
+
+    .qt--b .qt-label {
+      font-size: 13px;
+      font-weight: 650;
+      line-height: 1.55;
+      color: var(--text);
+    }
+
+    .qt--b .qt-target {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      background: var(--surface-soft);
+    }
+
+    .qt--b .qt-kicker { color: var(--brand-deep); }
+    .qt--b .qt-question { color: var(--text-secondary); }
+
+    /* 方案 C：轻提示 */
+    .qt--c {
+      max-width: 320px;
+      padding: 7px 11px;
+      border: 1px solid rgba(255, 255, 255, 0.1);
+      border-radius: 9px;
+      background: var(--qt-c-bg);
+      color: #fff;
+      box-shadow: 0 12px 30px -12px rgba(15, 23, 42, 0.45);
+    }
+
+    html[data-theme="dark"] .qt--c {
+      border-color: rgba(15, 23, 42, 0.1);
+      color: #0f172a;
+    }
+
+    .qt--c .qt-label {
+      font-size: 12.5px;
+      font-weight: 600;
+      line-height: 1.55;
+    }
+
+    /* ---------- Toast ---------- */
+    .toast {
+      position: fixed;
+      left: 50%;
+      bottom: 28px;
+      z-index: 10000;
+      max-width: min(520px, calc(100vw - 32px));
+      padding: 9px 14px;
+      border-radius: 10px;
+      background: var(--text);
+      color: var(--page);
+      box-shadow: 0 16px 40px -14px rgba(15, 23, 42, 0.5);
+      font-size: 12.5px;
+      line-height: 1.5;
+      opacity: 0;
+      transform: translate(-50%, 8px);
+      pointer-events: none;
+      transition: opacity 0.16s ease, transform 0.18s ease;
+    }
+
+    .toast.is-on {
+      opacity: 1;
+      transform: translate(-50%, 0);
+    }
+
+    /* ---------- 响应式 ---------- */
+    @media (max-width: 1080px) {
+      .layout {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 32px;
+        padding: 32px 22px 52px;
+      }
+
+      .review { position: static; }
+    }
+
+    @media (max-width: 640px) {
+      .layout { padding: 22px 14px 44px; }
+      .review h1 { font-size: 26px; }
+      .canvas { padding: 12px; border-radius: 18px; }
+      .chat-card { border-radius: 16px; }
+      .chat-head { padding: 14px 16px; }
+      .chat-body { padding: 17px 16px 12px; font-size: 13.5px; }
+      .stage-bar { flex-direction: column; align-items: flex-start; gap: 9px; }
+      .msg-actions { font-size: 11px; }
+      .truncate-on .quick-label { max-width: 148px; }
+    }
+
+    /* 触屏没有 hover：不模拟截断，按钮换行展示完整文案，点按仍直接发送 */
+    @media (hover: none), (pointer: coarse) {
+      .truncate-on .quick-label {
+        max-width: none;
+        overflow: visible;
+        white-space: normal;
+        text-overflow: clip;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.001ms !important;
+        scroll-behavior: auto !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="layout">
+    <aside class="review">
+      <span class="proto-mark"><span class="proto-dot" aria-hidden="true"></span>交互原型 · 2026-12-30</span>
+      <h1>让被截断的追问，<br />在悬停时读完整。</h1>
+      <p class="lead">追问按钮的空间有限。Tooltip 不只补全按钮上的文字；当按钮标签和真正发送的问题不一样时，也提前说明点击后会发生什么。</p>
+
+      <section class="block" aria-labelledby="schemeTitle">
+        <h2 id="schemeTitle">外观方案</h2>
+        <div class="schemes">
+          <label class="scheme">
+            <input type="radio" name="scheme" value="a" checked />
+            <span class="scheme-dot" aria-hidden="true"></span>
+            <span class="scheme-copy">
+              <span class="scheme-title">深色气泡 <em>推荐</em></span>
+              <span class="scheme-desc">对比强、带指向箭头；同时展示完整标签与实际发送内容。</span>
+            </span>
+          </label>
+          <label class="scheme">
+            <input type="radio" name="scheme" value="b" />
+            <span class="scheme-dot" aria-hidden="true"></span>
+            <span class="scheme-copy">
+              <span class="scheme-title">主题卡片</span>
+              <span class="scheme-desc">跟随浅色 / 深色界面，信息层级更丰富，适合承载较长说明。</span>
+            </span>
+          </label>
+          <label class="scheme">
+            <input type="radio" name="scheme" value="c" />
+            <span class="scheme-dot" aria-hidden="true"></span>
+            <span class="scheme-copy">
+              <span class="scheme-title">轻提示</span>
+              <span class="scheme-desc">只把按钮文案补全，最克制；不解释实际发送内容。</span>
+            </span>
+          </label>
+        </div>
+      </section>
+
+      <section class="block" aria-labelledby="settingTitle">
+        <h2 id="settingTitle">演示设置</h2>
+        <div class="switches">
+          <label class="switch">
+            <input type="checkbox" id="truncateToggle" checked />
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="switch-copy">
+              <span class="switch-title">模拟文案截断</span>
+              <span class="switch-desc">按钮限宽一行，超出显示省略号</span>
+            </span>
+          </label>
+          <label class="switch">
+            <input type="checkbox" id="themeToggle" />
+            <span class="switch-track" aria-hidden="true"></span>
+            <span class="switch-copy">
+              <span class="switch-title">深色界面</span>
+              <span class="switch-desc">检查气泡在暗色主题下的对比度</span>
+            </span>
+          </label>
+        </div>
+        <button type="button" class="ghost-btn" id="autoDemo">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5.5v13l11-6.5-11-6.5Z" /></svg>
+          自动演示一遍
+        </button>
+      </section>
+
+      <section class="block" aria-labelledby="ruleTitle">
+        <h2 id="ruleTitle">交互约定</h2>
+        <ul class="notes">
+          <li>悬停 180ms 出现；Tab 聚焦立即出现，Esc 关闭。</li>
+          <li>默认在按钮上方，空间不足自动翻到下方；水平方向夹在视口内。</li>
+          <li>宽度不超过 340px，文案完整换行，不做二次省略。</li>
+          <li>标签与实际发送内容不同时，补一行「点击后发送」。</li>
+          <li>触屏不依赖悬停：按钮完整换行展示，点按仍立即发送。</li>
+        </ul>
+      </section>
+
+      <p class="review-foot">按钮样式保持现状；气泡挂在 body 上，不受消息容器 overflow 裁切。本页仅用于评审，未改业务实现。</p>
+    </aside>
+
+    <section class="stage" aria-label="对话场景与 Tooltip 预览">
+      <div class="stage-bar">
+        <div class="stage-meta">
+          <span class="stage-kicker"><span class="live-dot" aria-hidden="true"></span>对话场景</span>
+          <span class="stage-hint">把鼠标移到蓝色追问按钮上，或按 Tab 聚焦</span>
+        </div>
+        <span class="scheme-badge" id="schemeBadge">方案 A · 深色气泡</span>
+      </div>
+
+      <div class="canvas">
+        <div class="chat-card truncate-on" id="chatCard">
+          <div class="chat-head">
+            <div class="assistant">
+              <span class="avatar" aria-hidden="true">N</span>
+              <span class="assistant-copy">
+                <strong>安全运营助手</strong>
+                <span>每日安全简报</span>
+              </span>
+            </div>
+            <span class="chat-more" aria-hidden="true">···</span>
+          </div>
+
+          <div class="chat-body">
+            <p>每日安全简报任务已经配置好：默认每天 <strong>08:30</strong> 汇总昨日 WAF 攻击日志与 SSH 登录异常，并推送到站内消息。</p>
+            <ol class="rules">
+              <li>简报结构固定 5 段：一句话结论 → SSH 登录 → WAF 日志 → 需关注（0–3 条） → 可回放 LogQL 1 条。</li>
+              <li>只推送有变化的内容；没有异常时写「当日无记录」。</li>
+            </ol>
+            <p>需要的话我可以现在手动跑一次（<code>run_task_manually</code>）验证简报效果，或者调整时间 / 渠道。</p>
+
+            <div class="quick-row" role="group" aria-label="AI 追问建议">
+              <button
+                type="button"
+                class="quick-btn"
+                data-label="现在手动跑一次验证简报效果"
+                data-target="现在手动跑一次验证简报效果"
+              ><span class="quick-label">现在手动跑一次验证简报效果</span></button>
+              <button
+                type="button"
+                class="quick-btn"
+                data-label="改成工作日才发"
+                data-target="把每日安全简报改到工作日（周一至周五）08:30 发送，周末不推送。"
+              ><span class="quick-label">改成工作日才发</span></button>
+              <button
+                type="button"
+                class="quick-btn"
+                data-label="加上钉钉飞书同步推送，保留站内消息和邮件，并压缩简报正文"
+                data-target="每日安全简报增加钉钉群机器人与飞书群机器人同步推送，保留现有站内消息和邮件通知，并把正文压缩到五段以内。"
+              ><span class="quick-label">加上钉钉飞书同步推送，保留站内消息和邮件，并压缩简报正文</span></button>
+            </div>
+
+            <div class="msg-actions" aria-label="消息操作栏（静态示意）">
+              <span class="msg-time">16:51</span>
+              <span class="icon-action" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="9" y="9" width="11" height="11" rx="2" /><path d="M5 15V6a2 2 0 0 1 2-2h9" /></svg>
+              </span>
+              <span class="icon-action" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 11a8 8 0 1 0-2.3 5.7" /><path d="M20 5v6h-6" /></svg>
+              </span>
+              <span class="icon-action" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M7 10v10H4V10h3Zm0 0 4-7a2 2 0 0 1 2 2l-1 5h6a2 2 0 0 1 2 2.2l-1 5.4A2 2 0 0 1 17 19H7" /></svg>
+              </span>
+              <span class="icon-action" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M17 14V4h3v10h-3Zm0 0-4 7a2 2 0 0 1-2-2l1-5H6a2 2 0 0 1-2-2.2l1-5.4A2 2 0 0 1 7 5h10" /></svg>
+              </span>
+              <span class="action-item">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" /></svg>
+                数据 / 文件
+                <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </span>
+              <span class="action-item">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M12 3 3 8v8l9 5 9-5V8l-9-5Z" /><path d="M3 8l9 5 9-5M12 13v8" /></svg>
+                用量 88.5K tok
+              </span>
+              <span class="action-item">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /></svg>
+                继续分析
+                <svg class="chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+              </span>
+              <span class="action-gap" aria-hidden="true"></span>
+              <span class="action-item">
+                <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.6" /><circle cx="12" cy="12" r="1.6" /><circle cx="19" cy="12" r="1.6" /></svg>
+                更多
+              </span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage-foot">
+        <span><b>180ms</b> 悬停延迟</span>
+        <span><b>≤ 340px</b> 气泡宽度</span>
+        <span><b>自动</b> 上下翻转</span>
+        <span><b>Tab / Esc</b> 键盘可用</span>
+      </div>
+    </section>
+  </div>
+
+  <div class="qt" id="quickTooltip" role="tooltip" aria-hidden="true"></div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script>
+    (() => {
+      const html = document.documentElement;
+      const tip = document.getElementById("quickTooltip");
+      const toast = document.getElementById("toast");
+      const chatCard = document.getElementById("chatCard");
+      const schemeBadge = document.getElementById("schemeBadge");
+      const autoBtn = document.getElementById("autoDemo");
+      const truncateToggle = document.getElementById("truncateToggle");
+      const themeToggle = document.getElementById("themeToggle");
+      const buttons = Array.from(document.querySelectorAll(".quick-btn"));
+      const schemeInputs = Array.from(document.querySelectorAll('input[name="scheme"]'));
+
+      const SHOW_DELAY = 180;
+      const HIDE_DELAY = 70;
+      const EDGE = 12;
+      const GAP = 10;
+      const SCHEME_META = {
+        a: "方案 A · 深色气泡",
+        b: "方案 B · 主题卡片",
+        c: "方案 C · 轻提示",
+      };
+      const SPARK_SVG =
+        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m12 3 1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z" /><path d="m19 16 .7 2.1L22 19l-2.3.9L19 22l-.7-2.1L16 19l2.3-.9L19 16Z" /></svg>';
+
+      let scheme = "a";
+      let active = null;
+      let showTimer = 0;
+      let hideTimer = 0;
+      let toastTimer = 0;
+      let demoRunning = false;
+
+      const escapeHtml = (value) =>
+        String(value)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;")
+          .replace(/'/g, "&#39;");
+
+      const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      function buildTooltip(btn) {
+        const label = (btn.dataset.label || btn.textContent || "").trim();
+        const target = (btn.dataset.target || "").trim();
+        const differs = Boolean(target) && target !== label;
+
+        let markup = "";
+        if (scheme === "b") {
+          markup += `<div class="qt-head">${SPARK_SVG}<span>AI 追问</span></div>`;
+        }
+        markup += `<p class="qt-label">${escapeHtml(label)}</p>`;
+        if (scheme !== "c" && differs) {
+          markup += `
+            <div class="qt-target">
+              <span class="qt-kicker">点击后发送</span>
+              <p class="qt-question">${escapeHtml(target)}</p>
+            </div>`;
+        }
+        if (scheme !== "c") {
+          markup += '<span class="qt-arrow" aria-hidden="true"></span>';
+        }
+
+        tip.className = `qt qt--${scheme}`;
+        tip.innerHTML = markup;
+      }
+
+      function positionTooltip() {
+        if (!active) return;
+        const rect = active.getBoundingClientRect();
+        if (
+          rect.bottom <= 0 ||
+          rect.top >= window.innerHeight ||
+          rect.right <= 0 ||
+          rect.left >= window.innerWidth
+        ) {
+          hideTooltip();
+          return;
+        }
+        const tw = tip.offsetWidth;
+        const th = tip.offsetHeight;
+
+        const spaceAbove = rect.top - EDGE;
+        const spaceBelow = window.innerHeight - rect.bottom - EDGE;
+        let placement = "top";
+        if (spaceAbove < th + GAP && (spaceBelow >= th + GAP || spaceBelow > spaceAbove)) {
+          placement = "bottom";
+        }
+
+        let left = rect.left + rect.width / 2 - tw / 2;
+        left = Math.max(EDGE, Math.min(left, Math.max(EDGE, window.innerWidth - EDGE - tw)));
+        const rawTop = placement === "top" ? rect.top - GAP - th : rect.bottom + GAP;
+        const top = Math.min(Math.max(rawTop, EDGE), Math.max(EDGE, window.innerHeight - EDGE - th));
+
+        tip.dataset.placement = placement;
+        tip.style.left = `${Math.round(left)}px`;
+        tip.style.top = `${Math.round(top)}px`;
+
+        const arrow = tip.querySelector(".qt-arrow");
+        if (arrow) {
+          const center = rect.left + rect.width / 2 - left;
+          const max = Math.max(16, tw - 16);
+          arrow.style.left = `${Math.round(Math.min(Math.max(center, 16), max))}px`;
+        }
+      }
+
+      function showTooltip(btn) {
+        if (!btn) return;
+        clearTimeout(hideTimer);
+        if (active && active !== btn) {
+          active.removeAttribute("aria-describedby");
+        }
+        active = btn;
+        buildTooltip(btn);
+        tip.dataset.open = "false";
+        tip.setAttribute("aria-hidden", "false");
+        positionTooltip();
+        if (active !== btn) return;
+        btn.setAttribute("aria-describedby", "quickTooltip");
+        // positionTooltip 读取了 offsetWidth / offsetHeight，已完成一次布局；
+        // 直接打开可避免个别环境 rAF 不推进时状态卡在待显示，过渡动画仍然生效。
+        tip.dataset.open = "true";
+      }
+
+      function hideTooltip() {
+        clearTimeout(hideTimer);
+        if (active) {
+          active.removeAttribute("aria-describedby");
+          active.classList.remove("is-demo");
+          active = null;
+        }
+        tip.dataset.open = "false";
+        tip.setAttribute("aria-hidden", "true");
+      }
+
+      function cancelPendingShow() {
+        clearTimeout(showTimer);
+        showTimer = 0;
+      }
+
+      function scheduleShow(btn) {
+        cancelPendingShow();
+        clearTimeout(hideTimer);
+        showTimer = window.setTimeout(() => {
+          showTimer = 0;
+          if (!demoRunning) showTooltip(btn);
+        }, SHOW_DELAY);
+      }
+
+      function scheduleHide() {
+        cancelPendingShow();
+        if (demoRunning) return;
+        clearTimeout(hideTimer);
+        hideTimer = window.setTimeout(hideTooltip, HIDE_DELAY);
+      }
+
+      function showToast(message) {
+        toast.textContent = message;
+        toast.classList.add("is-on");
+        clearTimeout(toastTimer);
+        toastTimer = window.setTimeout(() => toast.classList.remove("is-on"), 2400);
+      }
+
+      buttons.forEach((btn) => {
+        btn.addEventListener("pointerenter", (event) => {
+          if (event.pointerType !== "mouse" || demoRunning) return;
+          scheduleShow(btn);
+        });
+        btn.addEventListener("pointerleave", (event) => {
+          if (event.pointerType !== "mouse") return;
+          scheduleHide();
+        });
+        btn.addEventListener("pointerdown", () => {
+          cancelPendingShow();
+          hideTooltip();
+        });
+        btn.addEventListener("focus", () => {
+          if (demoRunning || !btn.matches(":focus-visible")) return;
+          cancelPendingShow();
+          clearTimeout(hideTimer);
+          showTooltip(btn);
+        });
+        btn.addEventListener("blur", () => {
+          if (!demoRunning) scheduleHide();
+        });
+        btn.addEventListener("click", (event) => {
+          event.preventDefault();
+          if (demoRunning) return;
+          hideTooltip();
+          const label = btn.dataset.label || "AI 追问";
+          showToast(`原型演示：已发送「${label}」`);
+        });
+      });
+
+      schemeInputs.forEach((input) => {
+        input.addEventListener("change", (event) => {
+          if (!event.target.checked) return;
+          scheme = event.target.value;
+          schemeBadge.textContent = SCHEME_META[scheme] || "";
+          if (active) {
+            buildTooltip(active);
+            positionTooltip();
+          }
+        });
+      });
+
+      truncateToggle.addEventListener("change", () => {
+        chatCard.classList.toggle("truncate-on", truncateToggle.checked);
+        if (active) requestAnimationFrame(positionTooltip);
+      });
+
+      themeToggle.addEventListener("change", () => {
+        html.dataset.theme = themeToggle.checked ? "dark" : "light";
+      });
+
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") {
+          cancelPendingShow();
+          hideTooltip();
+        }
+      });
+
+      window.addEventListener("scroll", () => {
+        if (active) positionTooltip();
+      }, true);
+
+      window.addEventListener("resize", () => {
+        if (active) positionTooltip();
+      });
+
+      async function runDemo() {
+        if (demoRunning) return;
+        demoRunning = true;
+        autoBtn.disabled = true;
+        const original = autoBtn.innerHTML;
+        autoBtn.textContent = "演示中…";
+        cancelPendingShow();
+        hideTooltip();
+        try {
+          for (const btn of buttons) {
+            if (!document.contains(btn)) break;
+            btn.classList.add("is-demo");
+            showTooltip(btn);
+            await sleep(1500);
+            hideTooltip();
+            btn.classList.remove("is-demo");
+            await sleep(360);
+          }
+        } finally {
+          demoRunning = false;
+          autoBtn.disabled = false;
+          autoBtn.innerHTML = original;
+          buttons.forEach((btn) => btn.classList.remove("is-demo"));
+          hideTooltip();
+        }
+      }
+
+      autoBtn.addEventListener("click", runDemo);
+    })();
+  </script>
+</body>
+</html>

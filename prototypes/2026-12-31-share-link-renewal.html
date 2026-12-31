@@ -1,0 +1,909 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分享链接 · 到期续期交互原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-hover: #4096ff;
+    --primary-deep: #0958d9;
+    --primary-soft: #edf5ff;
+    --primary-line: #c9e0ff;
+
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --line: #e4eaf2;
+    --line-soft: #f0f4f9;
+    --page: #f3f6fb;
+    --green: #0f8a5f;
+    --green-soft: #e9f8f1;
+    --amber: #a86205;
+    --amber-soft: #fff5df;
+    --red: #d92d20;
+    --red-soft: #fff1ef;
+
+    --shadow-sm: 0 2px 10px -6px rgba(15, 23, 42, .18), 0 1px 2px rgba(15, 23, 42, .04);
+    --shadow-phone: 0 44px 90px -38px rgba(15, 23, 42, .45), 0 16px 36px -22px rgba(15, 23, 42, .2);
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { min-height: 100%; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(900px 520px at 8% -8%, #e6f0ff 0%, rgba(230, 240, 255, 0) 62%),
+      radial-gradient(760px 460px at 100% 0%, #e8f6f2 0%, rgba(232, 246, 242, 0) 58%),
+      var(--page);
+    color: var(--ink);
+    font: 400 13.5px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid rgba(22, 119, 255, .7); outline-offset: 2px; }
+  svg { display: block; }
+
+  /* ==================== 顶部评审条 ==================== */
+  .reviewer-bar {
+    position: sticky; top: 0; z-index: 120;
+    min-height: 46px; padding: 7px 18px;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: #0d1729; color: #dbe5f4;
+    border-bottom: 1px solid rgba(255,255,255,.08);
+    font-size: 12px;
+  }
+  .reviewer-id { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .reviewer-id .mark {
+    width: 22px; height: 22px; border-radius: 7px;
+    display: grid; place-items: center;
+    background: rgba(22,119,255,.22); border: 1px solid rgba(96,165,250,.35); color: #93c5fd;
+  }
+  .reviewer-id b { color: #f8fafc; font-weight: 650; font-size: 12.5px; }
+  .reviewer-id span { color: #8fa2bd; }
+  .reviewer-note { color: #8fa2bd; font-size: 11.5px; }
+  .reviewer-spacer { flex: 1; }
+  .reviewer-btn {
+    display: inline-flex; align-items: center; gap: 6px;
+    border: 1px solid rgba(255,255,255,.16); background: rgba(255,255,255,.06);
+    color: #dbe7fa; padding: 6px 11px; border-radius: 8px;
+    font-size: 11.5px; font-weight: 600; white-space: nowrap;
+  }
+  .reviewer-btn:hover { background: rgba(255,255,255,.13); color: #fff; }
+
+  /* ==================== 舞台布局 ==================== */
+  .stage {
+    max-width: 1140px; margin: 0 auto;
+    padding: 34px 24px 46px;
+    display: flex; align-items: flex-start; justify-content: center; gap: 46px;
+  }
+  .phone-wrap { flex: none; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+  .phone-caption { font-size: 11px; color: #8b98a9; display: flex; align-items: center; gap: 6px; }
+  .phone-caption i { width: 5px; height: 5px; border-radius: 99px; background: #22c55e; display: inline-block; }
+
+  /* ==================== 手机内的分享抽屉 ==================== */
+  .phone {
+    position: relative; width: 418px; height: 824px;
+    display: flex; flex-direction: column; overflow: hidden;
+    background: #fff; border-radius: 28px;
+    border: 1px solid rgba(15,23,42,.08);
+    box-shadow: var(--shadow-phone);
+  }
+  .drawer-head {
+    display: flex; align-items: center; gap: 10px;
+    padding: 15px 16px 13px;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  .icon-btn {
+    width: 38px; height: 38px; flex: none;
+    display: grid; place-items: center;
+    border: 0; border-radius: 12px; background: #f3f5f8; color: #475569;
+  }
+  .icon-btn:hover { background: #eaeef4; }
+  .drawer-title { flex: 1; display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 700; color: var(--ink); }
+  .drawer-title svg { color: var(--primary); }
+
+  .top-tabs { display: flex; align-items: center; gap: 10px; padding: 14px 18px 0; }
+  .top-tab { font-size: 15px; font-weight: 700; color: #64748b; padding: 7px 14px; border-radius: 13px; }
+  .top-tab.active { color: var(--primary); background: #eef5ff; }
+
+  .view-pills {
+    display: inline-flex; gap: 4px; margin: 14px 16px 0; padding: 4px;
+    background: #f2f4f8; border-radius: 12px; align-self: flex-start;
+  }
+  .view-pill {
+    border: 0; background: transparent; color: #64748b;
+    padding: 7px 18px; border-radius: 9px; font-size: 12.5px; font-weight: 700;
+  }
+  .view-pill:hover { color: #334155; }
+  .view-pill.active { background: var(--primary); color: #fff; box-shadow: 0 5px 12px -6px rgba(22,119,255,.8); }
+
+  .share-list { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px 22px; scrollbar-width: thin; }
+  .share-list::-webkit-scrollbar { width: 6px; }
+  .share-list::-webkit-scrollbar-thumb { background: #dbe3ee; border-radius: 99px; }
+
+  .share-card {
+    position: relative; background: #fff;
+    border: 1px solid #edf1f6; border-radius: 16px;
+    padding: 13px 13px 12px;
+  }
+  .share-card + .share-card { margin-top: 9px; }
+  .share-card.inactive { border-style: dashed; border-color: #e1e8f1; }
+  .share-card.revoked { opacity: .72; }
+  .share-card.flash { animation: renew-flash 1.7s ease-out; }
+  @keyframes renew-flash {
+    0% { background: #eaf4ff; box-shadow: 0 0 0 0 rgba(22,119,255,.34); }
+    35% { background: #f4faff; }
+    100% { background: #fff; box-shadow: 0 0 0 11px rgba(22,119,255,0); }
+  }
+  .share-title {
+    margin: 0; font-size: 16px; font-weight: 700; line-height: 1.4;
+    color: #1e293b; overflow-wrap: anywhere;
+    display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .share-title.dead { color: #94a3b8; text-decoration: line-through; text-decoration-thickness: 1px; }
+
+  .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; font-size: 11.5px; color: #64748b; }
+  .chip { display: inline-flex; align-items: center; border-radius: 6px; padding: 2px 6px; font-size: 10.5px; font-weight: 700; line-height: 1.5; }
+  .chip.active { background: var(--green-soft); color: var(--green); }
+  .chip.expired { background: var(--amber-soft); color: var(--amber); }
+  .chip.revoked { background: #f1f4f8; color: #94a3b8; }
+  .meta-access { font-weight: 600; color: #54657d; }
+  .usage { color: #7c8a9d; }
+
+  .expiry-row { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+  .expiry-text { flex: 1; min-width: 0; font-size: 11.5px; line-height: 1.5; color: #8a97a8; }
+  .renew-chip {
+    flex: none; display: inline-flex; align-items: center; gap: 4px;
+    border: 1px solid var(--primary-line); background: #f3f9ff; color: var(--primary-deep);
+    border-radius: 999px; padding: 3px 9px 3px 8px;
+    font-size: 11px; font-weight: 700; line-height: 1.5;
+  }
+  .renew-chip:hover { background: #e7f2ff; border-color: #a8cdff; }
+  .renew-chip svg { width: 12px; height: 12px; }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+  .act {
+    border: 1px solid #e6ebf2; background: #fff; color: #475569;
+    padding: 6px 10px; border-radius: 9px; font-size: 11.5px; font-weight: 600; line-height: 1.4;
+  }
+  .act:hover:not(:disabled) { border-color: #cfdaea; background: #f8fafc; }
+  .act:disabled { opacity: .42; }
+  .act.danger { color: var(--red); border-color: #f9d4cf; background: #fff7f6; font-weight: 700; }
+  .act.danger:hover { background: #ffefed; }
+
+  .confirm-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    margin-top: 10px; padding: 7px 9px;
+    border: 1px solid #f9d4cf; background: #fff6f5; border-radius: 10px;
+  }
+  .confirm-text { font-size: 11px; font-weight: 700; color: var(--red); }
+  .confirm-actions { display: flex; gap: 6px; flex: none; }
+  .mini-btn {
+    border: 1px solid #e2e8f0; background: #fff; color: #64748b;
+    border-radius: 7px; padding: 3px 8px; font-size: 11px; font-weight: 600;
+  }
+  .mini-btn.solid { border-color: #f3b6ae; color: var(--red); font-weight: 700; }
+  .mini-btn:hover { background: #f8fafc; }
+
+  /* ==================== Toast ==================== */
+  .toast {
+    position: absolute; left: 50%; bottom: 26px; z-index: 90;
+    max-width: 86%; padding: 9px 15px;
+    border-radius: 999px; background: rgba(15,23,42,.94); color: #fff;
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+    overflow: hidden; text-overflow: ellipsis;
+    box-shadow: 0 16px 34px -14px rgba(15,23,42,.65);
+    opacity: 0; pointer-events: none; transform: translate(-50%, 10px);
+    transition: opacity .18s ease, transform .18s ease;
+  }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* ==================== 续期弹层 ==================== */
+  .sheet-backdrop {
+    position: absolute; inset: 0; z-index: 70;
+    display: flex; align-items: flex-end;
+    background: rgba(15,23,42,.36);
+    opacity: 0; pointer-events: none;
+    transition: opacity .2s ease;
+  }
+  .sheet-backdrop.open { opacity: 1; pointer-events: auto; }
+  .sheet {
+    width: 100%; max-height: 92%; overflow-y: auto;
+    background: #fff; border-radius: 22px 22px 0 0;
+    padding: 10px 16px 16px;
+    box-shadow: 0 -22px 50px -26px rgba(15,23,42,.5);
+    transform: translateY(100%);
+    transition: transform .26s cubic-bezier(.2,.82,.24,1);
+    scrollbar-width: thin;
+  }
+  .sheet-backdrop.open .sheet { transform: translateY(0); }
+  .grabber { width: 34px; height: 4px; margin: 0 auto 12px; border-radius: 99px; background: #e2e8f0; }
+  .sheet-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .sheet-title { margin: 0; font-size: 16px; font-weight: 700; color: var(--ink); }
+  .sheet-sub {
+    margin: 3px 0 0; font-size: 12px; line-height: 1.5; color: #64748b;
+    display: -webkit-box; -webkit-line-clamp: 1; -webkit-box-orient: vertical; overflow: hidden;
+  }
+  .sheet-close {
+    flex: none; width: 30px; height: 30px; display: grid; place-items: center;
+    border: 0; border-radius: 10px; background: #f3f5f8; color: #64748b;
+  }
+  .sheet-close:hover { background: #eaeef4; }
+
+  .current-box {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-top: 14px; padding: 10px 12px;
+    background: #f7f9fc; border: 1px solid #eef2f7; border-radius: 12px;
+  }
+  .current-k { font-size: 11px; font-weight: 600; color: #8a97a8; }
+  .current-v { margin-top: 2px; font-size: 12.5px; font-weight: 700; color: #334155; }
+  .current-v.expired { color: var(--amber); }
+
+  .field-label { margin: 15px 0 7px; font-size: 11.5px; font-weight: 700; color: #475569; }
+  .opt-row { display: flex; flex-wrap: wrap; gap: 7px; }
+  .opt {
+    border: 1px solid #e3e9f1; background: #fff; color: #475569;
+    border-radius: 10px; padding: 7px 13px; font-size: 12px; font-weight: 600;
+  }
+  .opt:hover { border-color: #c4d6ee; background: #f9fbff; }
+  .opt.active { border-color: var(--primary); background: var(--primary-soft); color: var(--primary-deep); font-weight: 700; box-shadow: inset 0 0 0 1px var(--primary); }
+
+  .custom-row { display: flex; gap: 8px; margin-top: 8px; }
+  .input, .select {
+    height: 36px; border: 1px solid #dbe3ee; border-radius: 10px; background: #fff;
+    padding: 0 10px; font-size: 12.5px; font-weight: 600; color: #334155;
+  }
+  .input { flex: 1; min-width: 0; }
+  .input:focus, .select:focus { border-color: var(--primary); outline: none; box-shadow: 0 0 0 3px rgba(22,119,255,.12); }
+  .select { flex: none; width: 84px; }
+
+  .preview {
+    margin-top: 14px; padding: 11px 12px;
+    border: 1px solid #d6e7ff; border-radius: 14px;
+    background: linear-gradient(180deg, #f8fbff, #f1f7ff);
+  }
+  .preview.invalid { border-color: #f9d4cf; background: #fff8f7; }
+  .preview-label { font-size: 10.5px; font-weight: 700; letter-spacing: .04em; color: #5b7cab; }
+  .preview-row { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; margin-top: 5px; }
+  .preview-old { font-size: 12.5px; font-weight: 600; color: #8aa0bd; text-decoration: line-through; }
+  .preview-arrow { color: #8fb3e6; font-weight: 700; }
+  .preview-new { font-size: 14px; font-weight: 700; color: var(--primary-deep); }
+  .preview-note { margin-top: 5px; font-size: 11px; line-height: 1.55; color: #7b8fa8; }
+  .preview-error { font-size: 11.5px; font-weight: 600; color: var(--red); }
+
+  .tips { display: grid; gap: 6px; margin-top: 11px; }
+  .tip { display: flex; align-items: flex-start; gap: 6px; font-size: 11px; line-height: 1.5; color: #7b8797; }
+  .tip svg { flex: none; margin-top: 2px; color: #16a36a; }
+
+  .sheet-foot { display: flex; gap: 9px; margin-top: 15px; }
+  .btn-ghost {
+    flex: 1; border: 1px solid #e2e8f0; background: #fff; color: #475569;
+    border-radius: 12px; padding: 11px; font-size: 13px; font-weight: 600;
+  }
+  .btn-ghost:hover { background: #f8fafc; }
+  .btn-primary {
+    flex: 1.7; border: 0; border-radius: 12px; padding: 11px;
+    background: var(--primary); color: #fff; font-size: 13px; font-weight: 700;
+    box-shadow: 0 10px 20px -10px rgba(22,119,255,.9);
+  }
+  .btn-primary:hover { background: var(--primary-hover); }
+  .btn-primary:disabled { opacity: .42; box-shadow: none; }
+
+  /* ==================== 右侧说明 ==================== */
+  .notes { flex: 1; min-width: 0; max-width: 560px; padding-top: 4px; }
+  .eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .14em; color: var(--primary); }
+  .notes h1 { margin: 8px 0 8px; font-size: 27px; line-height: 1.32; font-weight: 750; letter-spacing: -.01em; }
+  .lead { margin: 0; font-size: 13px; line-height: 1.75; color: #5d6d83; }
+  .verdict {
+    display: flex; align-items: center; gap: 11px;
+    margin-top: 18px; padding: 12px 14px;
+    background: #fff; border: 1px solid #e3ebf4; border-radius: 14px; box-shadow: var(--shadow-sm);
+  }
+  .verdict-badge {
+    flex: none; display: inline-flex; align-items: center; gap: 5px;
+    padding: 4px 9px; border-radius: 8px; background: var(--green-soft); color: var(--green);
+    font-size: 11px; font-weight: 800; white-space: nowrap;
+  }
+  .verdict-text { font-size: 12.5px; font-weight: 600; color: #334155; line-height: 1.5; }
+
+  .panel {
+    margin-top: 13px; padding: 15px 16px;
+    background: #fff; border: 1px solid #e3ebf4; border-radius: 16px; box-shadow: var(--shadow-sm);
+  }
+  .panel-title { display: flex; align-items: center; gap: 8px; margin-bottom: 11px; font-size: 12px; font-weight: 750; color: #334155; }
+  .panel-title .mark { width: 24px; height: 24px; display: grid; place-items: center; border-radius: 8px; background: var(--primary-soft); color: var(--primary); }
+  .rules { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; }
+  .rule { display: flex; align-items: flex-start; gap: 10px; }
+  .rule-num { flex: none; width: 19px; height: 19px; margin-top: 1px; display: grid; place-items: center; border-radius: 99px; background: #f1f5fb; color: #58708f; font-size: 10.5px; font-weight: 700; }
+  .rule b { display: block; font-size: 12.5px; font-weight: 700; color: #334155; }
+  .rule span { display: block; margin-top: 1px; font-size: 11.5px; line-height: 1.6; color: #6b7a8e; }
+
+  .changes { display: grid; }
+  .change { display: flex; align-items: flex-start; gap: 9px; padding: 8px 0; border-top: 1px dashed #edf1f6; }
+  .change:first-child { padding-top: 0; border-top: 0; }
+  .change:last-child { padding-bottom: 0; }
+  .tag { flex: none; width: 44px; padding: 2px 0; border-radius: 6px; background: #f1f5f9; color: #64748b; text-align: center; font-size: 10.5px; font-weight: 700; }
+  .change p { margin: 0; font-size: 11.5px; line-height: 1.6; color: #6b7a8e; }
+  .change p b { color: #334155; font-weight: 700; }
+
+  .decisions { display: grid; gap: 10px; }
+  .decision { padding: 10px 12px; border-radius: 11px; background: #f8fafd; border: 1px solid #eef3f9; }
+  .decision b { display: block; font-size: 12px; font-weight: 700; color: #334155; }
+  .decision span { display: block; margin-top: 2px; font-size: 11.5px; line-height: 1.6; color: #6b7a8e; }
+  .decision em { font-style: normal; font-weight: 700; color: var(--primary-deep); }
+  .notes-foot { margin-top: 14px; font-size: 11px; line-height: 1.6; color: #93a0b1; }
+
+  @media (max-width: 960px) {
+    .stage { flex-direction: column; align-items: center; gap: 30px; padding: 22px 14px 36px; }
+    .notes { max-width: 418px; width: 100%; padding-top: 0; }
+    .notes h1 { font-size: 23px; }
+    .reviewer-note { display: none; }
+  }
+  @media (max-width: 440px) {
+    .phone { width: 100%; height: 780px; border-radius: 22px; }
+    .phone-wrap { width: 100%; }
+  }
+</style>
+</head>
+<body>
+
+<header class="reviewer-bar">
+  <span class="reviewer-id">
+    <span class="mark" aria-hidden="true">
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/><path d="M12 7v5l3 2"/></svg>
+    </span>
+    <b>分享续期</b><span>交互原型 · 会话链接 / 文件链接</span>
+  </span>
+  <span class="reviewer-note">有效期到了不用重发链接，在「我分享的」里直接延长。</span>
+  <span class="reviewer-spacer"></span>
+  <button class="reviewer-btn" id="resetBtn" type="button">
+    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+    重新演示
+  </button>
+</header>
+
+<main class="stage">
+  <div class="phone-wrap">
+    <div class="phone" id="phone">
+      <div class="drawer-head">
+        <button class="icon-btn" id="closeBtn" type="button" aria-label="关闭（原型）">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+        </button>
+        <div class="drawer-title">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          会话历史
+        </div>
+        <button class="icon-btn" id="refreshBtn" type="button" aria-label="刷新列表">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v5h5"/><path d="M4 13a8 8 0 0 0 14.9 3M20 20v-5h-5"/></svg>
+        </button>
+      </div>
+
+      <div class="top-tabs" aria-label="分享分类">
+        <span class="top-tab">会话历史</span>
+        <span class="top-tab active">我分享的</span>
+      </div>
+
+      <div class="view-pills" id="viewPills" role="tablist" aria-label="链接类型">
+        <button class="view-pill" data-view="conversation" role="tab" aria-selected="false" type="button">会话链接</button>
+        <button class="view-pill active" data-view="file" role="tab" aria-selected="true" type="button">文件链接</button>
+      </div>
+
+      <div class="share-list" id="shareList" aria-live="polite"></div>
+
+      <div class="sheet-backdrop" id="sheetBackdrop" aria-hidden="true">
+        <section class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle"></section>
+      </div>
+
+      <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    </div>
+    <div class="phone-caption"><i></i> 时间以打开页面时刻为基准，可直接点击「续期」体验</div>
+  </div>
+
+  <aside class="notes">
+    <div class="eyebrow">SHARE RENEWAL · 建议方案</div>
+    <h1>到期前点一下续期，<br>链接和密码都保持不变。</h1>
+    <p class="lead">不用重新创建分享，也不用通知访客换地址。在「我分享的」列表里点「续期」，选一个延长时长，确认后新到期时间立刻生效。</p>
+
+    <div class="verdict">
+      <span class="verdict-badge">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>
+        改动不大
+      </span>
+      <span class="verdict-text">不加表、不加迁移，链接地址和密码都不变；后端补两个接口，前端补一个弹层。</span>
+    </div>
+
+    <section class="panel">
+      <div class="panel-title">
+        <span class="mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></span>
+        建议规则（原型按这套做）
+      </div>
+      <ol class="rules">
+        <li class="rule">
+          <span class="rule-num">1</span>
+          <div><b>谁能续：限时的都能续，作废的不能</b><span>生效中和已过期（未作废）的链接显示「续期」；永久有效、已作废不显示入口。已过期链接续期后直接恢复访问。</span></div>
+        </li>
+        <li class="rule">
+          <span class="rule-num">2</span>
+          <div><b>怎么算：只往后延，不吞掉剩余时间</b><span>生效中在原到期时间上顺延；已过期从续期当下起算。新到期时间只会比原来更晚，不会因为续了 1 小时反而缩短。</span></div>
+        </li>
+        <li class="rule">
+          <span class="rule-num">3</span>
+          <div><b>续完：同一链接、同一密码、同一份内容</b><span>复用原来的 share_id、访问密码和快照，只更新到期时间。不会生成新链接，也不需要重新发给访客。</span></div>
+        </li>
+      </ol>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title">
+        <span class="mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg></span>
+        实现上要动哪里
+      </div>
+      <div class="changes">
+        <div class="change"><span class="tag">数据</span><p><b>不加字段：</b>续期只更新现有 expires_at；你现在看到的「生效中 / 已过期」就是按它实时算的。</p></div>
+        <div class="change"><span class="tag">后端</span><p><b>会话、文件各加一个 renew：</b>校验本人归属、拒绝已作废、要求新到期时间晚于当前（或转为永久）。</p></div>
+        <div class="change"><span class="tag">前端</span><p><b>两套列表共用一个弹层：</b>入口放在到期文案右侧，弹层里选时长、预览新到期时间，确认后卡片就地更新。</p></div>
+        <div class="change"><span class="tag">访客</span><p><b>访问规则不用变：</b>访问令牌仍按「分享到期时间」封顶；已过期链接续期后即可重新进入，已达成的浏览记录继续保留。</p></div>
+        <div class="change"><span class="tag">测试</span><p><b>定向补用例：</b>续期归属、作废拒绝续期、已过期恢复、顺延不缩短、永久转换，以及前端到期时间换算。</p></div>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-title">
+        <span class="mark"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l9 4.5v6c0 4.4-3.4 7.4-9 8.5-5.6-1.1-9-4.1-9-8.5v-6L12 3z"/><path d="M9.5 12l1.8 1.8 3.5-3.6"/></svg></span>
+        两个点你可以拍板
+      </div>
+      <div class="decisions">
+        <div class="decision"><b>过期之后还要不要允许续？</b><span>原型默认 <em>允许</em>（未作废就能续），这也是用户最常遇到「啊，过期了」的场景。如果安全上不想让过期链接复活，可以收紧成只有生效中能续。</span></div>
+        <div class="decision"><b>第一版要不要「转为永久」？</b><span>原型放在选项里，因为它和现有有效期选项天然复用。想保守一点，第一版只做按小时 / 天顺延，永久入口留到下一轮。</span></div>
+      </div>
+    </section>
+
+    <p class="notes-foot">说明：这是交互原型，不会写入任何真实分享，也不会真的复制到剪贴板。页面里的日期均相对当前时间生成，点右上角「重新演示」可恢复初始状态。</p>
+  </aside>
+</main>
+
+<script>
+(function () {
+  var DAY = 24 * 60 * 60 * 1000;
+  var HOUR = 60 * 60 * 1000;
+  var ICON_CLOCK = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>';
+  var ICON_CHECK = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6L9 17l-5-5"/></svg>';
+
+  var listEl = document.getElementById('shareList');
+  var pillsEl = document.getElementById('viewPills');
+  var backdropEl = document.getElementById('sheetBackdrop');
+  var sheetEl = document.getElementById('sheet');
+  var toastEl = document.getElementById('toast');
+  var toastTimer = null;
+
+  function buildInitial() {
+    var now = Date.now();
+    return {
+      file: [
+        { id: 'f1', kind: 'file', title: '2027元旦贺卡.pptx', access: 'secret', secret: 'k7m2p9qx', views: 0, downloads: 0, createdAt: now - 18 * 60 * 1000, expiresAt: now + 6 * DAY + 23 * HOUR, revokedAt: null },
+        { id: 'f2', kind: 'file', title: '项目周报-第52周.pdf', access: 'public', secret: null, views: 12, downloads: 3, createdAt: now - 2 * DAY, expiresAt: now + 5 * HOUR + 20 * 60 * 1000, revokedAt: null },
+        { id: 'f3', kind: 'file', title: '需求讨论纪要.docx', access: 'secret', secret: 'r4t8w2nc', views: 4, downloads: 1, createdAt: now - 8 * DAY, expiresAt: now - 5 * HOUR, revokedAt: null },
+        { id: 'f4', kind: 'file', title: '团队素材包.zip', access: 'public', secret: null, views: 21, downloads: 7, createdAt: now - 12 * DAY, expiresAt: null, revokedAt: null },
+        { id: 'f5', kind: 'file', title: '旧版报价单.xlsx', access: 'secret', secret: 'h6j3b5vz', views: 2, downloads: 0, createdAt: now - 9 * DAY, expiresAt: now - 2 * DAY, revokedAt: now - 1 * DAY }
+      ],
+      conversation: [
+        { id: 'c1', kind: 'conversation', title: '2027 年元旦营销活动策划', access: 'secret', secret: 'd3f6g8ka', views: 3, downloads: 0, createdAt: now - 4 * DAY, expiresAt: now + 2 * DAY + 2 * HOUR, revokedAt: null },
+        { id: 'c2', kind: 'conversation', title: 'AgentScope 工具调用排查', access: 'public', secret: null, views: 9, downloads: 0, createdAt: now - 8 * DAY, expiresAt: now - 1 * DAY - 3 * HOUR, revokedAt: null },
+        { id: 'c3', kind: 'conversation', title: '周会纪要整理', access: 'secret', secret: 'n8q2s5uy', views: 1, downloads: 0, createdAt: now - 15 * DAY, expiresAt: null, revokedAt: null },
+        { id: 'c4', kind: 'conversation', title: '测试环境接入讨论', access: 'public', secret: null, views: 6, downloads: 0, createdAt: now - 20 * DAY, expiresAt: now - 6 * DAY, revokedAt: now - 5 * DAY }
+      ]
+    };
+  }
+
+  var state = {
+    view: 'file',
+    shares: buildInitial(),
+    modal: null,
+    confirming: '',
+    flashId: '',
+    flashTimer: null
+  };
+
+  function pad(n) { return String(n).padStart(2, '0'); }
+  function fmtShort(ms) {
+    var d = new Date(ms);
+    return pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function fmtFull(ms) {
+    if (ms === null) return '永久有效';
+    var d = new Date(ms);
+    return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()) + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (ch) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch];
+    });
+  }
+  function statusOf(share) {
+    if (share.revokedAt) return 'revoked';
+    if (share.expiresAt !== null && share.expiresAt <= Date.now()) return 'expired';
+    return 'active';
+  }
+  function remainingText(ms) {
+    var diff = ms - Date.now();
+    if (diff <= 0) return '已过期';
+    var minutes = Math.floor(diff / 60000);
+    if (minutes < 60) return Math.max(1, minutes) + ' 分钟后过期';
+    var hours = Math.floor(minutes / 60);
+    if (hours < 24) return hours + ' 小时后过期';
+    return Math.floor(hours / 24) + ' 天后过期';
+  }
+  function statusLabel(status) {
+    if (status === 'revoked') return '已作废';
+    if (status === 'expired') return '已过期';
+    return '生效中';
+  }
+  function expiryLine(share, status) {
+    if (status === 'revoked') return fmtShort(share.revokedAt) + ' 作废';
+    var created = fmtShort(share.createdAt) + ' 创建';
+    if (share.expiresAt === null) return '永久有效 · ' + created;
+    if (status === 'expired') return fmtShort(share.expiresAt) + ' 已过期 · ' + created;
+    return remainingText(share.expiresAt) + ' · ' + created;
+  }
+  function findShare(id) {
+    var rows = state.shares[state.view] || [];
+    for (var i = 0; i < rows.length; i += 1) {
+      if (rows[i].id === id) return rows[i];
+    }
+    return null;
+  }
+
+  function actionsHtml(share, status) {
+    var locked = status !== 'active' ? ' disabled' : '';
+    var html = '<div class="actions">';
+    html += '<button class="act" type="button" data-action="copy-share" data-id="' + share.id + '"' + locked + '>复制分享信息</button>';
+    if (share.access === 'secret') {
+      html += '<button class="act" type="button" data-action="copy-secret" data-id="' + share.id + '"' + locked + '>复制密码</button>';
+    }
+    if (status === 'active') {
+      html += '<button class="act danger" type="button" data-action="revoke" data-id="' + share.id + '">作废</button>';
+    }
+    html += '</div>';
+    return html;
+  }
+
+  function confirmHtml(share) {
+    return '<div class="confirm-bar">' +
+      '<span class="confirm-text">作废后链接立即失效，且不能续期</span>' +
+      '<span class="confirm-actions">' +
+        '<button class="mini-btn" type="button" data-action="cancel-revoke" data-id="' + share.id + '">取消</button>' +
+        '<button class="mini-btn solid" type="button" data-action="confirm-revoke" data-id="' + share.id + '">确认作废</button>' +
+      '</span>' +
+    '</div>';
+  }
+
+  function cardHtml(share) {
+    var status = statusOf(share);
+    var dead = status !== 'active';
+    var classes = 'share-card' + (dead ? ' inactive' : '') + (status === 'revoked' ? ' revoked' : '') + (state.flashId === share.id ? ' flash' : '');
+    var usage = share.kind === 'file'
+      ? '· 浏览 ' + share.views + ' · 下载 ' + share.downloads
+      : '· 已打开 ' + share.views + ' 次';
+    var canRenew = share.expiresAt !== null && status !== 'revoked';
+    return '<article class="' + classes + '">' +
+      '<p class="share-title' + (dead ? ' dead' : '') + '">' + esc(share.title) + '</p>' +
+      '<div class="meta">' +
+        '<span class="chip ' + status + '">' + statusLabel(status) + '</span>' +
+        '<span class="meta-access">' + (share.access === 'secret' ? '🔑 密钥' : '🌐 公开') + '</span>' +
+        '<span class="usage">' + usage + '</span>' +
+      '</div>' +
+      '<div class="expiry-row">' +
+        '<span class="expiry-text">' + esc(expiryLine(share, status)) + '</span>' +
+        (canRenew ? '<button class="renew-chip" type="button" data-action="renew" data-id="' + share.id + '" aria-label="续期 ' + esc(share.title) + '">' + ICON_CLOCK + '续期</button>' : '') +
+      '</div>' +
+      (state.confirming === share.id ? confirmHtml(share) : actionsHtml(share, status)) +
+    '</article>';
+  }
+
+  function renderList() {
+    var rows = state.shares[state.view] || [];
+    listEl.innerHTML = rows.map(cardHtml).join('');
+    var pills = pillsEl.querySelectorAll('.view-pill');
+    for (var i = 0; i < pills.length; i += 1) {
+      var active = pills[i].getAttribute('data-view') === state.view;
+      pills[i].classList.toggle('active', active);
+      pills[i].setAttribute('aria-selected', active ? 'true' : 'false');
+    }
+  }
+
+  function showToast(message) {
+    toastEl.textContent = message;
+    toastEl.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { toastEl.classList.remove('show'); }, 2300);
+  }
+
+  function copyText(text, message) {
+    var done = function () { showToast(message); };
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, done);
+        return;
+      }
+    } catch (error) { /* 原型在 file:// 下可能没有剪贴板权限，直接给反馈 */ }
+    done();
+  }
+
+  /* ==================== 续期弹层 ==================== */
+  function durationMs(modal) {
+    if (modal.choice === '1d') return DAY;
+    if (modal.choice === '7d') return 7 * DAY;
+    if (modal.choice === '30d') return 30 * DAY;
+    var value = Number(modal.customValue);
+    if (!isFinite(value) || value <= 0 || Math.floor(value) !== value) return null;
+    return value * (modal.customUnit === 'hour' ? HOUR : DAY);
+  }
+  function durationLabel(modal) {
+    if (modal.choice === '1d') return '1 天';
+    if (modal.choice === '7d') return '7 天';
+    if (modal.choice === '30d') return '30 天';
+    return String(modal.customValue) + (modal.customUnit === 'hour' ? ' 小时' : ' 天');
+  }
+  function computeNew(modal, share) {
+    if (modal.choice === 'permanent') return { ok: true, at: null };
+    var ms = durationMs(modal);
+    if (ms === null) return { ok: false, error: '请输入大于 0 的整数' };
+    var base = Math.max(Date.now(), share.expiresAt === null ? 0 : share.expiresAt);
+    return { ok: true, at: base + ms };
+  }
+  function previewHtml(modal, share) {
+    var result = computeNew(modal, share);
+    if (!result.ok) {
+      return '<div class="preview invalid"><div class="preview-label">续期后</div><div class="preview-error">' + result.error + '</div></div>';
+    }
+    if (result.at === null) {
+      return '<div class="preview">' +
+        '<div class="preview-label">续期后</div>' +
+        '<div class="preview-row"><span class="preview-old">' + fmtFull(share.expiresAt) + '</span><span class="preview-arrow">→</span><span class="preview-new">永久有效</span></div>' +
+        '<div class="preview-note">此链接将不再自动过期，之后仍可随时作废。</div>' +
+      '</div>';
+    }
+    var expired = statusOf(share) === 'expired';
+    var note = expired
+      ? '链接当前已过期，从当前时间起顺延 ' + durationLabel(modal) + '，确认后立即恢复访问。'
+      : '在原到期时间基础上顺延 ' + durationLabel(modal) + '，不吞掉剩余有效期。';
+    return '<div class="preview">' +
+      '<div class="preview-label">续期后</div>' +
+      '<div class="preview-row"><span class="preview-old">' + fmtFull(share.expiresAt) + '</span><span class="preview-arrow">→</span><span class="preview-new">' + fmtFull(result.at) + '</span></div>' +
+      '<div class="preview-note">' + note + '</div>' +
+    '</div>';
+  }
+
+  function optionHtml(value, label) {
+    var active = state.modal.choice === value;
+    return '<button class="opt' + (active ? ' active' : '') + '" type="button" role="radio" aria-checked="' + (active ? 'true' : 'false') + '" data-modal-action="choice" data-value="' + value + '">' + label + '</button>';
+  }
+
+  function renderModal() {
+    var modal = state.modal;
+    if (!modal) {
+      backdropEl.classList.remove('open');
+      backdropEl.setAttribute('aria-hidden', 'true');
+      sheetEl.innerHTML = '';
+      return;
+    }
+    var share = findShare(modal.id);
+    if (!share) { state.modal = null; renderModal(); return; }
+    var status = statusOf(share);
+    var typeLabel = share.kind === 'file' ? '文件链接' : '会话链接';
+    var result = computeNew(modal, share);
+    var customVisible = modal.choice === 'custom';
+    var currentText = share.expiresAt === null
+      ? '永久有效'
+      : fmtFull(share.expiresAt) + (status === 'expired' ? ' · 已过期' : ' · ' + remainingText(share.expiresAt));
+
+    sheetEl.innerHTML =
+      '<div class="grabber"></div>' +
+      '<div class="sheet-head">' +
+        '<div><h2 class="sheet-title" id="sheetTitle">续期分享</h2><p class="sheet-sub">' + typeLabel + ' · ' + esc(share.title) + '</p></div>' +
+        '<button class="sheet-close" type="button" data-modal-action="close" aria-label="关闭">' +
+          '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>' +
+        '</button>' +
+      '</div>' +
+      '<div class="current-box"><div><div class="current-k">当前到期</div><div class="current-v' + (status === 'expired' ? ' expired' : '') + '">' + esc(currentText) + '</div></div></div>' +
+      '<div class="field-label">延长多久</div>' +
+      '<div class="opt-row" role="radiogroup" aria-label="延长时长">' +
+        optionHtml('1d', '1 天') + optionHtml('7d', '7 天') + optionHtml('30d', '30 天') + optionHtml('custom', '自定义') + optionHtml('permanent', '转为永久') +
+      '</div>' +
+      (customVisible
+        ? '<div class="custom-row"><input class="input" id="customValue" type="number" min="1" step="1" inputmode="numeric" value="' + esc(modal.customValue) + '" aria-label="自定义时长"><select class="select" id="customUnit" aria-label="自定义单位"><option value="hour"' + (modal.customUnit === 'hour' ? ' selected' : '') + '>小时</option><option value="day"' + (modal.customUnit === 'day' ? ' selected' : '') + '>天</option></select></div>'
+        : '') +
+      previewHtml(modal, share) +
+      '<div class="tips">' +
+        '<div class="tip">' + ICON_CHECK + '<span>链接地址和访问密码都不变，不用重新发给访客。</span></div>' +
+        (status === 'expired' ? '<div class="tip">' + ICON_CHECK + '<span>已过期的链接续期成功后立即恢复访问。</span></div>' : '') +
+      '</div>' +
+      '<div class="sheet-foot">' +
+        '<button class="btn-ghost" type="button" data-modal-action="close">取消</button>' +
+        '<button class="btn-primary" id="confirmRenew" type="button" data-modal-action="confirm"' + (result.ok ? '' : ' disabled') + '>确认续期</button>' +
+      '</div>';
+    backdropEl.classList.add('open');
+    backdropEl.setAttribute('aria-hidden', 'false');
+  }
+
+  function refreshPreviewOnly() {
+    var modal = state.modal;
+    if (!modal || !modal.id) return;
+    var share = findShare(modal.id);
+    if (!share) return;
+    var preview = sheetEl.querySelector('.preview');
+    if (preview) preview.outerHTML = previewHtml(modal, share);
+    var confirmBtn = document.getElementById('confirmRenew');
+    if (confirmBtn) confirmBtn.disabled = !computeNew(modal, share).ok;
+  }
+
+  function openRenew(id) {
+    var share = findShare(id);
+    if (!share || share.expiresAt === null || share.revokedAt) return;
+    state.confirming = '';
+    state.modal = { id: share.id, choice: '7d', customValue: 7, customUnit: 'day' };
+    renderList();
+    renderModal();
+  }
+
+  function closeModal() {
+    state.modal = null;
+    renderModal();
+  }
+
+  function confirmRenew() {
+    var modal = state.modal;
+    if (!modal) return;
+    var share = findShare(modal.id);
+    if (!share) { closeModal(); return; }
+    var result = computeNew(modal, share);
+    if (!result.ok) { showToast(result.error); return; }
+    var wasExpired = statusOf(share) === 'expired';
+    share.expiresAt = result.at;
+    state.modal = null;
+    state.flashId = share.id;
+    renderList();
+    renderModal();
+    if (result.at === null) {
+      showToast('已转为永久有效');
+    } else if (wasExpired) {
+      showToast('链接已恢复，续期至 ' + fmtShort(result.at));
+    } else {
+      showToast('已续期至 ' + fmtShort(result.at));
+    }
+    window.clearTimeout(state.flashTimer);
+    state.flashTimer = window.setTimeout(function () {
+      if (state.flashId === share.id) {
+        state.flashId = '';
+        renderList();
+      }
+    }, 1750);
+  }
+
+  /* ==================== 事件 ==================== */
+  pillsEl.addEventListener('click', function (event) {
+    var button = event.target.closest('.view-pill');
+    if (!button) return;
+    var next = button.getAttribute('data-view');
+    if (!next || next === state.view) return;
+    state.view = next;
+    state.confirming = '';
+    state.modal = null;
+    renderList();
+    renderModal();
+  });
+
+  listEl.addEventListener('click', function (event) {
+    var button = event.target.closest('button[data-action]');
+    if (!button) return;
+    var action = button.getAttribute('data-action');
+    var id = button.getAttribute('data-id');
+    var share = findShare(id);
+    if (!share) return;
+
+    if (action === 'renew') { openRenew(id); return; }
+    if (action === 'revoke') { state.confirming = id; renderList(); return; }
+    if (action === 'cancel-revoke') { state.confirming = ''; renderList(); return; }
+    if (action === 'confirm-revoke') {
+      share.revokedAt = Date.now();
+      state.confirming = '';
+      renderList();
+      showToast('分享已作废');
+      return;
+    }
+    if (action === 'copy-share') {
+      if (statusOf(share) !== 'active') return;
+      var url = 'https://example.com/share/' + share.id;
+      var text = '【' + share.title + '】' + url + (share.access === 'secret' && share.secret ? ' 密码：' + share.secret : '');
+      copyText(text, '分享信息已复制（原型）');
+      return;
+    }
+    if (action === 'copy-secret') {
+      if (statusOf(share) !== 'active' || !share.secret) return;
+      copyText(share.secret, '访问密码已复制（原型）');
+    }
+  });
+
+  sheetEl.addEventListener('click', function (event) {
+    var button = event.target.closest('[data-modal-action]');
+    if (!button) return;
+    var action = button.getAttribute('data-modal-action');
+    if (action === 'close') { closeModal(); return; }
+    if (action === 'confirm') { confirmRenew(); return; }
+    if (action === 'choice') {
+      if (!state.modal) return;
+      state.modal.choice = button.getAttribute('data-value');
+      renderModal();
+    }
+  });
+
+  sheetEl.addEventListener('input', function (event) {
+    if (!state.modal) return;
+    if (event.target.id === 'customValue') {
+      state.modal.customValue = event.target.value;
+      refreshPreviewOnly();
+    }
+  });
+  sheetEl.addEventListener('change', function (event) {
+    if (!state.modal) return;
+    if (event.target.id === 'customUnit') {
+      state.modal.customUnit = event.target.value;
+      refreshPreviewOnly();
+    }
+  });
+
+  backdropEl.addEventListener('click', function (event) {
+    if (event.target === backdropEl) closeModal();
+  });
+
+  document.addEventListener('keydown', function (event) {
+    if (event.key === 'Escape') {
+      if (state.modal) closeModal();
+      else if (state.confirming) { state.confirming = ''; renderList(); }
+    }
+  });
+
+  document.getElementById('resetBtn').addEventListener('click', function () {
+    state.shares = buildInitial();
+    state.confirming = '';
+    state.flashId = '';
+    state.modal = null;
+    window.clearTimeout(state.flashTimer);
+    renderList();
+    renderModal();
+    showToast('已恢复演示初始状态');
+  });
+  document.getElementById('refreshBtn').addEventListener('click', function () {
+    renderList();
+    showToast('列表已刷新');
+  });
+  document.getElementById('closeBtn').addEventListener('click', function () {
+    showToast('原型聚焦「我分享的」面板');
+  });
+
+  /* 每分钟刷新一次倒计时；弹层打开时不打断用户输入 */
+  window.setInterval(function () {
+    if (!state.modal) {
+      var scrollTop = listEl.scrollTop;
+      renderList();
+      listEl.scrollTop = scrollTop;
+    }
+  }, 60000);
+
+  /* 评审辅助：?open=renew 可直接打开第一条限时分享的续期弹层 */
+  renderList();
+  if (/[?&]open=renew\b/.test(window.location.search)) {
+    var first = state.shares.file.filter(function (item) { return item.expiresAt !== null && !item.revokedAt; })[0];
+    if (first) openRenew(first.id);
+  }
+})();
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-"""Contract: @ 浮层的文件 tab（工作区文件选择器）。"""
+"""Contract: @ 浮层的文件/目录选择器（搜索、加载、焦点与挂载通道）。"""
 
 from pathlib import Path
 
@@ -37,7 +37,7 @@ def test_picker_debounces_search_and_drops_stale_responses():
 def test_picker_exposes_keyboard_handler():
     text = _read(PICKER)
     assert "handleKeydown" in text
-    assert "defineExpose({ handleKeydown" in text
+    assert "defineExpose({ handleKeydown, focusSearch })" in text
     for key in ("ArrowUp", "ArrowDown", "Enter", "Escape"):
         assert key in text
 
@@ -49,40 +49,18 @@ def test_picker_marks_mounted_rows_and_blocks_click():
     assert "isMounted" in text
 
 
-def test_mention_list_switches_between_expert_and_file_tabs():
+def test_mention_list_hosts_only_the_file_picker():
     text = _read(MENTION_LIST)
-    assert "activeTab" in text, "tab 状态必须由 MentionList 持有"
-    assert '"expert" | "file"' in text
-    assert "activeTab === 'expert'" in text
-    assert "initialTab" in text
     assert "WorkspaceFilePicker" in text
     assert "select-file" in text
     assert "open-workspace" in text
+    assert "activeTab" not in text
+    assert "expertLocked" not in text
 
 
-def test_mention_list_resets_tab_when_reopened():
-    text = _read(MENTION_LIST)
-    assert "watch(" in text
-    assert "activeTab.value = props.initialTab" in text, "每次 @ 重新打开都应回到 initialTab，不能记住上次停留"
-
-
-def test_mention_list_routes_keyboard_to_active_tab():
-    text = _read(MENTION_LIST)
-    assert 'activeTab.value === "file"' in text
-    assert "pickerRef" in text
-
-
-def test_mention_list_shows_locked_hint_instead_of_experts():
-    text = _read(MENTION_LIST)
-    assert "expertLocked" in text
-    assert "已锁定指定智能体" in text
-
-
-def test_chat_input_mention_detection_guards_ime_and_drops_expert_gate():
+def test_chat_input_mention_detection_guards_ime():
     text = _read(CHAT_INPUT)
     assert "!isComposing.value" in text, "@ 检测必须避开输入法组合态"
-    assert "mentionInitialTab" in text
-    # 旧门槛：@ 只在「未锁定专家且有可切换专家」时才响应，现在文件 tab 不受此限
     assert "atMatch && !props.lockExpertAgent" not in text
     assert "isStartOfWord && props.allowedAgents.length > 0" not in text
 
@@ -90,8 +68,17 @@ def test_chat_input_mention_detection_guards_ime_and_drops_expert_gate():
 def test_chat_input_exposes_push_local_file():
     text = _read(CHAT_INPUT)
     assert "pushLocalFile" in text
-    assert "local_file" in text
+    assert "local_file" in text and "local_dir" in text
     assert "mountedFilePaths" in text
+
+
+def test_chat_input_mention_key_consumption_prevents_default():
+    """键盘焦点还在 textarea 时（尤其移动端），被 @ 选择器消费的 Tab/Enter 不能漏成输入行为。"""
+    text = _read(CHAT_INPUT)
+    start = text.index("if (showMentionList.value) {")
+    snippet = text[start : start + 900]
+    assert "mentionListRef.value?.handleKeydown?.(e)" in snippet
+    assert "e.preventDefault();" in snippet
 
 
 def test_chat_input_returns_focus_after_closing_mention_list():
@@ -108,37 +95,8 @@ def test_embed_chat_reuses_push_local_file_for_drawer_selection():
     assert "uploadedFiles.push" not in body
 
 
-def test_picker_switches_tab_from_empty_search_with_arrow_keys():
-    text = _read(PICKER)
-    assert "switch-tab" in text, "搜索框要把左右键上抛给浮层切 tab"
-    assert "canLeaveByArrow" in text, "搜索框有内容时左右键必须留给光标"
-    assert "defineExpose({ handleKeydown, canLeaveByArrow, focusSearch })" in text
-    assert "metaKey" in text or "ctrlKey" in text, "有内容时用修饰键强制切走"
-
-
-def test_mention_list_arrows_switch_tabs():
-    text = _read(MENTION_LIST)
-    assert "ArrowLeft" in text and "ArrowRight" in text
-    assert "onPickerSwitchTab" in text
-    assert "tab-change" in text
-
-
-def test_chat_input_refocuses_textarea_when_tab_returns_to_expert():
+def test_input_placeholder_mentions_files_and_directories_for_at_trigger():
     text = _read(CHAT_INPUT)
-    assert '@tab-change="handleMentionTabChange"' in text
-    assert "handleMentionTabChange" in text
-
-
-def test_input_placeholder_mentions_files_for_at_trigger():
-    text = _read(CHAT_INPUT)
-    assert "@ 选择专家或文件" in text, "占位文案要说明 @ 也能选文件"
+    assert "@ 选择文件或目录" in text, "占位文案要说明 @ 用于选择文件或目录"
+    assert "@ 选择专家或文件" not in text, "@ 不再承担切专家入口"
     assert "@ 选择智能体专家" not in text, "旧文案只说切专家，已过期"
-    assert "@ 选择文件" in text, "锁定专家时 @ 仍能选文件，文案不能漏"
-
-
-def test_mention_list_header_title_follows_active_tab():
-    text = _read(MENTION_LIST)
-    assert "panelTitle" in text, "标题应由当前 tab 派生，不能写死"
-    assert "选择文件" in text, "文件 tab 的标题不能仍显示「选择专家」"
-    assert "activeTab.value === 'file' ? '选择文件' : '选择专家'" in text
-    assert 'aria-label="选择专家"' not in text, "aria-label 也要跟随 tab，不能写死"

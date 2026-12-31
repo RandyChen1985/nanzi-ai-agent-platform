@@ -242,13 +242,14 @@ def test_embed_chat_bubble_uses_per_agent_avatar_with_global_fallback():
 
 
 def test_agent_selection_lists_share_the_same_avatar_resolver():
-    """选择列表兜底仍是首字母，但判定口径必须与气泡同源（不得各自读 avatar_url）。"""
+    """专家选择列表兜底仍是首字母；@ 菜单已移除专家列表，不得再带专家头像逻辑。"""
     cascade = (ROOT / "frontend/src/components/embed/ExpertCascadeMenu.vue").read_text(encoding="utf-8")
     mention = (ROOT / "frontend/src/components/agent/MentionList.vue").read_text(encoding="utf-8")
 
-    for source in (cascade, mention):
-        assert "agentOwnAvatarUrl" in source
-        assert "agent.avatar_url" not in source and "row.agent.avatar_url" not in source
+    assert "agentOwnAvatarUrl" in cascade
+    assert "agent.avatar_url" not in cascade and "row.agent.avatar_url" not in cascade
+    assert "agentOwnAvatarUrl" not in mention
+    assert "avatar_url" not in mention
 
 
 def test_agent_avatar_field_is_shared_by_create_and_edit_flows():

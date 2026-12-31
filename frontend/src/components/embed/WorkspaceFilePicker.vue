@@ -31,17 +31,17 @@ interface PickerRow {
   isDir: boolean;
   size: number;
   section: "recent" | "dir" | "search";
-  /** 团队空间专属：这条是「进入空间列表」的虚拟入口，不是真实目录。 */
-  teamEntry?: boolean;
   /** 搜索结果来源标签（团队条目显示「团队 · 开发部」）。 */
   sourceLabel?: string;
+  /** 团队空间条目：用于进入目录时同步顶部 tab。 */
+  isTeam?: boolean;
   /** 该条目的权限（团队目录用来显示可编辑/只读）。 */
   permission?: string | null;
 }
 
 const props = withDefaults(
   defineProps<{
-    /** 切到文件 tab 时 @ 后面的词，作为搜索框初值并触发一次搜索 */
+    /** 打开 @ 选择器时输入框里 @ 后面的词，作为搜索框初值并触发一次搜索 */
     initialKeyword?: string;
     /** 已挂到输入框的本地路径，用于置灰 */
     mountedPaths?: string[];
@@ -52,16 +52,22 @@ const props = withDefaults(
 const emit = defineEmits<{
   (
     e: "select",
-    payload: { type: "local_file"; path: string; name: string; size: number; ext: string },
+    payload: {
+      type: "local_file" | "local_dir";
+      path: string;
+      name: string;
+      size: number;
+      ext: string;
+    },
   ): void;
   (e: "open-workspace"): void;
   (e: "close"): void;
-  /** 搜索框把左右键上抛：由浮层决定切 tab，picker 只负责判断能不能让出按键 */
-  (e: "switch-tab", direction: "left" | "right"): void;
 }>();
 
 const RECENT_LIMIT = 5;
 const SEARCH_MAX = 30;
+/** 我的目录 tab 多取一些再过滤掉团队条目，避免团队结果占满 30 个名额。 */
+const SEARCH_FETCH_MAX = 200;
 const SEARCH_DEBOUNCE_MS = 250;
 
 const keyword = ref(props.initialKeyword);
@@ -75,6 +81,10 @@ const breadcrumbs = ref<{ name: string; path: string }[]>([]);
 const searchInput = ref<HTMLInputElement | null>(null);
 const listEl = ref<HTMLElement | null>(null);
 
+const resetListScroll = () => {
+  if (listEl.value) listEl.value.scrollTop = 0;
+};
+
 /* ── 团队空间 ──
  *
  * 后端其实早就支持了：`get_allowed_fs_roots()` 含团队根，所以虚拟根里会出现一个
@@ -82,8 +92,8 @@ const listEl = ref<HTMLElement | null>(null);
  * 问题是用户看不懂：`team` 是内部名，点进去是一串 slug，也没有读写标识。
  *
  * 所以这里不改后端，只把「本来就能用」变成「本来就能懂」：
- * - 虚拟根里的 `team` 条目改渲染成「团队空间 ③」入口；
- * - 点进去先列**空间名**（带可编辑/只读徽标），不出现 slug；
+ * - 虚拟根里的 `team` 条目隐藏，改由顶部「团队空间」tab 承载；
+ * - 团队 tab 先列**空间名**（带可编辑/只读徽标），不出现 slug；
  * - 进空间后复用现有目录浏览（用 `<teamRoot>/<slug>` 作 path）；
  * - 搜索命中的团队文件加「团队 · 空间名」来源标签。
  */
@@ -91,20 +101,28 @@ const teamSpaces = ref<TeamSpace[]>([]);
 /** 团队根绝对路径：从虚拟根里那条 `team` 条目取，不自己拼。 */
 const teamRoot = ref("");
 const spaceListMode = ref(false);
+const activeTab = ref<"workspace" | "team">("workspace");
 const teamSpacesLoading = ref(false);
 /** 当前所在团队空间（面包屑上用空间名而不是 slug）。 */
 const activeSpace = ref<TeamSpace | null>(null);
+let teamSpacesPromise: Promise<void> | null = null;
 
 const loadTeamSpaces = async () => {
   if (teamSpaces.value.length) return;
-  teamSpacesLoading.value = true;
-  try {
-    teamSpaces.value = await listTeamSpaces();
-  } catch {
-    teamSpaces.value = [];
-  } finally {
-    teamSpacesLoading.value = false;
+  if (!teamSpacesPromise) {
+    teamSpacesLoading.value = true;
+    teamSpacesPromise = (async () => {
+      try {
+        teamSpaces.value = await listTeamSpaces();
+      } catch {
+        // 保留已有数据并允许下次调用重试；并发请求不能把成功结果覆盖成空列表。
+      } finally {
+        teamSpacesLoading.value = false;
+        teamSpacesPromise = null;
+      }
+    })();
   }
+  await teamSpacesPromise;
 };
 
 /** 搜索结果里团队条目的「团队 · 空间名」标签。 */
@@ -123,11 +141,14 @@ const sourceLabelOf = (item: FileItem): string | undefined => {
 /** 进某个团队空间：path 用 `<teamRoot>/<slug>`，目录浏览逻辑完全复用。 */
 const enterSpace = (space: TeamSpace) => {
   spaceListSeq += 1;
+  activeTab.value = "team";
   spaceListMode.value = false;
   activeSpace.value = space;
   breadcrumbs.value = [{ name: space.name, path: `${teamRoot.value}/${space.slug}` }];
   clearKeywordSilently();
   void loadDir(`${teamRoot.value}/${space.slug}`);
+  focusSearch();
+  resetListScroll();
 };
 
 const dirCache = new Map<string, FileItem[]>();
@@ -150,8 +171,6 @@ const clearKeywordSilently = () => {
 };
 
 const isSearching = computed(() => keyword.value.trim().length > 0);
-/** 搜索框空着时左右键没有「移动光标」的意义，可以让给浮层切 tab */
-const canLeaveByArrow = computed(() => keyword.value.trim().length === 0);
 const isMobileViewport = () => window.innerWidth < 640;
 
 /**
@@ -161,13 +180,23 @@ const isMobileViewport = () => window.innerWidth < 640;
  * 内部目录，两处必须同一份口径（一份只认名字的实现会把真实的 `team` 目录误伤）。
  */
 const isTeamRootItem = (item: FileItem) => isTeamRootEntry(item);
+const normalizePickerPath = (value: string) => value.replace(/\\/g, "/").replace(/\/+$/, "");
+/** 路径是否落在团队根下，用于进入搜索结果里的目录时同步顶部 tab。 */
+const isTeamPath = (path: string) => {
+  const root = normalizePickerPath(teamRoot.value || "");
+  const target = normalizePickerPath(path || "");
+  return Boolean(root) && (target === root || target.startsWith(`${root}/`));
+};
+/** 列表/搜索项是否属于团队空间：team_space_id 最可靠，path/ref 兜底。 */
+const isTeamFileItem = (item: FileItem) =>
+  Boolean(item.team_space_id) || isTeamPath(item.path) || String(item.ref || "").startsWith("team/");
 
 const sortItems = (list: FileItem[]) =>
   [...list].sort(
     (a, b) => Number(b.is_dir) - Number(a.is_dir) || a.name.localeCompare(b.name, "zh"),
   );
 
-/** 过滤掉停用空间（status=0）：停用后无法列目录/选文件，虚拟根入口、角标与列表计数必须一致。 */
+/** 过滤掉停用空间（status=0）：停用后无法列目录/选文件，团队 tab 角标与列表计数必须一致。 */
 const enabledTeamSpaces = computed(() =>
   teamSpaces.value.filter((space) => space.status !== 0),
 );
@@ -184,6 +213,7 @@ const rows = computed<PickerRow[]>(() => {
         isDir: true,
         size: 0,
         section: "dir" as const,
+        isTeam: true,
         permission: space.my_permission ?? null,
       }));
   }
@@ -195,6 +225,7 @@ const rows = computed<PickerRow[]>(() => {
       size: item.size,
       section: "search" as const,
       sourceLabel: sourceLabelOf(item),
+      isTeam: isTeamFileItem(item),
       permission: item.my_permission ?? null,
     }));
   }
@@ -214,21 +245,10 @@ const rows = computed<PickerRow[]>(() => {
     isDir: item.is_dir,
     size: item.size,
     section: "dir" as const,
+    isTeam: isTeamFileItem(item),
     permission: item.my_permission ?? null,
   }));
-  // 虚拟根：在目录之后追加「团队空间」入口（有启用中的空间才出现）
-  const teamRow: PickerRow[] =
-    breadcrumbs.value.length === 0 && teamRoot.value && enabledTeamSpaces.value.length
-      ? [{
-          path: teamRoot.value,
-          name: "团队空间",
-          isDir: true,
-          size: 0,
-          section: "dir" as const,
-          teamEntry: true,
-        }]
-      : [];
-  return [...recentRows, ...dirRows, ...teamRow];
+  return [...recentRows, ...dirRows];
 });
 
 const footerLabel = computed(() => {
@@ -239,12 +259,14 @@ const footerLabel = computed(() => {
       : "还没有可访问的团队空间";
   }
   if (isSearching.value) {
-    return truncated.value ? "结果过多，仅显示前 30 项" : `搜索到 ${rows.value.length} 项`;
+    return truncated.value && rows.value.length > 0
+      ? `结果较多，仅显示 ${rows.value.length} 项`
+      : `搜索到 ${rows.value.length} 项`;
   }
   if (breadcrumbs.value.length === 0 && recent.value.length > 0) {
-    return `最近 ${Math.min(recent.value.length, RECENT_LIMIT)} 个 · 目录 ${items.value.length} 项`;
+    return `最近 ${Math.min(recent.value.length, RECENT_LIMIT)} 个 · 当前目录 ${items.value.length} 项`;
   }
-  return `目录 ${items.value.length} 项`;
+  return `当前目录 ${items.value.length} 项`;
 });
 
 const isMounted = (path: string) => props.mountedPaths.includes(path);
@@ -300,7 +322,7 @@ const loadRoot = async () => {
     if (seq !== rootLoadSeq) return;
     // 分离「元数据缓存」与「列表展示」：打开时若带 initialKeyword，onMounted 会紧接着
     // 触发 runSearch（递增 pickerLoadSeq）；元数据（recent / teamRoot / teamSpaces /
-    // 根缓存）仍必须落盘，否则清空搜索词回到根视图时会看到一片空白且缺少团队空间入口。
+    // 根缓存）仍必须落盘，否则清空搜索词回到根视图时会看到一片空白且缺少团队 tab 数据。
     recent.value = recentRes.data?.data?.items ?? [];
     const rawItems: FileItem[] = listRes.data?.data?.items ?? [];
     // 虚拟根里那条 `team` 是内部根：路径留着当拼 `<teamRoot>/<slug>` 的基准，
@@ -375,28 +397,39 @@ const loadDir = async (path: string) => {
 
 const enterSpaceList = async () => {
   const seq = ++spaceListSeq
+  activeTab.value = "team";
   pickerLoadSeq += 1
   searchSeq += 1
   dirLoading.value = false
-  loading.value = false
-  failed.value = false
-  clearKeywordSilently();
-  await loadTeamSpaces();
-  if (seq !== spaceListSeq || isSearching.value) return;
+  // teamSpaces 可能还在加载：先把 tab 切到空间列表并显示加载态，避免 await 窗口里
+  // 团队 tab 下仍显示「我的目录」的旧文件夹。
   spaceListMode.value = true;
   breadcrumbs.value = [];
   activeSpace.value = null;
   activeIndex.value = 0;
+  loading.value = teamSpaces.value.length === 0;
+  failed.value = false
+  clearKeywordSilently();
+  focusSearch();
+  resetListScroll();
+  await loadTeamSpaces();
+  if (seq !== spaceListSeq || isSearching.value) return;
+  loading.value = false;
+  focusSearch();
+  resetListScroll();
 };
 
 const enterDir = (row: PickerRow, options?: { resetBreadcrumbs?: boolean }) => {
   spaceListSeq += 1;
+  activeTab.value = row.isTeam || isTeamPath(row.path) ? "team" : "workspace";
   spaceListMode.value = false;
   breadcrumbs.value = options?.resetBreadcrumbs
     ? [{ name: row.name, path: row.path }]
     : [...breadcrumbs.value, { name: row.name, path: row.path }];
   clearKeywordSilently();
   void loadDir(row.path);
+  focusSearch();
+  resetListScroll();
 };
 
 /**
@@ -408,8 +441,15 @@ const enterDir = (row: PickerRow, options?: { resetBreadcrumbs?: boolean }) => {
 const lastCrumb = () => breadcrumbs.value[breadcrumbs.value.length - 1];
 
 const goToCrumb = (index: number) => {
+  focusSearch();
+  resetListScroll();
   spaceListSeq += 1;
-  // index < 0 表示回到根视图（虚拟根：公共目录 + 本人工作区）
+  if (index < 0 && activeTab.value === "team") {
+    // 团队 tab 的根是空间列表；进入空间后由面包屑根按钮返回列表。
+    void enterSpaceList();
+    return;
+  }
+  // index < 0 表示回到根视图（我的目录：公共目录 + 本人工作区）
   breadcrumbs.value = index < 0 ? [] : breadcrumbs.value.slice(0, index + 1);
   clearKeywordSilently();
   activeSpace.value = null;
@@ -430,8 +470,21 @@ const goToCrumb = (index: number) => {
   if (crumb) void loadDir(crumb.path);
 };
 
+const switchTab = (tab: "workspace" | "team") => {
+  // teamRoot 来自根列表；还没拿到时团队空间行没有可用的绝对 path，先不允许切过去。
+  if (tab === "team" && !teamRoot.value) return;
+  if (activeTab.value === tab) return;
+  activeTab.value = tab;
+  if (tab === "team") {
+    void enterSpaceList();
+  } else {
+    goToCrumb(-1);
+  }
+};
+
 const runSearch = async (query: string) => {
   const seq = ++searchSeq;
+  const scope = activeTab.value;
   spaceListSeq += 1;
   // 两套计数器必须互相作废：目录请求回来时会写 `items`，若不把在途目录请求打掉，
   // 搜索结果会被它整体覆盖（review P1 复核）；同时复位 dirLoading，避免原 loadDir 的
@@ -443,18 +496,30 @@ const runSearch = async (query: string) => {
   loading.value = true;
   failed.value = false;
   try {
+    const params: Record<string, string | number> = {
+      q: query,
+      max_results: scope === "team" ? SEARCH_MAX : SEARCH_FETCH_MAX,
+    };
+    // 团队 tab 把搜索限制在团队根内；根路径还没拿到时至少用返回项的 team_space_id 过滤。
+    if (scope === "team" && teamRoot.value) params.path = teamRoot.value;
     const res = await axios.get("/api/v1/chat/fs/search", {
-      params: { q: query, max_results: SEARCH_MAX },
+      params,
     });
     if (seq !== searchSeq) return; // 过期响应直接丢弃，避免旧结果盖掉新结果
 
-    items.value = res.data?.data?.items ?? [];
-    // 命中团队文件时要显示「团队 · 空间名」：空间列表可能还没拉过（用户没进过团队入口），
+    let resultItems: FileItem[] = res.data?.data?.items ?? [];
+    if (scope === "team") {
+      resultItems = resultItems.filter(isTeamFileItem);
+    } else {
+      resultItems = resultItems.filter((item) => !isTeamFileItem(item));
+    }
+    items.value = resultItems.slice(0, SEARCH_MAX);
+    // 命中团队文件时要显示「团队 · 空间名」：空间列表可能还没拉过（用户没进过团队 tab），
     // 这里按需补一次，`sourceLabelOf` 是 computed，拉到后会自动重渲染。
     if (!teamSpaces.value.length && items.value.some((item) => item.team_space_id)) {
       void loadTeamSpaces();
     }
-    truncated.value = res.data?.data?.truncated === true;
+    truncated.value = res.data?.data?.truncated === true || resultItems.length > SEARCH_MAX;
     activeIndex.value = 0;
   } catch {
     if (seq !== searchSeq) return;
@@ -520,6 +585,16 @@ watch(keyword, (value) => {
   searchTimer = setTimeout(() => void runSearch(query), SEARCH_DEBOUNCE_MS);
 });
 
+// 移动端不把焦点从 textarea 挪到搜索框：用户继续输入的 @ 关键字只会更新父级 prop。
+// 若不同步，列表会一直停在打开时的旧关键字，用户越输越对不上。
+watch(
+  () => props.initialKeyword,
+  (value) => {
+    if (value === keyword.value) return;
+    keyword.value = value ?? "";
+  },
+);
+
 const handleReset = () => {
   failed.value = false;
   if (isSearching.value) {
@@ -541,22 +616,18 @@ const handleReset = () => {
 };
 
 const pickRow = (row: PickerRow) => {
-  if (row.teamEntry) {
-    void enterSpaceList();
-    return;
-  }
-  if (row.isDir) {
-    // 仅非搜索态的「空间列表层」行才代表团队空间入口；搜索态下命中的是普通目录，直接进入
-    if (spaceListMode.value && !isSearching.value) {
-      const space = teamSpaces.value.find((item) => `${teamRoot.value}/${item.slug}` === row.path);
-      if (space) enterSpace(space);
-      return;
-    }
-    // 搜索结果可能来自任意子树，不能盲目追加到当前子目录面包屑后面
-    enterDir(row, { resetBreadcrumbs: isSearching.value });
-    return;
-  }
   if (isMounted(row.path)) return;
+  if (row.isDir) {
+    // 目录也走既有的 local_dir 附件通道（抽屉里早已支持），只是此前 @ 选择器不暴露。
+    emit("select", {
+      type: "local_dir",
+      path: row.path,
+      name: row.name,
+      size: 0,
+      ext: "",
+    });
+    return;
+  }
   emit("select", {
     type: "local_file",
     path: row.path,
@@ -564,6 +635,19 @@ const pickRow = (row: PickerRow) => {
     size: row.size,
     ext: extOf(row.name),
   });
+};
+
+/** 只有「进入目录」这件事走这里：Tab 或点击目录行右侧的进入按钮。 */
+const enterDirRow = (row: PickerRow) => {
+  if (!row.isDir) return;
+  // 团队 tab 的空间列表层：这些行代表团队空间本身；搜索态下命中的是普通目录，直接进入
+  if (spaceListMode.value && !isSearching.value) {
+    const space = teamSpaces.value.find((item) => `${teamRoot.value}/${item.slug}` === row.path);
+    if (space) enterSpace(space);
+    return;
+  }
+  // 搜索结果可能来自任意子树，不能盲目追加到当前子目录面包屑后面
+  enterDir(row, { resetBreadcrumbs: isSearching.value });
 };
 
 const scrollActiveIntoView = () => {
@@ -579,8 +663,23 @@ const scrollActiveIntoView = () => {
 };
 
 const handleKeydown = (e: KeyboardEvent): boolean => {
+  // 输入法组合态里的 Enter 是确认候选，不能拿去选定文件/目录。
+  if (e.isComposing || e.keyCode === 229) return false;
   if (e.key === "Escape") {
     emit("close");
+    return true;
+  }
+  // 空结果 / 加载中也必须吞掉 Enter 与 Tab：否则会漏成发送消息或把焦点跳走。
+  if (e.key === "Enter") {
+    const row = rows.value[activeIndex.value];
+    if (row) pickRow(row);
+    return true;
+  }
+  if (e.key === "Tab") {
+    // Shift+Tab 留给键盘导航（例如从搜索框回到顶部 tab），不用于进入目录。
+    if (e.shiftKey) return false;
+    const row = rows.value[activeIndex.value];
+    if (row?.isDir) enterDirRow(row);
     return true;
   }
   if (!rows.value.length) return false;
@@ -594,11 +693,6 @@ const handleKeydown = (e: KeyboardEvent): boolean => {
     scrollActiveIntoView();
     return true;
   }
-  if (e.key === "Enter" || e.key === "Tab") {
-    const row = rows.value[activeIndex.value];
-    if (row) pickRow(row);
-    return true;
-  }
   return false;
 };
 
@@ -608,16 +702,7 @@ const focusSearch = () => {
 };
 
 const onSearchKeydown = (e: KeyboardEvent) => {
-  if (handleKeydown(e)) {
-    e.preventDefault();
-    return;
-  }
-  if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-  // 搜索框有字时左右键留给光标，需要强制切走就带 ⌘/Ctrl/Alt
-  const force = e.metaKey || e.ctrlKey || e.altKey;
-  if (!force && !canLeaveByArrow.value) return;
-  e.preventDefault();
-  emit("switch-tab", e.key === "ArrowLeft" ? "left" : "right");
+  if (handleKeydown(e)) e.preventDefault();
 };
 
 onMounted(() => {
@@ -631,34 +716,58 @@ onBeforeUnmount(() => {
   if (searchTimer) clearTimeout(searchTimer);
 });
 
-defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
+defineExpose({ handleKeydown, focusSearch });
 </script>
 
 <template>
   <div class="flex flex-col min-h-0 flex-1">
-    <div class="px-2 pt-2 pb-1 shrink-0">
+    <div class="px-3 pt-2 shrink-0">
+      <div
+        class="flex items-center gap-1 border-b border-gray-100 dark:border-gray-700"
+        role="tablist"
+        aria-label="目录范围"
+      >
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'workspace'"
+          class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-[11.5px] font-bold transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-primary/40"
+          :class="activeTab === 'workspace'
+            ? 'border-primary text-primary'
+            : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
+          @click="switchTab('workspace')"
+        >我的目录</button>
+        <button
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === 'team'"
+          :disabled="!teamRoot"
+          :title="!teamRoot ? '团队空间暂不可用' : '切换团队空间'"
+          class="-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-1.5 text-[11.5px] font-bold transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-primary/40 disabled:cursor-not-allowed disabled:opacity-50"
+          :class="activeTab === 'team'
+            ? 'border-primary text-primary'
+            : 'border-transparent text-gray-400 hover:text-gray-600 dark:hover:text-gray-300'"
+          @click="switchTab('team')"
+        >
+          团队空间
+          <span
+            class="rounded-full px-1 text-[9px] font-semibold leading-4"
+            :class="activeTab === 'team' ? 'bg-primary/10 text-primary' : 'bg-gray-100 text-gray-500 dark:bg-gray-800 dark:text-gray-400'"
+            :title="`共 ${enabledTeamSpaces.length} 个团队空间`"
+          >{{ enabledTeamSpaces.length }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="px-3 pt-2 pb-1.5 shrink-0">
       <input
         ref="searchInput"
         v-model="keyword"
         type="search"
-        placeholder="搜索文件名…"
+        placeholder="搜索文件或目录…"
         class="w-full px-2.5 py-1.5 text-xs rounded-lg border border-gray-200 dark:border-gray-600 bg-gray-50 dark:bg-gray-900 text-gray-900 dark:text-gray-100 placeholder-gray-400 focus:outline-none focus:ring-1 focus:ring-primary/40 focus:border-primary/40"
         @keydown="onSearchKeydown"
       />
-    </div>
-
-    <!-- 空间列表层：给一个返回工作区的出口（面包屑此时是空的） -->
-    <div
-      v-if="spaceListMode && !isSearching"
-      class="px-2 pb-1 shrink-0 flex items-center gap-0.5"
-    >
-      <button
-        type="button"
-        class="text-[10px] text-gray-500 dark:text-gray-400 hover:text-primary shrink-0"
-        @click="goToCrumb(-1)"
-      >工作区</button>
-      <span class="text-[10px] text-gray-300 dark:text-gray-600 shrink-0">/</span>
-      <span class="text-[10px] font-medium text-gray-700 dark:text-gray-200 shrink-0">团队空间</span>
     </div>
 
     <div
@@ -669,7 +778,7 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
         type="button"
         class="text-[10px] text-gray-500 dark:text-gray-400 hover:text-primary shrink-0"
         @click="goToCrumb(-1)"
-      >工作区</button>
+      >{{ activeTab === "team" ? "团队空间" : "我的目录" }}</button>
       <template v-for="(crumb, index) in breadcrumbs" :key="crumb.path">
         <span class="text-[10px] text-gray-300 dark:text-gray-600 shrink-0">/</span>
         <button
@@ -684,7 +793,12 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
       </template>
     </div>
 
-    <div ref="listEl" class="flex-1 overflow-y-auto custom-scrollbar min-h-0 p-1.5 space-y-0.5">
+    <div
+      ref="listEl"
+      class="flex-1 overflow-y-auto custom-scrollbar min-h-0 p-1.5 space-y-0.5"
+      role="listbox"
+      aria-label="文件与目录"
+    >
       <div v-if="loading && !rows.length" class="px-2 py-6 text-center text-[11px] text-gray-400">加载中…</div>
 
       <button
@@ -695,9 +809,9 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
       >加载失败，点击重试</button>
 
       <div v-else-if="!rows.length" class="px-2 py-6 text-center text-[11px] text-gray-400">
-        <template v-if="isSearching">没有匹配「{{ keyword.trim() }}」的文件</template>
+        <template v-if="isSearching">没有匹配「{{ keyword.trim() }}」的文件或目录</template>
         <template v-else-if="spaceListMode">你还没有可访问的团队空间</template>
-        <template v-else>工作区还没有文件</template>
+        <template v-else>我的目录还没有文件或目录</template>
       </div>
 
       <template v-else>
@@ -706,11 +820,13 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
           class="px-2 pt-0.5 pb-1 text-[9px] font-semibold text-gray-400"
         >最近使用</div>
 
-        <button
+        <div
           v-for="(row, index) in rows"
           :key="`${row.section}_${row.path}`"
-          type="button"
           :data-picker-index="index"
+          role="option"
+          :aria-selected="index === activeIndex"
+          tabindex="-1"
           class="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-left transition-all"
           :class="[
             index === activeIndex
@@ -722,7 +838,7 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
           @mouseenter="activeIndex = index"
           @click="pickRow(row)"
         >
-          <span v-if="row.teamEntry || (spaceListMode && !isSearching)" class="shrink-0 text-primary/70">
+          <span v-if="spaceListMode && !isSearching" class="shrink-0 text-primary/70">
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true">
               <path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.36-1.86M17 20H7m10 0v-2c0-.66-.13-1.29-.36-1.86M7 20H2v-2a3 3 0 015.36-1.86M7 20v-2c0-.66.13-1.29.36-1.86m0 0a5 5 0 019.28 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
             </svg>
@@ -751,17 +867,9 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
               class="block text-[9px] text-gray-400 truncate"
               :title="row.path"
             >{{ row.path }}</span>
-            <span
-              v-else-if="row.teamEntry"
-              class="block text-[9px] text-gray-400"
-            >共 {{ enabledTeamSpaces.length }} 个空间</span>
           </span>
           <span
-            v-if="row.teamEntry"
-            class="shrink-0 rounded-full bg-gray-100 px-1.5 text-[9px] font-semibold leading-4 text-gray-500 dark:bg-gray-700 dark:text-gray-300"
-          >{{ enabledTeamSpaces.length }}</span>
-          <span
-            v-else-if="spaceListMode && !isSearching && row.permission"
+            v-if="spaceListMode && !isSearching && row.permission"
             class="shrink-0 rounded-full border px-1.5 text-[9px] font-normal leading-4"
             :class="row.permission === 'write'
               ? 'border-primary/20 text-primary/70'
@@ -775,20 +883,53 @@ defineExpose({ handleKeydown, canLeaveByArrow, focusSearch });
             v-else-if="!row.isDir && row.section !== 'recent' && row.size"
             class="shrink-0 text-[9px] text-gray-400"
           >{{ formatSize(row.size) }}</span>
-          <span v-if="row.isDir" class="shrink-0 text-[10px] text-gray-300 dark:text-gray-600">›</span>
-        </button>
+          <button
+            v-if="row.isDir"
+            type="button"
+            class="ml-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-gray-300 transition-colors hover:bg-primary/10 hover:text-primary dark:text-gray-600 dark:hover:bg-primary/20"
+            :aria-label="`进入 ${row.name}`"
+            :title="'进入目录'"
+            tabindex="-1"
+            @click.stop="enterDirRow(row)"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+              <path fill-rule="evenodd" d="M7.293 4.293a1 1 0 011.414 0l5 5a1 1 0 010 1.414l-5 5a1 1 0 01-1.414-1.414L11.586 10 7.293 5.707a1 1 0 010-1.414z" clip-rule="evenodd" />
+            </svg>
+          </button>
+        </div>
       </template>
     </div>
 
     <div
-      class="px-2.5 py-1.5 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-2 shrink-0 bg-gray-50 dark:bg-gray-900/80"
+      class="px-3 py-2 border-t border-gray-200 dark:border-gray-700 flex items-center justify-between gap-3 shrink-0 bg-gray-50 dark:bg-gray-900/80"
     >
       <span class="text-[10px] text-gray-500 dark:text-gray-400 truncate">{{ footerLabel }}</span>
-      <button
-        type="button"
-        class="text-[10px] text-primary hover:underline shrink-0"
-        @click="emit('open-workspace')"
-      >打开文件面板 →</button>
+      <div class="flex items-center gap-3 shrink-0">
+        <div class="hidden sm:flex items-center gap-2.5 text-[10px] text-gray-400 dark:text-gray-500" aria-hidden="true">
+          <span class="inline-flex items-center gap-1">
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">↑</kbd>
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">↓</kbd>
+            选择
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">Tab</kbd>
+            进入目录
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">Enter</kbd>
+            选定
+          </span>
+          <span class="inline-flex items-center gap-1">
+            <kbd class="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded border border-gray-200 bg-white px-1 text-[10px] font-semibold text-gray-500 dark:border-gray-600 dark:bg-gray-800 dark:text-gray-300">Esc</kbd>
+            关闭
+          </span>
+        </div>
+        <button
+          type="button"
+          class="text-[10px] text-primary hover:underline shrink-0"
+          @click="emit('open-workspace')"
+        >打开文件面板 →</button>
+      </div>
     </div>
   </div>
 </template>

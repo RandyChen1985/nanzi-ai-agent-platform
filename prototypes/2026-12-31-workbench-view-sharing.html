@@ -1,0 +1,2415 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>我的工作台 · 视图分享与接收保存原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-hover: #4096ff;
+    --primary-deep: #0958d9;
+    --primary-soft: #edf5ff;
+    --primary-line: #b8d9ff;
+
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --line: #e4eaf2;
+    --line-soft: #f0f4f9;
+    --page: #f4f7fb;
+    --card: #ffffff;
+    --sidebar: #0c1424;
+    --sidebar-2: #121d31;
+
+    --green: #0f8a5f;
+    --green-soft: #e9f8f1;
+    --amber: #a86205;
+    --amber-soft: #fff5df;
+    --red: #c7352e;
+    --red-soft: #fff0ee;
+    --teal: #0f766e;
+    --teal-soft: #e8f7f4;
+    --violet: #6750c8;
+    --violet-soft: #f1eeff;
+
+    --shadow-xs: 0 1px 2px rgba(15, 23, 42, .04);
+    --shadow-sm: 0 3px 12px -6px rgba(15, 23, 42, .16), 0 1px 3px rgba(15, 23, 42, .05);
+    --shadow-lg: 0 28px 70px -22px rgba(15, 23, 42, .36), 0 8px 24px -12px rgba(15, 23, 42, .16);
+    --proto-h: 48px;
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { min-height: 100%; }
+  body {
+    margin: 0;
+    background: var(--page);
+    color: var(--ink);
+    font: 400 13.5px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  body.modal-open { overflow: hidden; }
+  button, input, textarea { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  button:disabled { cursor: not-allowed; }
+  svg { display: block; }
+  :focus-visible { outline: 2px solid rgba(22, 119, 255, .78); outline-offset: 2px; }
+
+  /* ==================== 顶部评审导览条 ==================== */
+  .reviewer-bar {
+    position: sticky; top: 0; z-index: 100;
+    min-height: 46px;
+    padding: 7px 16px;
+    display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: #0e1726; color: #dbe5f4;
+    border-bottom: 1px solid rgba(255,255,255,.08);
+    box-shadow: 0 1px 0 rgba(15, 23, 42, .1);
+    font-size: 12px;
+  }
+  .reviewer-id { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
+  .reviewer-id .mark {
+    width: 21px; height: 21px; border-radius: 7px;
+    background: rgba(22, 119, 255, .2); border: 1px solid rgba(96, 165, 250, .32);
+    display: grid; place-items: center; color: #93c5fd;
+  }
+  .reviewer-id .mark svg { width: 13px; height: 13px; }
+  .reviewer-id b { color: #f8fafc; font-size: 12.5px; font-weight: 650; }
+  .reviewer-id span:last-child { color: #8697af; }
+  .scenario-tabs {
+    display: inline-flex; align-items: center; gap: 2px;
+    padding: 2px; border-radius: 9px; background: rgba(255,255,255,.07);
+  }
+  .scenario-tab {
+    border: 0; background: transparent; color: #b7c4d8;
+    border-radius: 7px; padding: 5px 10px 5px 6px;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 11.5px; font-weight: 600; white-space: nowrap;
+    transition: background .15s, color .15s;
+  }
+  .scenario-tab:hover { color: #fff; }
+  .scenario-tab .step {
+    width: 17px; height: 17px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: rgba(255,255,255,.1); color: #c7d3e5;
+    font-size: 10px; font-variant-numeric: tabular-nums;
+  }
+  .scenario-tab.active { background: var(--primary); color: #fff; box-shadow: 0 2px 7px rgba(22, 119, 255, .32); }
+  .scenario-tab.active .step { background: rgba(255,255,255,.22); color: #fff; }
+  .reviewer-note {
+    flex: 1; min-width: 170px; margin: 0;
+    color: #8494aa; font-size: 11.5px;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .reviewer-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+  .reviewer-btn {
+    border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.06);
+    color: #dce6f5; border-radius: 7px; padding: 5px 9px;
+    display: inline-flex; align-items: center; gap: 5px;
+    font-size: 11.5px; font-weight: 550;
+  }
+  .reviewer-btn:hover { background: rgba(255,255,255,.13); color: #fff; }
+  .reviewer-btn svg { width: 12px; height: 12px; }
+
+  /* ==================== 平台应用壳 ==================== */
+  .app-shell { display: flex; min-height: calc(100vh - var(--proto-h)); }
+  .sidebar {
+    width: 212px; flex-shrink: 0; background: var(--sidebar); color: #93a4bc;
+    display: flex; flex-direction: column;
+    border-right: 1px solid rgba(255,255,255,.05);
+  }
+  .brand {
+    height: 56px; padding: 0 17px;
+    display: flex; align-items: center; gap: 10px;
+    color: #f8fafc; font-weight: 700; font-size: 13.5px; letter-spacing: .01em;
+    border-bottom: 1px solid rgba(255,255,255,.055);
+  }
+  .brand-logo {
+    width: 28px; height: 28px; border-radius: 9px;
+    background: var(--primary); color: #fff;
+    display: grid; place-items: center;
+    font-size: 12px; font-weight: 800; box-shadow: inset 0 0 0 1px rgba(255,255,255,.16);
+  }
+  .sidebar-nav { padding: 11px 9px 18px; display: flex; flex-direction: column; gap: 2px; }
+  .nav-label { padding: 12px 10px 5px; color: #536279; font-size: 10.5px; font-weight: 600; letter-spacing: .04em; }
+  .nav-item {
+    border: 0; background: transparent; color: #9aabc1;
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    padding: 8px 10px; border-radius: 8px; text-align: left;
+    font-size: 12.5px; font-weight: 500; white-space: nowrap;
+  }
+  .nav-item svg { width: 15px; height: 15px; flex-shrink: 0; }
+  .nav-item:hover { background: var(--sidebar-2); color: #e7eef9; }
+  .nav-item.active { background: rgba(22, 119, 255, .18); color: #fff; font-weight: 600; }
+  .nav-item.active svg { color: #78b4ff; }
+  .sidebar-foot {
+    margin-top: auto; padding: 13px 13px;
+    border-top: 1px solid rgba(255,255,255,.055);
+    display: flex; align-items: center; gap: 9px;
+  }
+  .avatar {
+    flex-shrink: 0; display: grid; place-items: center;
+    width: 28px; height: 28px; border-radius: 9px;
+    background: #1b2b44; color: #93c5fd;
+    font-size: 11.5px; font-weight: 700;
+  }
+  .sidebar-user { min-width: 0; }
+  .sidebar-user b { display: block; color: #e8eef8; font-size: 12px; font-weight: 600; line-height: 1.3; }
+  .sidebar-user span { display: block; color: #6e809b; font-size: 10.5px; margin-top: 2px; }
+
+  .main-area { flex: 1; min-width: 0; }
+  .page-wrap { max-width: 1480px; margin: 0 auto; padding: 22px 28px 60px; }
+
+  .page-header { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  .title-cluster { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0; }
+  .page-title { margin: 0; font-size: 22px; font-weight: 760; letter-spacing: -.02em; color: var(--ink); }
+  .view-pills {
+    display: inline-flex; align-items: center; gap: 3px; flex-wrap: wrap;
+    padding: 3px; border-radius: 10px; background: #e8edf5;
+    box-shadow: inset 0 0 0 1px rgba(203, 213, 225, .55);
+  }
+  .view-pill {
+    border: 0; background: transparent; color: #5d6d83;
+    border-radius: 7px; padding: 5px 10px;
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 5px;
+    max-width: 170px;
+  }
+  .view-pill .label { overflow: hidden; text-overflow: ellipsis; }
+  .view-pill:hover { color: var(--ink); }
+  .view-pill.active { background: #fff; color: var(--ink); box-shadow: var(--shadow-xs), 0 0 0 1px rgba(15, 23, 42, .04); }
+  .view-pill.new-view { color: var(--primary); padding-inline: 8px; }
+  .view-pill.new-view:hover { background: rgba(22, 119, 255, .08); }
+  .view-pill svg { width: 12px; height: 12px; flex-shrink: 0; }
+  .pill-new-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--primary); flex-shrink: 0; }
+
+  .header-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .btn {
+    border: 1px solid var(--line); background: #fff; color: var(--ink-2);
+    border-radius: 9px; padding: 7px 11px;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+    font-size: 12.5px; font-weight: 600; white-space: nowrap;
+    box-shadow: var(--shadow-xs); transition: border-color .15s, background .15s, color .15s;
+  }
+  .btn:hover { border-color: #c8d4e3; color: var(--ink); background: #fbfdff; }
+  .btn svg { width: 14px; height: 14px; flex-shrink: 0; }
+  .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: 0 3px 8px rgba(22, 119, 255, .22); }
+  .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: #fff; }
+  .btn-primary:disabled { background: #a9cdfb; border-color: #a9cdfb; box-shadow: none; }
+  .btn-soft { color: #1d5fb7; border-color: #c8ddf8; background: #f7fbff; }
+  .btn-soft:hover { background: #edf6ff; border-color: #aacdf7; color: #154f9e; }
+  .btn-ghost { box-shadow: none; background: transparent; border-color: transparent; color: var(--ink-3); }
+  .btn-ghost:hover { background: #eaf0f7; border-color: transparent; color: var(--ink); }
+  .btn-dark { background: var(--ink); border-color: var(--ink); color: #fff; }
+  .btn-dark:hover { background: #1e293b; border-color: #1e293b; color: #fff; }
+  .btn-danger-soft { color: var(--red); border-color: #f4c8c4; background: #fff7f6; }
+  .btn-sm { padding: 5px 9px; font-size: 11.5px; border-radius: 8px; }
+  .btn[disabled] { opacity: .48; box-shadow: none; }
+  .count-badge {
+    display: inline-grid; place-items: center; min-width: 18px; height: 18px;
+    padding: 0 5px; border-radius: 999px;
+    background: #e65245; color: #fff; font-size: 10px; font-weight: 700;
+    font-variant-numeric: tabular-nums; line-height: 1;
+  }
+  .icon-btn {
+    border: 0; background: transparent; color: #7c8da3;
+    width: 32px; height: 32px; border-radius: 8px;
+    display: grid; place-items: center; flex-shrink: 0;
+  }
+  .icon-btn:hover { background: #eef4fb; color: var(--ink-2); }
+  .icon-btn svg { width: 16px; height: 16px; }
+
+  .top-tabs {
+    margin-top: 14px; padding-bottom: 8px;
+    border-bottom: 1px solid #dfe7f1;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  }
+  .top-tab-list { display: inline-flex; align-items: center; gap: 20px; }
+  .top-tab {
+    position: relative; border: 0; background: transparent; padding: 7px 0;
+    color: #6a7b91; font-size: 13px; font-weight: 600;
+  }
+  .top-tab:hover { color: var(--ink); }
+  .top-tab.active { color: var(--ink); }
+  .top-tab.active::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -9px;
+    height: 2px; border-radius: 2px; background: var(--primary);
+  }
+  .tab-meta { color: #7c8da3; font-size: 11.5px; display: inline-flex; align-items: center; gap: 7px; }
+  .tab-meta .separator { color: #c3cedc; }
+
+  .view-context {
+    margin-top: 13px; min-height: 28px;
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    color: #64748b; font-size: 11.5px;
+  }
+  .view-context:empty { display: none; }
+  .context-note { display: inline-flex; align-items: center; gap: 6px; }
+  .context-note svg { width: 13px; height: 13px; }
+  .context-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 8px; border-radius: 999px;
+    background: var(--green-soft); color: #136b4f;
+    font-weight: 600; white-space: nowrap;
+  }
+  .context-chip.origin { background: var(--primary-soft); color: #1558aa; }
+  .context-chip svg { width: 13px; height: 13px; flex-shrink: 0; }
+  .context-link {
+    border: 0; background: transparent; padding: 2px 4px;
+    color: var(--primary); font-size: 11.5px; font-weight: 600; border-radius: 5px;
+  }
+  .context-link:hover { background: var(--primary-soft); }
+
+  /* ==================== 工作台画布 ==================== */
+  .workbench-empty {
+    min-height: 380px; border: 1px dashed #cbd8e8; border-radius: 14px;
+    background: rgba(255,255,255,.65);
+    display: grid; place-items: center; text-align: center; padding: 32px;
+  }
+  .workbench-empty h2 { margin: 0 0 5px; font-size: 15px; }
+  .workbench-empty p { margin: 0; color: var(--ink-3); font-size: 12.5px; }
+
+  .workbench-grid {
+    display: grid; grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 14px; align-items: stretch; margin-top: 4px;
+  }
+  .widget {
+    background: var(--card); border: 1px solid var(--line); border-radius: 13px;
+    box-shadow: var(--shadow-xs); min-width: 0; overflow: hidden;
+    display: flex; flex-direction: column;
+  }
+  .w-4 { grid-column: span 4; }
+  .w-5 { grid-column: span 5; }
+  .w-6 { grid-column: span 6; }
+  .w-7 { grid-column: span 7; }
+  .w-8 { grid-column: span 8; }
+  .w-12 { grid-column: span 12; }
+  .widget-head {
+    display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+    padding: 14px 16px 9px;
+  }
+  .widget-head h2 { margin: 0; font-size: 13px; font-weight: 700; line-height: 1.35; color: var(--ink); }
+  .widget-head p { margin: 3px 0 0; color: #8493a6; font-size: 11px; line-height: 1.4; }
+  .widget-body { padding: 0 16px 16px; flex: 1; }
+
+  .kpi-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0; }
+  .kpi-item { padding: 4px 16px 2px; border-left: 1px solid #eef2f7; min-width: 0; }
+  .kpi-item:first-child { border-left: 0; padding-left: 0; }
+  .kpi-item:last-child { padding-right: 0; }
+  .kpi-label { color: #76869c; font-size: 11.5px; line-height: 1.4; }
+  .kpi-value { margin-top: 4px; color: var(--ink); font-size: 26px; line-height: 1.2; font-weight: 720; letter-spacing: -.025em; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .kpi-value .unit { margin-left: 2px; font-size: 12px; font-weight: 550; color: #6e7e94; letter-spacing: 0; }
+  .kpi-foot { margin-top: 5px; display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 17px; }
+  .kpi-meta { color: #7a899e; font-size: 10.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kpi-item.tone-danger .kpi-value { color: #c23a32; }
+  .kpi-item.tone-danger .kpi-meta { color: #b4534d; }
+  .kpi-item.tone-success .kpi-value { color: #0f7555; }
+  .spark { width: 58px; height: 18px; flex-shrink: 0; color: #8fb6ec; }
+  .spark path { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .kpi-item.tone-danger .spark { color: #e8a39e; }
+  .kpi-item.tone-success .spark { color: #93cdb8; }
+
+  .list-stack { display: flex; flex-direction: column; gap: 0; }
+  .list-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-top: 1px solid #f0f4f8; }
+  .list-row:first-child { border-top: 0; padding-top: 3px; }
+  .row-accent { width: 3px; height: 28px; border-radius: 3px; background: #cbd5e1; flex-shrink: 0; }
+  .row-accent.red { background: #e47770; }
+  .row-accent.amber { background: #edb352; }
+  .row-accent.blue { background: #72a8ea; }
+  .row-accent.green { background: #71c4a5; }
+  .row-accent.slate { background: #b7c3d3; }
+  .row-main { min-width: 0; flex: 1; }
+  .row-title { color: #223047; font-size: 12.5px; font-weight: 650; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row-meta { margin-top: 2px; color: #7f8fa3; font-size: 10.5px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .tag {
+    flex-shrink: 0; border-radius: 999px; padding: 2px 7px;
+    font-size: 10px; font-weight: 650; line-height: 1.45; white-space: nowrap;
+  }
+  .tag.red { color: #b7342e; background: var(--red-soft); }
+  .tag.amber { color: #9a5b06; background: var(--amber-soft); }
+  .tag.blue { color: #1a5fb4; background: var(--primary-soft); }
+  .tag.green { color: #0e7455; background: var(--green-soft); }
+  .tag.slate { color: #5c6c81; background: #edf2f7; }
+  .tag.violet { color: #5741b0; background: var(--violet-soft); }
+
+  .task-stack { display: flex; flex-direction: column; }
+  .task-row { display: flex; align-items: flex-start; gap: 9px; padding: 9px 0; border-top: 1px solid #f0f4f8; }
+  .task-row:first-child { border-top: 0; padding-top: 3px; }
+  .task-check {
+    margin-top: 1px; width: 16px; height: 16px; border-radius: 5px; flex-shrink: 0;
+    border: 1.5px solid #cbd7e5; display: grid; place-items: center; color: #fff;
+  }
+  .task-check svg { width: 10px; height: 10px; }
+  .task-row.done .task-check { background: #22a377; border-color: #22a377; }
+  .task-row.done .task-title { color: #8d9bad; text-decoration: line-through; text-decoration-thickness: 1px; }
+  .task-title { font-size: 12px; font-weight: 600; color: #2b3a50; line-height: 1.45; }
+  .task-meta { margin-top: 2px; color: #8392a6; font-size: 10.5px; }
+
+  .link-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 9px; }
+  .link-card {
+    text-align: left; display: flex; align-items: center; gap: 10px;
+    border: 1px solid #e3ebf5; background: #fbfdff; border-radius: 10px; padding: 10px 11px;
+    color: var(--ink-2); min-width: 0;
+  }
+  .link-card:hover { border-color: #b7d5f7; background: #f6faff; }
+  .link-icon {
+    width: 28px; height: 28px; border-radius: 8px; flex-shrink: 0;
+    background: var(--primary-soft); color: var(--primary);
+    display: grid; place-items: center;
+  }
+  .link-icon svg { width: 14px; height: 14px; }
+  .link-main { min-width: 0; flex: 1; }
+  .link-label { display: block; color: #24344b; font-size: 11.5px; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .link-desc { display: block; margin-top: 2px; color: #8796a9; font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .link-arrow { color: #b5c1d1; flex-shrink: 0; }
+  .link-arrow svg { width: 13px; height: 13px; }
+
+  /* ==================== 模态框架 ==================== */
+  .modal-mask {
+    position: fixed; left: 0; right: 0; top: var(--proto-h); bottom: 0;
+    z-index: 80; display: flex; align-items: center; justify-content: center;
+    padding: 24px 20px; background: rgba(9, 19, 34, .5);
+    backdrop-filter: blur(3px); overflow-y: auto;
+  }
+  .dialog {
+    width: 100%; background: #fff; border-radius: 18px;
+    box-shadow: var(--shadow-lg); overflow: hidden;
+    display: flex; flex-direction: column; min-height: 0;
+    border: 1px solid rgba(226, 232, 240, .8);
+    animation: dialog-in .16s ease-out both;
+  }
+  .dialog:focus, .dialog:focus-visible { outline: none; }
+  @keyframes dialog-in { from { opacity: .55; transform: translateY(6px) scale(.992); } to { opacity: 1; transform: translateY(0) scale(1); } }
+  .dialog-head {
+    flex-shrink: 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 14px;
+    padding: 17px 20px 15px; border-bottom: 1px solid var(--line);
+  }
+  .dialog-title-wrap { display: flex; align-items: flex-start; gap: 11px; min-width: 0; }
+  .dialog-mark {
+    width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+    display: grid; place-items: center;
+    color: var(--primary); background: var(--primary-soft);
+    box-shadow: inset 0 0 0 1px rgba(22, 119, 255, .08);
+  }
+  .dialog-mark svg { width: 17px; height: 17px; }
+  .dialog-head h2 { margin: 0; color: var(--ink); font-size: 16px; line-height: 1.35; font-weight: 730; letter-spacing: -.01em; }
+  .dialog-head p { margin: 3px 0 0; font-size: 11.5px; line-height: 1.5; color: #74859a; }
+  .dialog-head p strong { color: #516177; font-weight: 650; }
+  .dialog-body { min-height: 0; }
+  .dialog-foot {
+    flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 12px 20px; border-top: 1px solid var(--line); background: #fbfdff;
+  }
+  .foot-note { margin: 0; display: inline-flex; align-items: center; gap: 6px; color: #7c8da2; font-size: 11px; line-height: 1.4; }
+  .foot-note svg { width: 13px; height: 13px; flex-shrink: 0; }
+  .foot-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+
+  /* ==================== 分享弹窗 ==================== */
+  .dialog-share { width: min(960px, 100%); max-height: calc(100vh - var(--proto-h) - 48px); }
+  .share-grid {
+    flex: 1; min-height: 0; overflow-y: auto;
+    display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(300px, .85fr);
+    align-items: stretch;
+  }
+  .share-picker { padding: 18px 20px 20px; min-width: 0; }
+  .section-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+  .section-heading h3 { margin: 0; color: var(--ink); font-size: 13px; font-weight: 700; }
+  .section-heading p { margin: 3px 0 0; color: #8190a4; font-size: 11px; line-height: 1.45; }
+  .section-kicker { padding-top: 2px; color: #91a0b2; font-size: 10.5px; white-space: nowrap; }
+
+  .share-tabs {
+    display: inline-flex; align-items: center; gap: 3px; margin-top: 12px;
+    padding: 3px; border-radius: 10px; background: #eef3f9;
+  }
+  .share-tab {
+    border: 0; background: transparent; color: #6f8096;
+    border-radius: 7px; padding: 6px 13px;
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+  }
+  .share-tab svg { width: 13px; height: 13px; }
+  .share-tab .n {
+    min-width: 16px; height: 16px; padding: 0 4px;
+    display: inline-grid; place-items: center; border-radius: 999px;
+    background: rgba(100, 116, 139, .12); color: #617387;
+    font-size: 10px; font-variant-numeric: tabular-nums;
+  }
+  .share-tab:hover { color: var(--ink-2); }
+  .share-tab.active { background: #fff; color: var(--primary-deep); box-shadow: var(--shadow-xs), 0 0 0 1px rgba(15, 23, 42, .03); }
+  .share-tab.active .n { background: var(--primary-soft); color: var(--primary); }
+
+  .search-field { position: relative; margin-top: 11px; }
+  .search-field > svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); width: 15px; height: 15px; color: #91a0b4; pointer-events: none; }
+  .search-field input {
+    width: 100%; height: 36px; border-radius: 9px;
+    border: 1px solid #d9e3ef; background: #fff; padding: 0 34px 0 34px;
+    font-size: 12.5px; color: var(--ink);
+  }
+  .search-field input::placeholder { color: #9aa8ba; }
+  .search-field input:focus { border-color: #83b5f5; outline: none; box-shadow: 0 0 0 3px rgba(22, 119, 255, .11); }
+  .search-clear {
+    position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+    width: 26px; height: 26px; border: 0; background: transparent; color: #93a2b5; border-radius: 7px;
+    display: grid; place-items: center;
+  }
+  .search-clear:hover { background: #eef4fb; color: #526277; }
+  .search-clear svg { width: 13px; height: 13px; }
+
+  .pick-list { margin-top: 8px; min-height: 202px; max-height: 226px; overflow-y: auto; border: 1px solid #e3ebf4; border-radius: 11px; background: #fff; }
+  .pick-row {
+    width: 100%; border: 0; border-top: 1px solid #f0f4f8; background: #fff;
+    display: flex; align-items: center; gap: 10px; text-align: left;
+    padding: 10px 11px; color: var(--ink-2);
+  }
+  .pick-row:first-child { border-top: 0; }
+  .pick-row:hover { background: #f8fbff; }
+  .pick-row.is-selected { background: #f5faff; }
+  .type-icon {
+    width: 28px; height: 28px; flex-shrink: 0; border-radius: 8px;
+    display: grid; place-items: center;
+  }
+  .type-icon svg { width: 14px; height: 14px; }
+  .type-icon.user { color: #2563be; background: #edf4ff; }
+  .type-icon.dept { color: #0f766e; background: #e8f7f4; }
+  .type-icon.role { color: #99600b; background: #fff5df; }
+  .pick-main { flex: 1; min-width: 0; }
+  .pick-name { display: block; color: #223249; font-size: 12.5px; font-weight: 650; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick-meta { display: block; margin-top: 2px; color: #8090a4; font-size: 10.5px; line-height: 1.4; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pick-side { margin-left: auto; flex-shrink: 0; color: #8a99ae; font-size: 10.5px; display: inline-flex; align-items: center; gap: 7px; }
+  .pick-check {
+    width: 18px; height: 18px; border-radius: 6px; border: 1.5px solid #cbd7e5;
+    display: grid; place-items: center; color: #fff; background: #fff;
+  }
+  .pick-check svg { width: 11px; height: 11px; }
+  .pick-row.is-selected .pick-check { background: var(--primary); border-color: var(--primary); }
+  .pick-empty { padding: 34px 16px; text-align: center; color: #8796a9; font-size: 11.5px; }
+  .pick-empty b { display: block; color: #617186; font-size: 12px; margin-bottom: 3px; }
+
+  .selected-block { margin-top: 12px; }
+  .selected-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; color: #6f8094; font-size: 11px; }
+  .selected-head b { color: #334155; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .text-action { border: 0; background: transparent; color: var(--primary); padding: 2px 4px; border-radius: 5px; font-size: 11px; font-weight: 600; }
+  .text-action:hover { background: var(--primary-soft); }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 7px; }
+  .target-chip {
+    display: inline-flex; align-items: center; gap: 5px;
+    border-radius: 7px; padding: 4px 5px 4px 7px; font-size: 11px; font-weight: 600;
+    border: 1px solid transparent;
+  }
+  .target-chip.user { color: #245eae; background: #edf4ff; border-color: #d7e6fc; }
+  .target-chip.dept { color: #0d6b63; background: #e8f7f4; border-color: #cdeae4; }
+  .target-chip.role { color: #8f5807; background: #fff5df; border-color: #f5e1b9; }
+  .target-chip svg { width: 11px; height: 11px; }
+  .chip-remove { border: 0; background: transparent; color: currentColor; opacity: .58; width: 17px; height: 17px; border-radius: 5px; display: grid; place-items: center; padding: 0; }
+  .chip-remove:hover { opacity: 1; background: rgba(15, 23, 42, .06); }
+  .chip-remove svg { width: 10px; height: 10px; }
+  .selection-empty { color: #9aa8b9; font-size: 11px; padding: 3px 0 1px; }
+
+  .message-field { margin-top: 14px; }
+  .field-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 5px; }
+  .field-head label { color: #516278; font-size: 11px; font-weight: 650; }
+  .field-head label span { color: #9ba9ba; font-weight: 400; }
+  .field-counter { color: #9aa8ba; font-size: 10.5px; font-variant-numeric: tabular-nums; }
+  .message-field textarea {
+    width: 100%; min-height: 68px; resize: vertical;
+    border: 1px solid #d9e3ef; border-radius: 10px; padding: 9px 11px;
+    background: #fff; font-size: 12px; line-height: 1.55; color: var(--ink);
+  }
+  .message-field textarea::placeholder { color: #9ba9ba; }
+  .message-field textarea:focus { border-color: #83b5f5; outline: none; box-shadow: 0 0 0 3px rgba(22, 119, 255, .11); }
+
+  .share-preview-pane {
+    border-left: 1px solid var(--line); background: #f8fafd;
+    padding: 18px 18px 20px; display: flex; flex-direction: column; min-width: 0;
+  }
+  .pane-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: #7b8ca2; font-size: 10.5px; font-weight: 600; margin-bottom: 8px; }
+  .pane-label .dot { display: inline-flex; align-items: center; gap: 5px; }
+  .pane-label .dot::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #88a8d0; }
+  .share-view-title { margin: 11px 0 0; color: var(--ink); font-size: 13px; font-weight: 700; line-height: 1.45; }
+  .share-view-meta { margin: 3px 0 0; color: #8291a5; font-size: 10.5px; }
+  .reach-card { margin-top: 14px; border: 1px solid #e0e9f4; background: #fff; border-radius: 12px; padding: 13px 13px 12px; }
+  .reach-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; }
+  .reach-label { color: #75859b; font-size: 10.5px; line-height: 1.4; }
+  .reach-number { margin-top: 2px; color: var(--ink); font-size: 27px; line-height: 1.1; font-weight: 740; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+  .reach-number .unit { margin-left: 3px; color: #8190a4; font-size: 11px; font-weight: 550; letter-spacing: 0; }
+  .reach-dedup { color: #8b9aad; font-size: 10px; line-height: 1.4; text-align: right; }
+  .reach-breakdown { margin-top: 10px; padding-top: 10px; border-top: 1px solid #eef2f7; display: flex; flex-wrap: wrap; gap: 6px; }
+  .breakdown-chip { display: inline-flex; align-items: center; gap: 5px; border-radius: 6px; padding: 3px 6px; font-size: 10.5px; font-weight: 600; }
+  .breakdown-chip.user { color: #2a62ac; background: #f0f6ff; }
+  .breakdown-chip.dept { color: #156c65; background: #edf9f6; }
+  .breakdown-chip.role { color: #91600d; background: #fff7e7; }
+  .breakdown-chip.none { color: #95a3b5; background: #f3f6fa; font-weight: 500; }
+  .reach-footnote { margin: 9px 0 0; color: #8a99ac; font-size: 10.5px; line-height: 1.55; }
+  .share-rule { margin-top: auto; padding-top: 14px; display: flex; align-items: flex-start; gap: 8px; color: #7d8da1; font-size: 10.5px; line-height: 1.55; }
+  .share-rule svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 1px; color: #99a9bc; }
+  .share-rule b { color: #5f7085; font-weight: 650; }
+
+  /* ==================== 迷你视图预览 ==================== */
+  .mini-board {
+    width: 100%; display: grid; grid-template-columns: repeat(12, minmax(0, 1fr));
+    gap: 4px; padding: 7px; border-radius: 10px;
+    background: #eef3f9; border: 1px solid #e0e8f2; overflow: hidden;
+    max-height: 176px;
+  }
+  .mini-board.compact { padding: 5px; gap: 3px; border-radius: 8px; max-height: 132px; }
+  .mini-widget {
+    min-width: 0; overflow: hidden; background: #fff; border: 1px solid #dbe5f0;
+    border-radius: 6px; padding: 6px 6px 5px;
+  }
+  .mini-board.compact .mini-widget { padding: 4px 5px; border-radius: 5px; }
+  .mini-title { color: #4d5f77; font-size: 7px; font-weight: 650; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini-board.compact .mini-title { font-size: 6px; }
+  .mini-body { margin-top: 4px; }
+  .mini-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; }
+  .mini-metric { min-width: 0; }
+  .mini-metric i { display: block; width: 60%; height: 3px; border-radius: 2px; background: #dbe5f0; }
+  .mini-metric b { display: block; margin-top: 3px; color: #53647b; font-size: 6.5px; font-weight: 650; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mini-board.compact .mini-metric b { font-size: 5.5px; }
+  .mini-list-row { display: flex; align-items: center; gap: 3px; margin-top: 4px; }
+  .mini-list-row i { width: 3px; height: 3px; border-radius: 50%; flex-shrink: 0; }
+  .mini-list-row i.red { background: #e47770; }
+  .mini-list-row i.amber { background: #edb352; }
+  .mini-list-row i.blue { background: #72a8ea; }
+  .mini-list-row i.green { background: #71c4a5; }
+  .mini-list-row i.slate { background: #b7c3d3; }
+  .mini-list-row span { height: 3px; flex: 1; border-radius: 2px; background: #e3ebf4; }
+  .mini-list-row b { width: 17px; height: 7px; border-radius: 99px; background: #eef4fb; flex-shrink: 0; }
+  .mini-task-row { display: flex; align-items: center; gap: 3px; margin-top: 4px; }
+  .mini-task-row i { width: 5px; height: 5px; border-radius: 2px; border: 1px solid #ccd8e6; flex-shrink: 0; }
+  .mini-task-row i.done { background: #86c7af; border-color: #86c7af; }
+  .mini-task-row span { height: 3px; flex: 1; border-radius: 2px; background: #e3ebf4; }
+  .mini-links { display: flex; gap: 4px; }
+  .mini-links span { height: 12px; min-width: 0; flex: 1; border-radius: 4px; background: #f1f6fc; border: 1px solid #e1eaf4; }
+  .mini-board .mini-title-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
+
+  /* ==================== 分享中心 ==================== */
+  .dialog-center { width: min(920px, 100%); max-height: calc(100vh - var(--proto-h) - 48px); }
+  .center-tabs {
+    flex-shrink: 0; display: flex; align-items: center; gap: 2px;
+    padding: 9px 20px 0; border-bottom: 1px solid var(--line); background: #fff;
+  }
+  .center-tab {
+    position: relative; border: 0; background: transparent; color: #6c7d92;
+    padding: 8px 9px 11px; display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12px; font-weight: 650; white-space: nowrap;
+  }
+  .center-tab:hover { color: var(--ink); }
+  .center-tab.active { color: var(--ink); }
+  .center-tab.active::after { content: ""; position: absolute; left: 9px; right: 9px; bottom: -1px; height: 2px; background: var(--primary); border-radius: 2px; }
+  .center-tab .count {
+    min-width: 18px; height: 18px; padding: 0 5px; display: inline-grid; place-items: center;
+    border-radius: 999px; background: #eef3f9; color: #64758a; font-size: 10px; font-weight: 650; font-variant-numeric: tabular-nums;
+  }
+  .center-tab.active .count { background: var(--primary-soft); color: var(--primary); }
+  .center-body { flex: 1; min-height: 0; overflow-y: auto; padding: 16px 20px 18px; background: #f8fafd; }
+  .center-foot { background: #fff; }
+
+  .received-card {
+    border: 1px solid #e1e9f3; background: #fff; border-radius: 13px;
+    box-shadow: var(--shadow-xs); overflow: hidden;
+  }
+  .received-card + .received-card { margin-top: 12px; }
+  .received-source { display: flex; align-items: center; gap: 9px; padding: 12px 14px 0; }
+  .received-source .avatar { width: 26px; height: 26px; border-radius: 8px; font-size: 10.5px; background: #e8f0fb; color: #37669f; }
+  .source-main { min-width: 0; flex: 1; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .source-main b { color: #2d3d52; font-size: 11.5px; font-weight: 650; }
+  .source-main span { color: #8a99ad; font-size: 10.5px; }
+  .source-time { color: #95a3b5; font-size: 10.5px; white-space: nowrap; }
+  .received-main { display: grid; grid-template-columns: minmax(0, 1fr) 228px; gap: 16px; padding: 10px 14px 14px; align-items: start; }
+  .received-content { min-width: 0; }
+  .received-title-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .received-title-row h3 { margin: 0; color: var(--ink); font-size: 15px; line-height: 1.4; font-weight: 720; letter-spacing: -.01em; }
+  .status-pill { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 2px 7px; font-size: 10px; font-weight: 650; line-height: 1.45; white-space: nowrap; }
+  .status-pill.pending { color: #99600b; background: var(--amber-soft); }
+  .status-pill.saved { color: #0f7555; background: var(--green-soft); }
+  .status-pill.sent { color: #2260ad; background: var(--primary-soft); }
+  .status-pill.done { color: #0f7555; background: var(--green-soft); }
+  .received-message { margin: 8px 0 0; padding-left: 10px; border-left: 2px solid #d2e3f8; color: #586b82; font-size: 11.5px; line-height: 1.6; }
+  .received-facts { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin-top: 10px; color: #8494a8; font-size: 10.5px; }
+  .fact { display: inline-flex; align-items: center; gap: 4px; }
+  .fact svg { width: 12px; height: 12px; }
+  .fact-sep { color: #c5d0de; }
+  .received-actions { margin-top: 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .received-thumb { min-width: 0; align-self: center; }
+  .received-thumb .mini-board { max-height: 128px; }
+  .saved-card .received-thumb { opacity: .9; }
+
+  .center-empty {
+    min-height: 260px; border: 1px dashed #cedbea; border-radius: 13px; background: #fff;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 30px 20px;
+  }
+  .center-empty .empty-icon { width: 44px; height: 44px; border-radius: 13px; background: #f2f7fd; color: #88a6c7; display: grid; place-items: center; margin-bottom: 11px; }
+  .center-empty .empty-icon svg { width: 21px; height: 21px; }
+  .center-empty h3 { margin: 0 0 4px; color: #46586f; font-size: 13px; font-weight: 650; }
+  .center-empty p { margin: 0; max-width: 360px; color: #8b9aad; font-size: 11.5px; line-height: 1.55; }
+  .center-empty .btn { margin-top: 13px; }
+
+  .sent-card { border: 1px solid #e1e9f3; background: #fff; border-radius: 13px; box-shadow: var(--shadow-xs); padding: 14px 15px 14px; }
+  .sent-card + .sent-card { margin-top: 12px; }
+  .sent-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+  .sent-head h3 { margin: 0; color: var(--ink); font-size: 14px; font-weight: 720; line-height: 1.45; }
+  .sent-sub { margin-top: 3px; color: #8493a6; font-size: 10.5px; }
+  .sent-targets { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 10px; }
+  .sent-target {
+    display: inline-flex; align-items: center; gap: 4px;
+    border-radius: 6px; padding: 3px 6px; font-size: 10.5px; font-weight: 600;
+  }
+  .sent-target.user { color: #245eae; background: #edf4ff; }
+  .sent-target.dept { color: #0d6b63; background: #e8f7f4; }
+  .sent-target.role { color: #8f5807; background: #fff5df; }
+  .sent-target svg { width: 11px; height: 11px; }
+  .sent-message { margin: 10px 0 0; padding: 7px 9px; border-radius: 7px; background: #f8fafd; color: #64758b; font-size: 11px; line-height: 1.55; }
+  .sent-reach { margin-top: 13px; padding-top: 11px; border-top: 1px solid #eef2f7; display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .reach-total { display: flex; align-items: baseline; gap: 4px; flex-shrink: 0; }
+  .reach-total b { color: #2c3c52; font-size: 19px; line-height: 1; font-weight: 730; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .reach-total span { color: #8493a6; font-size: 10.5px; }
+  .sent-progress-wrap { flex: 1; min-width: 190px; }
+  .progress-track { display: flex; height: 6px; border-radius: 99px; overflow: hidden; background: #eef3f9; }
+  .progress-track .seg { display: block; height: 100%; min-width: 0; }
+  .seg.saved { background: #4caf8e; }
+  .seg.pending { background: #edc36f; }
+  .seg.ignored { background: #c7d2e0; }
+  .progress-legend { margin-top: 6px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: #7b8ca1; font-size: 10px; }
+  .legend-item { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .legend-dot { width: 6px; height: 6px; border-radius: 50%; }
+  .legend-dot.saved { background: #4caf8e; }
+  .legend-dot.pending { background: #edc36f; }
+  .legend-dot.ignored { background: #c7d2e0; }
+
+  /* ==================== 保存视图弹窗 ==================== */
+  .dialog-save { width: min(520px, 100%); max-height: calc(100vh - var(--proto-h) - 48px); }
+  .save-body { padding: 17px 20px 18px; overflow-y: auto; }
+  .save-preview-card { display: flex; align-items: center; gap: 13px; padding: 11px; border: 1px solid #e1e9f3; border-radius: 12px; background: #f8fafd; }
+  .save-preview-thumb { width: 148px; flex-shrink: 0; }
+  .save-preview-thumb .mini-board { max-height: 104px; padding: 5px; gap: 3px; }
+  .save-preview-copy { min-width: 0; }
+  .save-from { color: #76869b; font-size: 10.5px; }
+  .save-preview-copy h3 { margin: 3px 0 0; color: var(--ink); font-size: 13.5px; line-height: 1.4; font-weight: 700; }
+  .save-preview-copy p { margin: 3px 0 0; color: #8a99ad; font-size: 10.5px; }
+  .save-field { margin-top: 15px; }
+  .save-field label { display: block; color: #4d5f76; font-size: 11.5px; font-weight: 650; margin-bottom: 5px; }
+  .save-field input { width: 100%; height: 37px; border: 1px solid #d6e1ee; border-radius: 9px; padding: 0 10px; font-size: 13px; font-weight: 600; color: var(--ink); }
+  .save-field input::placeholder { color: #a0aec0; font-weight: 400; }
+  .save-field input:focus { border-color: #83b5f5; outline: none; box-shadow: 0 0 0 3px rgba(22, 119, 255, .11); }
+  .save-hint { min-height: 18px; margin: 5px 0 0; color: #8a99ad; font-size: 10.5px; line-height: 1.5; }
+  .save-hint.warn { color: #a05f08; }
+  .save-hint.error { color: #bd352e; }
+  .save-policy { margin-top: 13px; border-top: 1px solid #edf2f7; padding-top: 12px; display: flex; flex-direction: column; gap: 9px; }
+  .policy-row { display: flex; align-items: flex-start; gap: 8px; color: #6e8094; font-size: 11px; line-height: 1.55; }
+  .policy-row svg { width: 14px; height: 14px; color: #8fa3ba; flex-shrink: 0; margin-top: 1px; }
+  .policy-row b { color: #516278; font-weight: 650; }
+
+  /* ==================== 轻提示 ==================== */
+  .toast {
+    position: fixed; z-index: 130; left: 50%; bottom: 24px; transform: translateX(-50%);
+    width: max-content; max-width: min(440px, calc(100vw - 32px));
+    display: flex; align-items: flex-start; gap: 9px;
+    padding: 11px 13px; border-radius: 11px;
+    background: #101a2b; color: #fff; box-shadow: 0 16px 36px -15px rgba(15, 23, 42, .48);
+    font-size: 12px; line-height: 1.45;
+  }
+  .toast-icon { width: 18px; height: 18px; border-radius: 50%; flex-shrink: 0; display: grid; place-items: center; background: #1d8c67; color: #fff; margin-top: 1px; }
+  .toast-icon svg { width: 11px; height: 11px; }
+  .toast-copy { min-width: 0; }
+  .toast-copy b { display: block; font-weight: 650; }
+  .toast-copy span { display: block; margin-top: 2px; color: #a9b9ce; font-size: 10.5px; }
+  .toast-copy span:empty { display: none; }
+
+  @media (max-width: 1120px) {
+    .sidebar { width: 188px; }
+    .page-wrap { padding-left: 22px; padding-right: 22px; }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 13px; }
+    .kpi-item:nth-child(3) { border-left: 0; padding-left: 0; }
+    .kpi-item:nth-child(4) { padding-right: 0; }
+  }
+  @media (max-width: 1040px) {
+    .w-4, .w-6 { grid-column: span 6; }
+    .w-5, .w-7, .w-8 { grid-column: span 12; }
+    .link-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 900px) {
+    .sidebar { display: none; }
+    .page-wrap { padding: 18px 18px 48px; }
+    .reviewer-note { display: none; }
+  }
+  @media (max-width: 820px) {
+    .modal-mask { padding: 14px 12px; align-items: flex-start; }
+    .dialog { max-height: calc(100vh - var(--proto-h) - 28px); border-radius: 15px; }
+    .share-grid { grid-template-columns: 1fr; }
+    .share-preview-pane { border-left: 0; border-top: 1px solid var(--line); }
+    .share-rule { margin-top: 0; padding-top: 10px; }
+    .share-preview-pane .mini-board { max-height: 146px; }
+    .received-main { grid-template-columns: 1fr; }
+    .received-thumb { order: -1; max-width: 300px; }
+    .received-thumb .mini-board { max-height: 112px; }
+  }
+  @media (max-width: 680px) {
+    .reviewer-bar { gap: 7px 9px; padding: 8px 11px; }
+    .reviewer-id { flex: 1; }
+    .reviewer-id span:last-child { display: none; }
+    .reviewer-actions { margin-left: 0; }
+    .scenario-tabs { order: 3; width: 100%; overflow-x: auto; }
+    .scenario-tab { flex: 1; justify-content: center; padding-right: 7px; }
+    .page-wrap { padding: 16px 12px 42px; }
+    .page-title { font-size: 20px; }
+    .view-pills { width: 100%; }
+    .view-pill { flex: 1; justify-content: center; }
+    .header-actions { width: 100%; }
+    .header-actions .btn { flex: 1; }
+    .top-tab-list { gap: 17px; }
+    .tab-meta { display: none; }
+    .workbench-grid { gap: 11px; }
+    .link-grid { grid-template-columns: 1fr; }
+    .dialog-head { padding: 14px 14px 12px; }
+    .dialog-head h2 { font-size: 15px; }
+    .dialog-foot { padding: 10px 14px; }
+    .foot-note { display: none; }
+    .foot-actions { width: 100%; justify-content: flex-end; }
+    .share-picker, .share-preview-pane { padding: 15px 14px; }
+    .center-tabs { padding-left: 12px; padding-right: 12px; }
+    .center-body { padding: 12px; }
+    .center-foot .btn { width: 100%; }
+    .save-body { padding: 14px; }
+    .save-preview-card { align-items: flex-start; }
+    .save-preview-thumb { width: 112px; }
+    .received-main { padding: 10px 12px 13px; }
+    .received-source { padding: 12px 12px 0; }
+    .toast { bottom: 14px; }
+  }
+  @media (max-width: 460px) {
+    .kpi-grid { grid-template-columns: 1fr; }
+    .kpi-item { border-left: 0; padding: 0 0 11px; border-bottom: 1px solid #eef2f7; }
+    .kpi-item:nth-child(4) { border-bottom: 0; padding-bottom: 0; }
+    .kpi-value { font-size: 24px; }
+    .share-tab { padding-inline: 10px; }
+    .share-tab svg { display: none; }
+    .pick-side .pick-meta-extra { display: none; }
+    .save-preview-card { display: block; }
+    .save-preview-thumb { width: 148px; }
+    .save-preview-copy { margin-top: 9px; }
+    .sent-head { display: block; }
+    .sent-head .status-pill { margin-top: 6px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
+</style>
+</head>
+<body>
+
+<!-- ==================== 评审导览条 ==================== -->
+<div class="reviewer-bar" id="reviewerBar">
+  <div class="reviewer-id">
+    <span class="mark" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
+    </span>
+    <b>视图分享</b><span>交互原型</span>
+  </div>
+  <div class="scenario-tabs" role="tablist" aria-label="演示场景">
+    <button type="button" class="scenario-tab active" data-scenario="share" role="tab" aria-selected="true"><span class="step">1</span>发起分享</button>
+    <button type="button" class="scenario-tab" data-scenario="receive" role="tab" aria-selected="false"><span class="step">2</span>收到并保存</button>
+    <button type="button" class="scenario-tab" data-scenario="sent" role="tab" aria-selected="false"><span class="step">3</span>分享记录</button>
+  </div>
+  <p class="reviewer-note">演示数据，仅用于确认交互：从工作台分享视图，再切换为接收人保存到自己的视图。</p>
+  <div class="reviewer-actions">
+    <button type="button" class="reviewer-btn" id="resetDemoBtn">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/></svg>
+      重置演示
+    </button>
+  </div>
+</div>
+
+<!-- ==================== 工作台外壳 ==================== -->
+<div class="app-shell" id="appShell">
+  <aside class="sidebar" aria-label="平台导航">
+    <div class="brand">
+      <span class="brand-logo">N</span>
+      <span>NanZi AI 平台</span>
+    </div>
+    <nav class="sidebar-nav">
+      <div class="nav-label">工作空间</div>
+      <button type="button" class="nav-item active" data-nav="我的工作台">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+        我的工作台
+      </button>
+      <button type="button" class="nav-item" data-nav="智能助手">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        智能助手
+      </button>
+      <button type="button" class="nav-item" data-nav="资源广场">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>
+        资源广场
+      </button>
+      <button type="button" class="nav-item" data-nav="技能广场">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 14.6 8.4 20.5 9.3 16.2 13.5 17.3 19.4 12 16.6 6.7 19.4 7.8 13.5 3.5 9.3 9.4 8.4z"/></svg>
+        技能广场
+      </button>
+      <div class="nav-label">工作资产</div>
+      <button type="button" class="nav-item" data-nav="知识库">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5z"/><path d="M4 5.5v16"/></svg>
+        知识库
+      </button>
+      <button type="button" class="nav-item" data-nav="文件空间">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>
+        文件空间
+      </button>
+    </nav>
+    <div class="sidebar-foot">
+      <span class="avatar" id="sidebarAvatar">周</span>
+      <div class="sidebar-user">
+        <b id="sidebarName">周予安</b>
+        <span id="sidebarDept">客户成功部</span>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main-area">
+    <div class="page-wrap">
+      <header class="page-header">
+        <div class="title-cluster">
+          <h1 class="page-title">我的工作台</h1>
+          <div class="view-pills" id="viewPills" role="tablist" aria-label="自定义工作台视图"></div>
+        </div>
+        <div class="header-actions">
+          <button type="button" class="btn btn-soft" id="shareCenterBtn" title="查看收到的分享和我发出的分享">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+            分享中心
+            <span class="count-badge" id="pendingBadge" hidden></span>
+          </button>
+          <button type="button" class="btn" id="refreshBtn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4v5h.6m14.8 2A8 8 0 0 0 4.6 9m0 0H9m11 11v-5h-.6m0 0A8 8 0 0 1 4.6 13m14.8 2H15"/></svg>
+            刷新
+          </button>
+          <button type="button" class="btn" id="shareViewBtn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
+            分享视图
+          </button>
+          <button type="button" class="btn btn-primary" id="customizeBtn">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M6.5 14v7M3 17.5h7"/></svg>
+            自定义工作台
+          </button>
+        </div>
+      </header>
+
+      <div class="top-tabs">
+        <div class="top-tab-list" role="tablist" aria-label="工作台一级导航">
+          <button type="button" class="top-tab active" data-top-tab="workbench" role="tab" aria-selected="true">工作台</button>
+          <button type="button" class="top-tab" data-top-tab="square" role="tab" aria-selected="false">资源广场</button>
+          <button type="button" class="top-tab" data-top-tab="gallery" role="tab" aria-selected="false">技能广场</button>
+        </div>
+        <div class="tab-meta" id="tabMeta"></div>
+      </div>
+
+      <div class="view-context" id="viewContext"></div>
+      <section id="workbenchContent" aria-label="当前工作台视图"></section>
+    </div>
+  </main>
+</div>
+
+<!-- ==================== 分享弹窗 ==================== -->
+<div class="modal-mask" id="shareMask" hidden>
+  <section class="dialog dialog-share" role="dialog" aria-modal="true" aria-labelledby="shareTitle" aria-describedby="shareSub">
+    <header class="dialog-head">
+      <div class="dialog-title-wrap">
+        <span class="dialog-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>
+        </span>
+        <div>
+          <h2 id="shareTitle">分享视图</h2>
+          <p id="shareSub"></p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="shareCloseBtn" aria-label="关闭分享弹窗" title="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+
+    <div class="share-grid">
+      <div class="share-picker">
+        <div class="section-heading">
+          <div>
+            <h3>分享给谁</h3>
+            <p>可同时选择指定人、部门和角色，送达时按人去重。</p>
+          </div>
+          <span class="section-kicker">必选</span>
+        </div>
+
+        <div class="share-tabs" role="tablist" aria-label="选择接收对象类型">
+          <button type="button" class="share-tab active" data-share-tab="user" role="tab" aria-selected="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></svg>
+            指定人<span class="n" data-share-tab-count="user">0</span>
+          </button>
+          <button type="button" class="share-tab" data-share-tab="dept" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18M6 21V7l6-4 6 4v14M9 10h.01M15 10h.01M9 14h.01M15 14h.01M9 18h.01M15 18h.01"/></svg>
+            部门<span class="n" data-share-tab-count="dept">0</span>
+          </button>
+          <button type="button" class="share-tab" data-share-tab="role" role="tab" aria-selected="false">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 4.5 6v5.2c0 4.7 3.2 8.1 7.5 9.8 4.3-1.7 7.5-5.1 7.5-9.8V6z"/><path d="m9 12 2 2 4-4"/></svg>
+            角色<span class="n" data-share-tab-count="role">0</span>
+          </button>
+        </div>
+
+        <div class="search-field">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="search" id="shareSearch" autocomplete="off" placeholder="搜索姓名、职位或部门">
+          <button type="button" class="search-clear" id="shareSearchClear" aria-label="清空搜索" hidden>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+
+        <div class="pick-list" id="sharePickList" role="group" aria-label="可选择的接收对象"></div>
+
+        <div class="selected-block">
+          <div class="selected-head">
+            <span>已选择 <b id="selectedTargetCount">0</b> 个对象</span>
+            <button type="button" class="text-action" id="clearSelectedBtn" hidden>清空</button>
+          </div>
+          <div class="chips" id="selectedChips"></div>
+        </div>
+
+        <div class="message-field">
+          <div class="field-head">
+            <label for="shareMessage">附言 <span>（可选）</span></label>
+            <span class="field-counter" id="shareMessageCount">0/120</span>
+          </div>
+          <textarea id="shareMessage" maxlength="120" rows="3" placeholder="说一句用途，方便对方判断要不要保存，比如：下周启动 Q1 续约，这版把风险队列和跟进节奏放到了一起。"></textarea>
+        </div>
+      </div>
+
+      <aside class="share-preview-pane" aria-label="分享预览与送达范围">
+        <div class="pane-label"><span class="dot">将分享的视图</span><span id="shareViewBadge">独立副本</span></div>
+        <div id="sharePreviewBoard"></div>
+        <h3 class="share-view-title" id="shareViewName"></h3>
+        <p class="share-view-meta" id="shareViewMeta"></p>
+
+        <div class="reach-card">
+          <div class="reach-top">
+            <div>
+              <div class="reach-label">预计送达</div>
+              <div class="reach-number"><span id="shareReachCount">0</span><span class="unit">人</span></div>
+            </div>
+            <div class="reach-dedup">已去重<br>自动排除你本人</div>
+          </div>
+          <div class="reach-breakdown" id="reachBreakdown"></div>
+          <p class="reach-footnote">部门与角色按发送时的成员名单计算；存在重叠时同一个人只会收到一次。</p>
+        </div>
+
+        <div class="share-rule">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12h6"/></svg>
+          <span><b>只分享视图布局。</b>数据仍按接收人的权限加载，对方不会看到你的其他视图。</span>
+        </div>
+      </aside>
+    </div>
+
+    <footer class="dialog-foot">
+      <p class="foot-note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>
+        对方接受后，可以保存为自己的独立视图。
+      </p>
+      <div class="foot-actions">
+        <button type="button" class="btn" id="shareCancelBtn">取消</button>
+        <button type="button" class="btn btn-primary" id="shareSendBtn" disabled>选择接收对象</button>
+      </div>
+    </footer>
+  </section>
+</div>
+
+<!-- ==================== 分享中心 ==================== -->
+<div class="modal-mask" id="centerMask" hidden>
+  <section class="dialog dialog-center" role="dialog" aria-modal="true" aria-labelledby="centerTitle" aria-describedby="centerSub">
+    <header class="dialog-head">
+      <div class="dialog-title-wrap">
+        <span class="dialog-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>
+        </span>
+        <div>
+          <h2 id="centerTitle">分享中心</h2>
+          <p id="centerSub">收到的分享在这里处理；保存后成为你的独立视图。</p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="centerCloseBtn" aria-label="关闭分享中心" title="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+
+    <div class="center-tabs" role="tablist" aria-label="分享中心分类">
+      <button type="button" class="center-tab active" data-center-tab="received" role="tab" aria-selected="true">
+        收到的分享<span class="count" id="receivedTabCount">0</span>
+      </button>
+      <button type="button" class="center-tab" data-center-tab="sent" role="tab" aria-selected="false">
+        我发出的<span class="count" id="sentTabCount">0</span>
+      </button>
+    </div>
+
+    <div class="center-body" id="centerBody"></div>
+
+    <footer class="dialog-foot center-foot">
+      <p class="foot-note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M6.5 14v7M3 17.5h7"/></svg>
+        保存后归你所有；原分享者的后续修改不会同步到你的副本。
+      </p>
+      <div class="foot-actions">
+        <button type="button" class="btn btn-dark" id="centerDoneBtn">完成</button>
+      </div>
+    </footer>
+  </section>
+</div>
+
+<!-- ==================== 保存到我的视图 ==================== -->
+<div class="modal-mask" id="saveMask" hidden>
+  <section class="dialog dialog-save" role="dialog" aria-modal="true" aria-labelledby="saveTitle">
+    <header class="dialog-head">
+      <div class="dialog-title-wrap">
+        <span class="dialog-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12M7 10l5 5 5-5"/><path d="M5 21h14"/></svg>
+        </span>
+        <div>
+          <h2 id="saveTitle">保存到我的视图</h2>
+          <p>保存后可以在工作台页签中随时打开和编辑。</p>
+        </div>
+      </div>
+      <button type="button" class="icon-btn" id="saveCloseBtn" aria-label="关闭保存弹窗" title="关闭">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+
+    <div class="save-body">
+      <div class="save-preview-card">
+        <div class="save-preview-thumb" id="savePreviewThumb"></div>
+        <div class="save-preview-copy">
+          <div class="save-from" id="saveFrom"></div>
+          <h3 id="saveViewTitle"></h3>
+          <p id="saveViewMeta"></p>
+        </div>
+      </div>
+
+      <div class="save-field">
+        <label for="saveName">视图名称</label>
+        <input type="text" id="saveName" maxlength="32" autocomplete="off" placeholder="给视图起个名字">
+        <p class="save-hint" id="saveNameHint"></p>
+      </div>
+
+      <div class="save-policy">
+        <div class="policy-row">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M6.5 14v7M3 17.5h7"/></svg>
+          <span><b>独立副本。</b>保存后归你所有；原分享者的后续修改不会同步，你也不会影响对方。</span>
+        </div>
+        <div class="policy-row">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12h6"/></svg>
+          <span><b>数据按你的权限加载。</b>保存的是布局与组件配置，不包含数据；无权访问的报表或知识库会提示无权限。</span>
+        </div>
+        <div class="policy-row">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4l10.5-10.5a2.8 2.8 0 0 0-4-4L4 16v4z"/><path d="m13.5 6.5 4 4"/></svg>
+          <span><b>可继续调整。</b>保存后可在「自定义工作台」中重新排序、替换组件或改宽度。</span>
+        </div>
+      </div>
+    </div>
+
+    <footer class="dialog-foot">
+      <p class="foot-note">保存在你个人的工作台下。</p>
+      <div class="foot-actions">
+        <button type="button" class="btn" id="saveCancelBtn">取消</button>
+        <button type="button" class="btn btn-primary" id="saveConfirmBtn">保存到我的视图</button>
+      </div>
+    </footer>
+  </section>
+</div>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden>
+  <span class="toast-icon" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="m5 12 4.5 4.5L19 7"/></svg>
+  </span>
+  <div class="toast-copy">
+    <b id="toastTitle"></b>
+    <span id="toastDetail"></span>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  var SENDER_ID = "u_zhouyan";
+  var RECEIVER_ID = "u_linxia";
+
+  var ICONS = {
+    user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></svg>',
+    dept: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 21h18M6 21V7l6-4 6 4v14M9 10h.01M15 10h.01M9 14h.01M15 14h.01M9 18h.01M15 18h.01"/></svg>',
+    role: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 4.5 6v5.2c0 4.7 3.2 8.1 7.5 9.8 4.3-1.7 7.5-5.1 7.5-9.8V6z"/><path d="m9 12 2 2 4-4"/></svg>',
+    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6"><path d="m5 12 4.5 4.5L19 7"/></svg>',
+    lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="10" width="16" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>',
+    inbox: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>',
+    layers: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12 2 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 17l9 5 9-5"/></svg>',
+    share: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98"/></svg>',
+    link: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10 13a5 5 0 0 0 7.07 0l2.12-2.12a5 5 0 0 0-7.07-7.07L11 4.93"/><path d="M14 11a5 5 0 0 0-7.07 0L4.81 13.12a5 5 0 0 0 7.07 7.07L13 19.07"/></svg>',
+    arrow: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m9 18 6-6-6-6"/></svg>',
+    info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 8v4M12 16h.01"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12h14"/></svg>',
+    empty: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></svg>'
+  };
+
+  var USERS = [
+    { id: "u_zhouyan", name: "周予安", username: "zhouyan", deptId: "d_cs", dept: "客户成功部", title: "客户成功经理", roles: ["客户成功经理", "项目管理员"], initials: "周" },
+    { id: "u_linxia", name: "林夏", username: "linxia", deptId: "d_cs", dept: "客户成功部", title: "客户成功经理", roles: ["客户成功经理", "项目管理员"], initials: "林" },
+    { id: "u_zhouming", name: "周明", username: "zhouming", deptId: "d_cs", dept: "客户成功部", title: "客户成功经理", roles: ["客户成功经理"], initials: "周" },
+    { id: "u_hechuan", name: "何川", username: "hechuan", deptId: "d_cs", dept: "客户成功部", title: "高级客户成功经理", roles: ["客户成功经理", "项目管理员"], initials: "何" },
+    { id: "u_tangning", name: "唐宁", username: "tangning", deptId: "d_cs", dept: "客户成功部", title: "客户成功经理", roles: ["客户成功经理"], initials: "唐" },
+    { id: "u_guqing", name: "顾清", username: "guqing", deptId: "d_di", dept: "数据智能部", title: "数据分析师", roles: ["数据分析师"], initials: "顾" },
+    { id: "u_chenmo", name: "陈默", username: "chenmo", deptId: "d_so", dept: "销售运营部", title: "销售运营", roles: ["销售运营"], initials: "陈" },
+    { id: "u_xujing", name: "许静", username: "xujing", deptId: "d_so", dept: "销售运营部", title: "销售运营", roles: ["销售运营"], initials: "许" },
+    { id: "u_suwan", name: "苏晚", username: "suwan", deptId: "d_pd", dept: "产品设计部", title: "产品设计师", roles: ["产品设计师"], initials: "苏" },
+    { id: "u_zhaolan", name: "赵岚", username: "zhaolan", deptId: "d_rd", dept: "平台研发部", title: "研发工程师", roles: ["研发工程师"], initials: "赵" },
+    { id: "u_songke", name: "宋珂", username: "songke", deptId: "d_rd", dept: "平台研发部", title: "研发工程师", roles: ["研发工程师"], initials: "宋" }
+  ];
+
+  var DEPARTMENTS = [
+    { id: "d_cs", name: "客户成功部", lead: "周予安", desc: "续约、增购与客户健康", members: ["u_zhouyan", "u_linxia", "u_zhouming", "u_hechuan", "u_tangning", "v_cs1", "v_cs2", "v_cs3"] },
+    { id: "d_pd", name: "产品设计部", lead: "苏晚", desc: "产品体验与设计系统", members: ["u_suwan", "v_pd1", "v_pd2", "v_pd3", "v_pd4"] },
+    { id: "d_di", name: "数据智能部", lead: "顾清", desc: "经营分析、指标与数据产品", members: ["u_guqing", "v_di1", "v_di2", "v_di3"] },
+    { id: "d_so", name: "销售运营部", lead: "陈默", desc: "销售流程、政策与运营支持", members: ["u_chenmo", "u_xujing", "v_so1", "v_so2", "v_so3"] },
+    { id: "d_rd", name: "平台研发部", lead: "赵岚", desc: "平台能力与工程交付", members: ["u_zhaolan", "u_songke", "v_rd1", "v_rd2", "v_rd3", "v_rd4"] }
+  ];
+
+  var ROLES = [
+    { id: "r_csm", name: "客户成功经理", desc: "负责续约、客户健康与增购", members: ["u_zhouyan", "u_linxia", "u_zhouming", "u_hechuan", "u_tangning", "v_csm1"] },
+    { id: "r_so", name: "销售运营", desc: "负责销售流程与政策落地", members: ["u_chenmo", "u_xujing", "v_so1", "v_so2"] },
+    { id: "r_da", name: "数据分析师", desc: "负责指标口径与经营分析", members: ["u_guqing", "v_di1", "v_di2"] },
+    { id: "r_head", name: "部门负责人", desc: "查看部门经营与团队进展", members: ["v_head1", "v_head2", "v_head3", "v_head4", "v_head5"] },
+    { id: "r_pm", name: "项目管理员", desc: "维护重点项目与团队协作", members: ["u_zhouyan", "u_linxia", "u_hechuan", "v_pm1"] },
+    { id: "r_design", name: "产品设计师", desc: "负责产品体验与设计规范", members: ["u_suwan", "v_pd1", "v_pd2"] }
+  ];
+
+  var USER_MAP = {};
+  USERS.forEach(function (u) { USER_MAP[u.id] = u; });
+  var DEPT_MAP = {};
+  DEPARTMENTS.forEach(function (d) { DEPT_MAP[d.id] = d; });
+  var ROLE_MAP = {};
+  ROLES.forEach(function (r) { ROLE_MAP[r.id] = r; });
+
+  var TYPE_LABELS = { user: "指定人", dept: "部门", role: "角色" };
+
+  var SENDER_VIEWS = [
+    {
+      id: "v_renewal",
+      name: "客户续约作战板",
+      description: "Q1 续约风险与本周跟进节奏",
+      updated: "12月30日 18:20",
+      widgets: [
+        {
+          type: "metrics", span: 12, title: "续约业务概览", subtitle: "数据更新于 12月31日 09:42",
+          metrics: [
+            { label: "本季待续约客户", value: "18", unit: "家", meta: "较上周 +3 家", tone: "", trend: [11, 12, 12, 14, 15, 18] },
+            { label: "预计续约金额", value: "286.4", unit: "万元", meta: "目标达成率 72%", tone: "", trend: [188, 205, 218, 236, 261, 286] },
+            { label: "高风险客户", value: "4", unit: "家", meta: "其中 2 家今日需跟进", tone: "danger", trend: [2, 2, 3, 3, 4, 4] },
+            { label: "已完成续约", value: "7", unit: "家", meta: "较上月 +2 家", tone: "success", trend: [1, 2, 3, 4, 5, 7] }
+          ]
+        },
+        {
+          type: "list", span: 7, title: "续约风险队列", subtitle: "按到期时间与风险等级排序",
+          items: [
+            { title: "华东零售集团", meta: "对接人 沈岚 · 12 天后到期 · ¥68.0 万", badge: "高风险", tone: "red" },
+            { title: "星禾科技", meta: "对接人 周明 · 19 天后到期 · ¥42.6 万", badge: "中风险", tone: "amber" },
+            { title: "蓝鲸教育", meta: "对接人 何川 · 31 天后到期 · ¥26.4 万", badge: "推进中", tone: "blue" },
+            { title: "远山物流", meta: "对接人 唐宁 · 24 天后到期 · ¥31.8 万", badge: "待确认", tone: "slate" }
+          ]
+        },
+        {
+          type: "tasks", span: 5, title: "本周跟进节奏", subtitle: "3 项待办 · 1 项已完成",
+          items: [
+            { title: "回访星禾科技，确认续约预算", meta: "今天 14:00 · 周明", done: false },
+            { title: "提交华东零售续约方案", meta: "周三 · 周予安", done: false },
+            { title: "与法务确认框架协议条款", meta: "周五 · 何川", done: false },
+            { title: "更新 Q1 续约预测", meta: "已完成 · 12月30日", done: true }
+          ]
+        },
+        {
+          type: "links", span: 12, title: "续约资料与话术", subtitle: "团队空间 · 最近使用",
+          links: [
+            { label: "续约报价模板", desc: "2026 Q1 版" },
+            { label: "风险客户沟通话术", desc: "客户成功部" },
+            { label: "Q1 续约政策", desc: "销售运营部" }
+          ]
+        }
+      ]
+    },
+    {
+      id: "v_team",
+      name: "团队周会",
+      description: "团队重点事项与本周协作安排",
+      updated: "12月29日 17:05",
+      widgets: [
+        {
+          type: "metrics", span: 12, title: "团队协作概览", subtitle: "数据更新于 12月31日 09:30",
+          metrics: [
+            { label: "进行中项目", value: "9", unit: "个", meta: "2 个本周验收", tone: "", trend: [7, 8, 8, 9, 9, 9] },
+            { label: "本周到期事项", value: "14", unit: "项", meta: "已完成 8 项", tone: "", trend: [12, 14, 13, 14, 12, 14] },
+            { label: "跨团队依赖", value: "3", unit: "项", meta: "等待产品确认", tone: "danger", trend: [1, 2, 2, 3, 3, 3] }
+          ]
+        },
+        {
+          type: "tasks", span: 7, title: "周会待确认事项", subtitle: "按优先级排序",
+          items: [
+            { title: "确认华东零售续约方案的支持范围", meta: "产品设计部 · 苏晚", done: false },
+            { title: "同步 Q1 续约预测口径", meta: "数据智能部 · 顾清", done: false },
+            { title: "客户成功部周报模板更新", meta: "已完成 · 12月30日", done: true }
+          ]
+        },
+        {
+          type: "list", span: 5, title: "需要关注", subtitle: "最近 7 天",
+          items: [
+            { title: "星禾科技续约预算", meta: "已约定今天 14:00 回访", badge: "今天", tone: "amber" },
+            { title: "华东零售方案评审", meta: "评审意见 3 条待处理", badge: "高优", tone: "red" },
+            { title: "框架协议模板", meta: "法务预计周五反馈", badge: "等待", tone: "slate" }
+          ]
+        }
+      ]
+    }
+  ];
+
+  var RECEIVER_VIEWS = [
+    {
+      id: "v_daily",
+      name: "我的日常",
+      description: "今天的跟进、待办和常用入口",
+      updated: "12月31日 08:55",
+      widgets: [
+        {
+          type: "metrics", span: 12, title: "今天的工作", subtitle: "12月31日 · 周三",
+          metrics: [
+            { label: "待跟进客户", value: "6", unit: "家", meta: "2 家今日到期", tone: "", trend: [4, 5, 5, 6, 6, 6] },
+            { label: "本周待续约", value: "3", unit: "家", meta: "预计金额 ¥96.8 万", tone: "", trend: [1, 2, 2, 3, 3, 3] },
+            { label: "未读分享", value: "1", unit: "条", meta: "来自周予安", tone: "danger", trend: [0, 0, 1, 1, 1, 1] }
+          ]
+        },
+        {
+          type: "tasks", span: 6, title: "今天的跟进", subtitle: "3 项待办",
+          items: [
+            { title: "回访蓝鲸教育，确认续约时间", meta: "今天 11:00 · 何川同步", done: false },
+            { title: "整理华东零售的对接人变更", meta: "今天 15:30", done: false },
+            { title: "更新客户健康度记录", meta: "今天 17:00 前", done: false }
+          ]
+        },
+        {
+          type: "list", span: 6, title: "最近更新的客户", subtitle: "我的客户",
+          items: [
+            { title: "华东零售集团", meta: "高风险 · 上次联系 12月30日", badge: "高风险", tone: "red" },
+            { title: "蓝鲸教育", meta: "推进中 · 上次联系 12月30日", badge: "推进中", tone: "blue" },
+            { title: "远山物流", meta: "待确认 · 上次联系 12月29日", badge: "待确认", tone: "slate" }
+          ]
+        },
+        {
+          type: "links", span: 12, title: "常用入口", subtitle: "我的快捷入口",
+          links: [
+            { label: "新建续约跟进", desc: "常用操作" },
+            { label: "客户健康度", desc: "数据门户" },
+            { label: "续约资料库", desc: "团队空间" }
+          ]
+        }
+      ]
+    },
+    {
+      id: "v_health",
+      name: "客户健康总览",
+      description: "客户健康分布与待处理风险",
+      updated: "12月30日 16:40",
+      widgets: [
+        {
+          type: "metrics", span: 12, title: "客户健康概览", subtitle: "数据更新于 12月31日 09:15",
+          metrics: [
+            { label: "健康客户", value: "42", unit: "家", meta: "占全部客户 76%", tone: "success", trend: [36, 38, 39, 40, 41, 42] },
+            { label: "需关注客户", value: "9", unit: "家", meta: "较上周 -1 家", tone: "", trend: [8, 9, 10, 10, 9, 9] },
+            { label: "高风险客户", value: "4", unit: "家", meta: "2 家已安排跟进", tone: "danger", trend: [3, 3, 3, 4, 4, 4] }
+          ]
+        },
+        {
+          type: "list", span: 8, title: "健康度下降的客户", subtitle: "按下降幅度排序",
+          items: [
+            { title: "华东零售集团", meta: "使用活跃度下降 28% · 续约剩 12 天", badge: "高风险", tone: "red" },
+            { title: "星禾科技", meta: "工单响应超时 2 次 · 续约剩 19 天", badge: "中风险", tone: "amber" },
+            { title: "蓝鲸教育", meta: "关键联系人变更 · 续约剩 31 天", badge: "需关注", tone: "blue" }
+          ]
+        },
+        {
+          type: "tasks", span: 4, title: "待处理", subtitle: "这一周",
+          items: [
+            { title: "确认华东零售新对接人", meta: "今天", done: false },
+            { title: "补齐星禾科技工单回访", meta: "周四", done: false },
+            { title: "同步蓝鲸教育联系人信息", meta: "已完成", done: true }
+          ]
+        }
+      ]
+    },
+    {
+      id: "v_weekly",
+      name: "重点项目周会看板",
+      description: "周会议程、风险与依赖",
+      updated: "12月30日 16:20",
+      origin: { name: "顾清", dept: "数据智能部" },
+      widgets: [
+        {
+          type: "metrics", span: 12, title: "重点项目概览", subtitle: "数据更新于 12月31日 08:50",
+          metrics: [
+            { label: "重点项目", value: "12", unit: "个", meta: "本周需汇报 5 个", tone: "", trend: [11, 11, 12, 12, 12, 12] },
+            { label: "存在风险", value: "2", unit: "个", meta: "均已明确责任人", tone: "danger", trend: [1, 2, 2, 2, 2, 2] },
+            { label: "等待依赖", value: "3", unit: "项", meta: "产品设计部 2 项", tone: "", trend: [2, 2, 3, 3, 3, 3] }
+          ]
+        },
+        {
+          type: "tasks", span: 6, title: "本周会议议程", subtitle: "1月2日 10:00 · 3F 会议室",
+          items: [
+            { title: "复盘上周风险项与完成情况", meta: "10 分钟 · 顾清", done: false },
+            { title: "续约方案设计评审", meta: "15 分钟 · 苏晚", done: false },
+            { title: "明确 Q1 数据口径与交付时间", meta: "15 分钟 · 顾清", done: false }
+          ]
+        },
+        {
+          type: "list", span: 6, title: "风险与依赖", subtitle: "会前需要确认",
+          items: [
+            { title: "华东零售续约方案", meta: "等待产品设计部评审意见", badge: "高风险", tone: "red" },
+            { title: "客户健康度指标", meta: "等待数据智能部确认口径", badge: "待确认", tone: "amber" },
+            { title: "续约资料库改版", meta: "已完成 80%", badge: "推进中", tone: "blue" }
+          ]
+        },
+        {
+          type: "links", span: 12, title: "周会资料", subtitle: "团队空间 · 最近使用",
+          links: [
+            { label: "上周会议纪要", desc: "12月26日" },
+            { label: "重点项目清单", desc: "Excel · 每周更新" },
+            { label: "风险与依赖登记表", desc: "团队空间" }
+          ]
+        }
+      ]
+    }
+  ];
+
+  function clone(value) { return JSON.parse(JSON.stringify(value)); }
+
+  function buildWorkbench() {
+    return {
+      [SENDER_ID]: { views: clone(SENDER_VIEWS), activeViewId: "v_renewal" },
+      [RECEIVER_ID]: { views: clone(RECEIVER_VIEWS), activeViewId: "v_daily" }
+    };
+  }
+
+  function resolveRecipients(selected, excludeId) {
+    var ids = new Set();
+    ["user", "dept", "role"].forEach(function (type) {
+      (selected[type] || []).forEach(function (id) {
+        var members = type === "user" ? [id] : type === "dept" ? DEPT_MAP[id].members : ROLE_MAP[id].members;
+        members.forEach(function (memberId) {
+          if (memberId !== excludeId) ids.add(memberId);
+        });
+      });
+    });
+    return Array.from(ids);
+  }
+
+  function buildSeedSentRecords() {
+    var renewalRecipients = resolveRecipients({ user: ["u_guqing"], dept: ["d_cs"], role: ["r_pm"] }, SENDER_ID);
+    return [
+      {
+        id: "s_renewal", fromId: SENDER_ID, viewId: "v_renewal", viewName: "客户续约作战板",
+        viewDesc: "Q1 续约风险与本周跟进节奏", message: "下周启动 Q1 续约，这版把风险队列和跟进节奏放到了一起。",
+        targets: [
+          { type: "dept", id: "d_cs", label: "客户成功部" },
+          { type: "role", id: "r_pm", label: "项目管理员" },
+          { type: "user", id: "u_guqing", label: "顾清" }
+        ],
+        recipients: renewalRecipients,
+        savedIds: ["u_hechuan", "u_tangning", "u_guqing"],
+        ignoredIds: ["u_zhouming"],
+        createdAt: "今天 09:42"
+      },
+      {
+        id: "s_weekly", fromId: "u_guqing", viewId: "v_weekly", viewName: "重点项目周会看板",
+        viewDesc: "周会议程、风险与依赖", message: "明早 10 点周会，重点项目的风险和依赖都放在这版里，方便你直接接着更新。",
+        targets: [{ type: "user", id: "u_linxia", label: "林夏" }],
+        recipients: [RECEIVER_ID],
+        savedIds: [RECEIVER_ID],
+        ignoredIds: [],
+        createdAt: "昨天 16:18"
+      }
+    ];
+  }
+
+  function buildSeedReceivedRecords() {
+    return [
+      {
+        id: "r_renewal", recordId: "s_renewal", viewId: "v_renewal", viewName: "客户续约作战板",
+        viewDesc: "Q1 续约风险与本周跟进节奏",
+        widgets: clone(SENDER_VIEWS[0].widgets),
+        fromId: SENDER_ID, fromName: "周予安", fromDept: "客户成功部",
+        message: "下周启动 Q1 续约，这版把风险队列和跟进节奏放到了一起。",
+        time: "今天 09:42", status: "pending", savedViewId: null
+      },
+      {
+        id: "r_weekly", recordId: "s_weekly", viewId: "v_weekly", viewName: "重点项目周会看板",
+        viewDesc: "周会议程、风险与依赖",
+        widgets: clone(RECEIVER_VIEWS[2].widgets),
+        fromId: "u_guqing", fromName: "顾清", fromDept: "数据智能部",
+        message: "明早 10 点周会，重点项目的风险和依赖都放在这版里，方便你直接接着更新。",
+        time: "昨天 16:18", status: "saved", savedViewId: "v_weekly"
+      }
+    ];
+  }
+
+  var workbench = buildWorkbench();
+  var sentRecords = buildSeedSentRecords();
+  var receivedRecords = buildSeedReceivedRecords();
+
+  var state = {
+    currentUserId: SENDER_ID,
+    scenario: "share",
+    share: { open: false, viewId: null, tab: "user", query: { user: "", dept: "", role: "" }, selected: { user: [], dept: [], role: [] }, message: "" },
+    center: { open: false, tab: "received" },
+    save: { open: false, receivedId: null }
+  };
+
+  var ui = {
+    appShell: document.getElementById("appShell"),
+    reviewerBar: document.getElementById("reviewerBar"),
+    sidebar: {
+      avatar: document.getElementById("sidebarAvatar"),
+      name: document.getElementById("sidebarName"),
+      dept: document.getElementById("sidebarDept")
+    },
+    viewPills: document.getElementById("viewPills"),
+    tabMeta: document.getElementById("tabMeta"),
+    viewContext: document.getElementById("viewContext"),
+    workbenchContent: document.getElementById("workbenchContent"),
+    pendingBadge: document.getElementById("pendingBadge"),
+    shareMask: document.getElementById("shareMask"),
+    shareTitle: document.getElementById("shareTitle"),
+    shareSub: document.getElementById("shareSub"),
+    shareSearch: document.getElementById("shareSearch"),
+    shareSearchClear: document.getElementById("shareSearchClear"),
+    sharePickList: document.getElementById("sharePickList"),
+    selectedTargetCount: document.getElementById("selectedTargetCount"),
+    selectedChips: document.getElementById("selectedChips"),
+    clearSelectedBtn: document.getElementById("clearSelectedBtn"),
+    shareMessage: document.getElementById("shareMessage"),
+    shareMessageCount: document.getElementById("shareMessageCount"),
+    sharePreviewBoard: document.getElementById("sharePreviewBoard"),
+    shareViewName: document.getElementById("shareViewName"),
+    shareViewMeta: document.getElementById("shareViewMeta"),
+    shareReachCount: document.getElementById("shareReachCount"),
+    reachBreakdown: document.getElementById("reachBreakdown"),
+    shareSendBtn: document.getElementById("shareSendBtn"),
+    shareCancelBtn: document.getElementById("shareCancelBtn"),
+    shareCloseBtn: document.getElementById("shareCloseBtn"),
+    centerMask: document.getElementById("centerMask"),
+    centerSub: document.getElementById("centerSub"),
+    centerBody: document.getElementById("centerBody"),
+    centerCloseBtn: document.getElementById("centerCloseBtn"),
+    centerDoneBtn: document.getElementById("centerDoneBtn"),
+    receivedTabCount: document.getElementById("receivedTabCount"),
+    sentTabCount: document.getElementById("sentTabCount"),
+    saveMask: document.getElementById("saveMask"),
+    saveCloseBtn: document.getElementById("saveCloseBtn"),
+    saveCancelBtn: document.getElementById("saveCancelBtn"),
+    saveConfirmBtn: document.getElementById("saveConfirmBtn"),
+    savePreviewThumb: document.getElementById("savePreviewThumb"),
+    saveFrom: document.getElementById("saveFrom"),
+    saveViewTitle: document.getElementById("saveViewTitle"),
+    saveViewMeta: document.getElementById("saveViewMeta"),
+    saveName: document.getElementById("saveName"),
+    saveNameHint: document.getElementById("saveNameHint"),
+    toast: document.getElementById("toast"),
+    toastTitle: document.getElementById("toastTitle"),
+    toastDetail: document.getElementById("toastDetail")
+  };
+
+  var focusReturn = {};
+  var toastTimer = null;
+  var newViewId = null;
+
+  function esc(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+  }
+
+  function currentUser() { return USER_MAP[state.currentUserId]; }
+
+  function currentWorkbench() { return workbench[state.currentUserId]; }
+
+  function activeView() {
+    var wb = currentWorkbench();
+    var view = wb.views.find(function (item) { return item.id === wb.activeViewId; });
+    return view || wb.views[0];
+  }
+
+  function findView(userId, viewId) {
+    var wb = workbench[userId];
+    return wb ? wb.views.find(function (view) { return view.id === viewId; }) || null : null;
+  }
+
+  function typeIcon(type) { return ICONS[type] || ""; }
+
+  function targetLabel(type, id) {
+    if (type === "user") return (USER_MAP[id] && USER_MAP[id].name) || id;
+    if (type === "dept") return (DEPT_MAP[id] && DEPT_MAP[id].name) || id;
+    return (ROLE_MAP[id] && ROLE_MAP[id].name) || id;
+  }
+
+  function pickerItems(type) {
+    if (type === "user") {
+      return USERS.filter(function (u) { return u.id !== state.currentUserId; }).map(function (u) {
+        return { id: u.id, label: u.name, meta: u.title + " · " + u.dept, extra: "@" + u.username, search: u.name + " " + u.username + " " + u.title + " " + u.dept };
+      });
+    }
+    if (type === "dept") {
+      return DEPARTMENTS.map(function (d) {
+        return { id: d.id, label: d.name, meta: d.desc, extra: d.members.length + " 人", search: d.name + " " + d.lead + " " + d.desc };
+      });
+    }
+    return ROLES.map(function (r) {
+      return { id: r.id, label: r.name, meta: r.desc, extra: r.members.length + " 人", search: r.name + " " + r.desc };
+    });
+  }
+
+  function targetSearchPlaceholder(type) {
+    return type === "user" ? "搜索姓名、职位或部门" : type === "dept" ? "搜索部门名称" : "搜索角色名称";
+  }
+
+  function syncProtoHeight() {
+    var h = ui.reviewerBar.getBoundingClientRect().height;
+    document.documentElement.style.setProperty("--proto-h", Math.round(h) + "px");
+  }
+
+  function updateModalLayers() {
+    var anyOpen = state.share.open || state.center.open || state.save.open;
+    ui.appShell.inert = anyOpen;
+    ui.centerMask.inert = state.save.open;
+    ui.centerMask.setAttribute("aria-hidden", state.save.open ? "true" : "false");
+    document.body.classList.toggle("modal-open", anyOpen);
+  }
+
+  function showDialog(kind) {
+    var mask = kind === "share" ? ui.shareMask : kind === "center" ? ui.centerMask : ui.saveMask;
+    focusReturn[kind] = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    mask.hidden = false;
+    updateModalLayers();
+  }
+
+  function hideDialog(kind, restoreFocus) {
+    var mask = kind === "share" ? ui.shareMask : kind === "center" ? ui.centerMask : ui.saveMask;
+    mask.hidden = true;
+    updateModalLayers();
+    if (restoreFocus !== false) {
+      var target = focusReturn[kind];
+      if (target && target.isConnected && !target.closest("[hidden]")) {
+        window.setTimeout(function () { target.focus(); }, 0);
+      }
+    }
+  }
+
+  function closeAllDialogs(restoreFocus) {
+    if (state.save.open) { state.save.open = false; ui.saveMask.hidden = true; }
+    if (state.center.open) { state.center.open = false; ui.centerMask.hidden = true; }
+    if (state.share.open) { state.share.open = false; ui.shareMask.hidden = true; }
+    updateModalLayers();
+    if (restoreFocus !== false) {
+      var target = focusReturn.share || focusReturn.center || focusReturn.save;
+      if (target && target.isConnected && !target.closest("[hidden]")) {
+        window.setTimeout(function () { target.focus(); }, 0);
+      }
+    }
+  }
+
+  function topDialog() {
+    if (state.save.open) return ui.saveMask.querySelector(".dialog");
+    if (state.center.open) return ui.centerMask.querySelector(".dialog");
+    if (state.share.open) return ui.shareMask.querySelector(".dialog");
+    return null;
+  }
+
+  function showToast(title, detail) {
+    ui.toastTitle.textContent = title;
+    ui.toastDetail.textContent = detail || "";
+    ui.toast.hidden = false;
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { ui.toast.hidden = true; }, 3400);
+  }
+
+  function pendingForUser(userId) {
+    return userId === RECEIVER_ID ? receivedRecords.filter(function (item) { return item.status === "pending"; }).length : 0;
+  }
+
+  function receivedForCurrentUser() {
+    return state.currentUserId === RECEIVER_ID ? receivedRecords.slice() : [];
+  }
+
+  function recordsForCurrentUser() {
+    return sentRecords.filter(function (record) { return record.fromId === state.currentUserId; });
+  }
+
+  function renderSidebar() {
+    var user = currentUser();
+    ui.sidebar.avatar.textContent = user.initials;
+    ui.sidebar.name.textContent = user.name;
+    ui.sidebar.dept.textContent = user.dept;
+  }
+
+  function renderHeaderBadge() {
+    var count = pendingForUser(state.currentUserId);
+    ui.pendingBadge.hidden = count === 0;
+    ui.pendingBadge.textContent = String(count);
+  }
+
+  function renderReviewer() {
+    document.querySelectorAll(".scenario-tab").forEach(function (btn) {
+      var active = btn.getAttribute("data-scenario") === state.scenario;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+  }
+
+  function renderViewPills() {
+    var wb = currentWorkbench();
+    var html = wb.views.map(function (view) {
+      var active = view.id === wb.activeViewId;
+      return '<button type="button" class="view-pill' + (active ? " active" : "") + '" role="tab" aria-selected="' + (active ? "true" : "false") + '" data-view-id="' + esc(view.id) + '" title="' + esc(view.name) + '">' +
+        '<span class="label">' + esc(view.name) + '</span>' + (view.id === newViewId ? '<span class="pill-new-dot" aria-label="刚刚保存"></span>' : '') + '</button>';
+    }).join("");
+    html += '<button type="button" class="view-pill new-view" data-action="new-view" title="新建视图">' + ICONS.plus + '新建视图</button>';
+    ui.viewPills.innerHTML = html;
+  }
+
+  function renderViewContext() {
+    var user = currentUser();
+    var view = activeView();
+    var sent = sentRecords.find(function (record) { return record.fromId === user.id && record.viewId === view.id; });
+    if (view.origin) {
+      ui.viewContext.innerHTML = '<span class="context-chip origin">' + ICONS.layers + '来自 ' + esc(view.origin.name) + ' 的分享</span>' +
+        '<span class="context-note">已保存为你的独立视图 · 来源于' + esc(view.origin.dept) + '</span>';
+      return;
+    }
+    if (sent) {
+      var reach = sent.recipients.length;
+      ui.viewContext.innerHTML = '<span class="context-note">' + ICONS.share + '这个视图已分享给 ' + reach + ' 人</span>' +
+        '<button type="button" class="context-link" data-action="open-sent-record">查看分享记录</button>';
+      return;
+    }
+    ui.viewContext.innerHTML = '<span class="context-note">' + ICONS.lock + '视图布局保存在你的工作台，切换页签不会丢失当前布局。</span>';
+  }
+
+  function renderSpark(trend) {
+    if (!trend || !trend.length) return "";
+    var max = Math.max.apply(null, trend);
+    var min = Math.min.apply(null, trend);
+    var range = max - min || 1;
+    var points = trend.map(function (v, i) {
+      var x = (i / (trend.length - 1)) * 58;
+      var y = 15 - ((v - min) / range) * 12;
+      return x.toFixed(1) + "," + y.toFixed(1);
+    }).join(" ");
+    return '<svg class="spark" viewBox="0 0 58 18" aria-hidden="true"><path d="M' + points.split(" ").join(" L") + '"/></svg>';
+  }
+
+  function renderWidget(widget) {
+    var body = "";
+    if (widget.type === "metrics") {
+      body = '<div class="kpi-grid">' + (widget.metrics || []).map(function (m) {
+        return '<div class="kpi-item ' + (m.tone ? "tone-" + m.tone : "") + '">' +
+          '<div class="kpi-label">' + esc(m.label) + '</div>' +
+          '<div class="kpi-value">' + esc(m.value) + (m.unit ? '<span class="unit">' + esc(m.unit) + '</span>' : '') + '</div>' +
+          '<div class="kpi-foot"><span class="kpi-meta">' + esc(m.meta || "") + '</span>' + renderSpark(m.trend) + '</div>' +
+          '</div>';
+      }).join("") + '</div>';
+    } else if (widget.type === "list") {
+      body = '<div class="list-stack">' + (widget.items || []).map(function (item) {
+        var tone = item.tone || "slate";
+        return '<div class="list-row">' +
+          '<span class="row-accent ' + esc(tone) + '"></span>' +
+          '<div class="row-main"><div class="row-title">' + esc(item.title) + '</div><div class="row-meta">' + esc(item.meta || "") + '</div></div>' +
+          (item.badge ? '<span class="tag ' + esc(tone) + '">' + esc(item.badge) + '</span>' : '') +
+          '</div>';
+      }).join("") + '</div>';
+    } else if (widget.type === "tasks") {
+      body = '<div class="task-stack">' + (widget.items || []).map(function (item) {
+        return '<div class="task-row' + (item.done ? " done" : "") + '">' +
+          '<span class="task-check" aria-hidden="true">' + (item.done ? ICONS.check : '') + '</span>' +
+          '<div><div class="task-title">' + esc(item.title) + '</div><div class="task-meta">' + esc(item.meta || "") + '</div></div>' +
+          '</div>';
+      }).join("") + '</div>';
+    } else if (widget.type === "links") {
+      body = '<div class="link-grid">' + (widget.links || []).map(function (link) {
+        return '<button type="button" class="link-card" data-action="open-link" data-label="' + esc(link.label) + '">' +
+          '<span class="link-icon" aria-hidden="true">' + ICONS.link + '</span>' +
+          '<span class="link-main"><span class="link-label">' + esc(link.label) + '</span><span class="link-desc">' + esc(link.desc || "") + '</span></span>' +
+          '<span class="link-arrow" aria-hidden="true">' + ICONS.arrow + '</span></button>';
+      }).join("") + '</div>';
+    }
+    return '<section class="widget w-' + widget.span + '">' +
+      '<header class="widget-head"><div><h2>' + esc(widget.title) + '</h2><p>' + esc(widget.subtitle || "") + '</p></div></header>' +
+      '<div class="widget-body">' + body + '</div></section>';
+  }
+
+  function renderWorkbench() {
+    var wb = currentWorkbench();
+    var view = activeView();
+    if (!view) {
+      ui.workbenchContent.innerHTML = '<div class="workbench-empty"><div><h2>这个视图还没有组件</h2><p>进入「自定义工作台」添加一个组件开始使用。</p></div></div>';
+      ui.tabMeta.innerHTML = "";
+      return;
+    }
+    wb.activeViewId = view.id;
+    renderViewPills();
+    ui.tabMeta.innerHTML = '<span>' + view.widgets.length + ' 个组件</span><span class="separator">·</span><span>布局已保存</span>';
+
+    var index = ["一", "二", "三", "四", "五", "六", "七", "八", "九"];
+    ui.workbenchContent.innerHTML = '<div class="workbench-grid">' + view.widgets.map(renderWidget).join("") + '</div>';
+  }
+
+  function renderAll() {
+    renderSidebar();
+    renderHeaderBadge();
+    renderReviewer();
+    renderWorkbench();
+    renderViewContext();
+  }
+
+  function selectedTotal() {
+    return state.share.selected.user.length + state.share.selected.dept.length + state.share.selected.role.length;
+  }
+
+  function shareView() {
+    var wb = workbench[state.currentUserId];
+    var view = wb.views.find(function (item) { return item.id === state.share.viewId; }) || activeView();
+    return view;
+  }
+
+  function renderShareTabs() {
+    document.querySelectorAll("[data-share-tab]").forEach(function (btn) {
+      var tab = btn.getAttribute("data-share-tab");
+      var active = tab === state.share.tab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+      var counter = btn.querySelector("[data-share-tab-count]");
+      counter.textContent = String(state.share.selected[tab].length);
+      counter.hidden = state.share.selected[tab].length === 0;
+    });
+  }
+
+  function renderPickList() {
+    var type = state.share.tab;
+    var q = state.share.query[type].trim().toLowerCase();
+    var items = pickerItems(type).filter(function (item) {
+      return !q || item.search.toLowerCase().indexOf(q) !== -1;
+    });
+    ui.shareSearch.value = state.share.query[type];
+    ui.shareSearch.placeholder = targetSearchPlaceholder(type);
+    ui.shareSearchClear.hidden = !state.share.query[type];
+
+    if (!items.length) {
+      ui.sharePickList.innerHTML = '<div class="pick-empty"><b>没有找到匹配的' + TYPE_LABELS[type] + '</b>换个关键词试试，或切换为其它对象类型。</div>';
+      return;
+    }
+    ui.sharePickList.innerHTML = items.map(function (item) {
+      var selected = state.share.selected[type].indexOf(item.id) !== -1;
+      return '<button type="button" class="pick-row' + (selected ? " is-selected" : "") + '" data-pick-type="' + type + '" data-pick-id="' + esc(item.id) + '" aria-pressed="' + (selected ? "true" : "false") + '">' +
+        '<span class="type-icon ' + type + '" aria-hidden="true">' + typeIcon(type) + '</span>' +
+        '<span class="pick-main"><span class="pick-name">' + esc(item.label) + '</span><span class="pick-meta">' + esc(item.meta) + '</span></span>' +
+        '<span class="pick-side"><span class="pick-meta-extra">' + esc(item.extra) + '</span><span class="pick-check" aria-hidden="true">' + (selected ? ICONS.check : '') + '</span></span>' +
+        '</button>';
+    }).join("");
+  }
+
+  function renderSelectedChips() {
+    var selected = state.share.selected;
+    var html = "";
+    ["user", "dept", "role"].forEach(function (type) {
+      selected[type].forEach(function (id) {
+        html += '<span class="target-chip ' + type + '">' + typeIcon(type) + esc(targetLabel(type, id)) +
+          '<button type="button" class="chip-remove" data-remove-type="' + type + '" data-remove-id="' + esc(id) + '" aria-label="移除' + esc(targetLabel(type, id)) + '" title="移除">' + ICONS.close + '</button></span>';
+      });
+    });
+    ui.selectedChips.innerHTML = html || '<span class="selection-empty">还没有选择接收对象，先从上方挑选。</span>';
+    ui.selectedTargetCount.textContent = String(selectedTotal());
+    ui.clearSelectedBtn.hidden = selectedTotal() === 0;
+  }
+
+  function renderReach() {
+    var selected = state.share.selected;
+    var recipients = resolveRecipients(selected, state.currentUserId);
+    var count = recipients.length;
+    ui.shareReachCount.textContent = String(count);
+    var parts = ["user", "dept", "role"];
+    ui.reachBreakdown.innerHTML = parts.map(function (type) {
+      var n = selected[type].length;
+      return '<span class="breakdown-chip ' + (n ? type : "none") + '">' + TYPE_LABELS[type] + ' ' + n + '</span>';
+    }).join("") + '<span class="breakdown-chip none">按人去重</span>';
+    ui.shareSendBtn.disabled = count === 0;
+    ui.shareSendBtn.textContent = count ? "分享给 " + count + " 人" : "选择接收对象";
+  }
+
+  function miniWidgetBody(widget) {
+    if (widget.type === "metrics") {
+      return '<div class="mini-metrics">' + (widget.metrics || []).slice(0, 4).map(function (m) {
+        return '<div class="mini-metric"><i></i><b>' + esc(m.value) + '</b></div>';
+      }).join("") + '</div>';
+    }
+    if (widget.type === "list") {
+      return (widget.items || []).slice(0, 3).map(function (item) {
+        return '<div class="mini-list-row"><i class="' + esc(item.tone || "slate") + '"></i><span></span><b></b></div>';
+      }).join("");
+    }
+    if (widget.type === "tasks") {
+      return (widget.items || []).slice(0, 3).map(function (item) {
+        return '<div class="mini-task-row"><i class="' + (item.done ? "done" : "") + '"></i><span></span></div>';
+      }).join("");
+    }
+    if (widget.type === "links") {
+      return '<div class="mini-links">' + (widget.links || []).slice(0, 3).map(function () { return '<span></span>'; }).join("") + '</div>';
+    }
+    return "";
+  }
+
+  function renderMiniBoard(widgets, compact) {
+    var w = widgets || [];
+    return '<div class="mini-board' + (compact ? " compact" : "") + '">' + w.map(function (widget) {
+      var span = Math.max(3, Math.min(12, widget.span || 12));
+      return '<div class="mini-widget" style="grid-column: span ' + span + ' / span ' + span + ';">' +
+        '<div class="mini-title-row"><div class="mini-title">' + esc(widget.title) + '</div></div>' +
+        '<div class="mini-body">' + miniWidgetBody(widget) + '</div></div>';
+    }).join("") + '</div>';
+  }
+
+  function renderSharePreview() {
+    var view = shareView();
+    if (!view) return;
+    ui.shareTitle.textContent = "分享视图";
+    ui.shareSub.innerHTML = "分享<strong>「" + esc(view.name) + "」</strong>给同事、部门或角色";
+    ui.sharePreviewBoard.innerHTML = renderMiniBoard(view.widgets, false);
+    ui.shareViewName.textContent = view.name;
+    ui.shareViewMeta.textContent = view.widgets.length + " 个组件 · " + (view.origin ? "已保存自 " + view.origin.name + " 的分享" : "最近更新 " + view.updated);
+  }
+
+  function renderShareModal() {
+    renderSharePreview();
+    renderShareTabs();
+    renderPickList();
+    renderSelectedChips();
+    renderReach();
+    ui.shareMessageCount.textContent = state.share.message.length + "/120";
+    ui.shareSearch.value = state.share.query[state.share.tab];
+  }
+
+  function focusDialogRoot(mask) {
+    window.setTimeout(function () {
+      var target = mask.querySelector("[data-autofocus]") || mask.querySelector(".dialog");
+      if (!target) return;
+      if (!target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1");
+      target.focus();
+    }, 20);
+  }
+
+  function openShareDialog() {
+    var view = activeView();
+    if (!view) return;
+    state.share.open = true;
+    state.share.viewId = view.id;
+    state.share.tab = "user";
+    state.share.query = { user: "", dept: "", role: "" };
+    state.share.selected = { user: [], dept: [], role: [] };
+    state.share.message = "";
+    ui.shareMessage.value = "";
+    renderShareModal();
+    showDialog("share");
+    focusDialogRoot(ui.shareMask);
+  }
+
+  function closeShareDialog() {
+    if (!state.share.open) return;
+    state.share.open = false;
+    hideDialog("share");
+  }
+
+  function toggleSharePick(type, id) {
+    var list = state.share.selected[type];
+    var index = list.indexOf(id);
+    if (index >= 0) list.splice(index, 1);
+    else list.push(id);
+    renderShareModal();
+  }
+
+  function removeSharePick(type, id) {
+    var list = state.share.selected[type];
+    var index = list.indexOf(id);
+    if (index >= 0) {
+      list.splice(index, 1);
+      renderShareModal();
+    }
+  }
+
+  function sendShare() {
+    var user = currentUser();
+    var view = shareView();
+    if (!view) return;
+    var recipients = resolveRecipients(state.share.selected, user.id);
+    if (!recipients.length) return;
+    var targets = [];
+    ["user", "dept", "role"].forEach(function (type) {
+      state.share.selected[type].forEach(function (id) {
+        targets.push({ type: type, id: id, label: targetLabel(type, id) });
+      });
+    });
+    var record = {
+      id: "s_" + Date.now(),
+      fromId: user.id,
+      viewId: view.id,
+      viewName: view.name,
+      viewDesc: view.description || "",
+      message: state.share.message.trim(),
+      targets: targets,
+      recipients: recipients,
+      savedIds: [],
+      ignoredIds: [],
+      createdAt: "刚刚"
+    };
+    sentRecords.unshift(record);
+    closeShareDialog();
+    renderAll();
+    showToast("已分享给 " + recipients.length + " 人", "对方可在「分享中心 › 收到的分享」中保存为视图");
+  }
+
+  function recordStats(record) {
+    var saved = record.recipients.filter(function (id) { return record.savedIds.indexOf(id) !== -1; }).length;
+    var ignored = record.recipients.filter(function (id) { return record.ignoredIds.indexOf(id) !== -1; }).length;
+    return { total: record.recipients.length, saved: saved, ignored: ignored, pending: Math.max(0, record.recipients.length - saved - ignored) };
+  }
+
+  function receivedCardHtml(item) {
+    var pending = item.status === "pending";
+    var fromUser = USER_MAP[item.fromId];
+    var initials = fromUser ? fromUser.initials : item.fromName.slice(0, 1);
+    var status = pending ? '<span class="status-pill pending">待保存</span>' : '<span class="status-pill saved">已保存</span>';
+    var action = pending
+      ? '<button type="button" class="btn btn-primary" data-action="save-received" data-id="' + esc(item.id) + '">' + ICONS.layers + '保存到我的视图</button>'
+      : '<button type="button" class="btn" data-action="open-saved" data-view-id="' + esc(item.savedViewId || "") + '">' + ICONS.layers + '打开我的视图</button>';
+    var message = item.message ? '<p class="received-message">' + esc(item.message) + '</p>' : "";
+    return '<article class="received-card' + (pending ? "" : " saved-card") + '">' +
+      '<div class="received-source">' +
+        '<span class="avatar" aria-hidden="true">' + esc(initials) + '</span>' +
+        '<div class="source-main"><b>' + esc(item.fromName) + '</b><span>' + esc(item.fromDept) + ' · 分享给你</span></div>' +
+        '<span class="source-time">' + esc(item.time) + '</span>' +
+      '</div>' +
+      '<div class="received-main">' +
+        '<div class="received-content">' +
+          '<div class="received-title-row"><h3>' + esc(item.viewName) + '</h3>' + status + '</div>' +
+          message +
+          '<div class="received-facts"><span class="fact">' + ICONS.layers + esc(item.widgets.length) + ' 个组件</span><span class="fact-sep">·</span><span class="fact">' + ICONS.lock + '数据按你的权限加载</span></div>' +
+          '<div class="received-actions">' + action + '</div>' +
+        '</div>' +
+        '<div class="received-thumb" aria-label="视图预览">' + renderMiniBoard(item.widgets, true) + '</div>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function sentCardHtml(record) {
+    var stats = recordStats(record);
+    var status = stats.pending === 0
+      ? '<span class="status-pill done">全部已处理</span>'
+      : stats.saved + stats.ignored > 0
+        ? '<span class="status-pill sent">进行中</span>'
+        : '<span class="status-pill sent">等待接受</span>';
+    var targets = record.targets.map(function (target) {
+      return '<span class="sent-target ' + target.type + '">' + typeIcon(target.type) + esc(target.label) + '</span>';
+    }).join("");
+    var message = record.message ? '<p class="sent-message">' + esc(record.message) + '</p>' : "";
+    var total = stats.total || 1;
+    var progress = '<span class="seg saved" style="width:' + ((stats.saved / total) * 100) + '%"></span>' +
+      '<span class="seg pending" style="width:' + ((stats.pending / total) * 100) + '%"></span>' +
+      '<span class="seg ignored" style="width:' + ((stats.ignored / total) * 100) + '%"></span>';
+    return '<article class="sent-card">' +
+      '<div class="sent-head"><div><h3>' + esc(record.viewName) + '</h3><div class="sent-sub">' + esc(record.createdAt) + ' · 发送给 ' + record.targets.length + ' 个对象</div></div>' + status + '</div>' +
+      '<div class="sent-targets">' + targets + '</div>' +
+      message +
+      '<div class="sent-reach">' +
+        '<div class="reach-total"><b>' + stats.total + '</b><span>人送达</span></div>' +
+        '<div class="sent-progress-wrap">' +
+          '<div class="progress-track" role="img" aria-label="已保存 ' + stats.saved + ' 人，待接受 ' + stats.pending + ' 人，已忽略 ' + stats.ignored + ' 人">' + progress + '</div>' +
+          '<div class="progress-legend">' +
+            '<span class="legend-item"><i class="legend-dot saved"></i>已保存 ' + stats.saved + '</span>' +
+            '<span class="legend-item"><i class="legend-dot pending"></i>待接受 ' + stats.pending + '</span>' +
+            '<span class="legend-item"><i class="legend-dot ignored"></i>已忽略 ' + stats.ignored + '</span>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</article>';
+  }
+
+  function centerEmptyHtml(kind) {
+    if (kind === "sent") {
+      return '<div class="center-empty"><span class="empty-icon" aria-hidden="true">' + ICONS.share + '</span><h3>你还没有发出过视图分享</h3><p>选好要分享的视图后，点右上角「分享视图」选择接收人。</p><button type="button" class="btn btn-primary" data-action="open-share-from-center">' + ICONS.share + '分享当前视图</button></div>';
+    }
+    return '<div class="center-empty"><span class="empty-icon" aria-hidden="true">' + ICONS.inbox + '</span><h3>暂时没有收到的分享</h3><p>同事把工作台视图分享给你后，会出现在这里；保存后会加入你自己的视图页签。</p></div>';
+  }
+
+  function renderCenter() {
+    var received = receivedForCurrentUser();
+    var sent = recordsForCurrentUser();
+    var pendingCount = pendingForUser(state.currentUserId);
+    ui.receivedTabCount.textContent = String(received.length);
+    ui.sentTabCount.textContent = String(sent.length);
+    document.querySelectorAll("[data-center-tab]").forEach(function (btn) {
+      var active = btn.getAttribute("data-center-tab") === state.center.tab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-selected", active ? "true" : "false");
+    });
+    if (state.center.tab === "received") {
+      ui.centerSub.textContent = pendingCount
+        ? "有 " + pendingCount + " 个新视图等待保存；保存后成为你的独立视图。"
+        : "收到的分享都在这里；保存后成为你的独立视图。";
+      ui.centerBody.innerHTML = received.length ? received.map(receivedCardHtml).join("") : centerEmptyHtml("received");
+    } else {
+      ui.centerSub.textContent = "查看每个视图分享的送达对象与接受情况。";
+      ui.centerBody.innerHTML = sent.length ? sent.map(sentCardHtml).join("") : centerEmptyHtml("sent");
+    }
+  }
+
+  function openCenterDialog(tab) {
+    state.center.open = true;
+    if (tab) state.center.tab = tab;
+    else state.center.tab = pendingForUser(state.currentUserId) ? "received" : state.currentUserId === SENDER_ID ? "sent" : "received";
+    renderCenter();
+    showDialog("center");
+    focusDialogRoot(ui.centerMask);
+  }
+
+  function closeCenterDialog(restoreFocus) {
+    if (!state.center.open) return;
+    state.center.open = false;
+    hideDialog("center", restoreFocus);
+  }
+
+  function uniqueViewName(baseName, views) {
+    var trimmed = baseName.trim().slice(0, 32) || "分享的视图";
+    var exists = views.some(function (view) { return view.name === trimmed; });
+    if (!exists) return trimmed;
+    var stem = trimmed.slice(0, 28).trim();
+    var n = 2;
+    var candidate = stem + "（" + n + "）";
+    while (views.some(function (view) { return view.name === candidate; })) {
+      n += 1;
+      candidate = stem + "（" + n + "）";
+    }
+    return candidate;
+  }
+
+  function updateSaveValidation() {
+    var name = ui.saveName.value.trim();
+    var views = currentWorkbench().views;
+    var hint = ui.saveNameHint;
+    var duplicate = name && views.some(function (view) { return view.name === name; });
+    if (!name) {
+      hint.textContent = "请输入视图名称。";
+      hint.className = "save-hint error";
+    } else if (duplicate) {
+      hint.textContent = "已有同名视图，保存时会自动命名为「" + uniqueViewName(name, views) + "」。";
+      hint.className = "save-hint warn";
+    } else {
+      hint.textContent = "保存后会出现在工作台的视图页签中。";
+      hint.className = "save-hint";
+    }
+    ui.saveConfirmBtn.disabled = !name;
+  }
+
+  function saveReceivedItem() {
+    var item = receivedRecords.find(function (entry) { return entry.id === state.save.receivedId; });
+    if (!item || item.status !== "pending") return;
+    var user = currentUser();
+    var wb = workbench[user.id];
+    var finalName = uniqueViewName(ui.saveName.value, wb.views);
+    var newId = "v_shared_" + Date.now();
+    var newView = {
+      id: newId,
+      name: finalName,
+      description: item.viewDesc || "保存自同事分享的视图",
+      updated: "刚刚",
+      origin: { name: item.fromName, dept: item.fromDept },
+      widgets: clone(item.widgets)
+    };
+    wb.views.push(newView);
+    wb.activeViewId = newId;
+    newViewId = newId;
+    item.status = "saved";
+    item.savedViewId = newId;
+    var record = sentRecords.find(function (entry) { return entry.id === item.recordId; });
+    if (record && record.recipients.indexOf(user.id) !== -1) {
+      if (record.savedIds.indexOf(user.id) === -1) record.savedIds.push(user.id);
+      record.ignoredIds = record.ignoredIds.filter(function (id) { return id !== user.id; });
+    }
+    state.save.open = false;
+    ui.saveMask.hidden = true;
+    state.center.open = false;
+    ui.centerMask.hidden = true;
+    updateModalLayers();
+    renderAll();
+    showToast("已保存为「" + finalName + "」", "视图已加入你的工作台，可继续自定义");
+    window.setTimeout(function () {
+      var tab = ui.viewPills.querySelector('[data-view-id="' + newId + '"]');
+      if (tab) tab.focus();
+    }, 30);
+  }
+
+  function openSaveDialog(itemId) {
+    var item = receivedRecords.find(function (entry) { return entry.id === itemId; });
+    if (!item || item.status !== "pending") return;
+    state.save.open = true;
+    state.save.receivedId = itemId;
+    ui.savePreviewThumb.innerHTML = renderMiniBoard(item.widgets, true);
+    ui.saveFrom.textContent = "来自 " + item.fromName + "（" + item.fromDept + "）的分享";
+    ui.saveViewTitle.textContent = item.viewName;
+    ui.saveViewMeta.textContent = item.widgets.length + " 个组件 · 保存后可独立编辑";
+    ui.saveName.value = item.viewName;
+    updateSaveValidation();
+    showDialog("save");
+    window.setTimeout(function () {
+      ui.saveName.focus();
+      ui.saveName.select();
+    }, 30);
+  }
+
+  function closeSaveDialog(restoreFocus) {
+    if (!state.save.open) return;
+    state.save.open = false;
+    hideDialog("save", restoreFocus);
+  }
+
+  function openSavedView(viewId) {
+    var wb = currentWorkbench();
+    var view = wb.views.find(function (entry) { return entry.id === viewId; });
+    if (!view) {
+      showToast("找不到这个视图", "它可能已被删除，或你已不再有访问权限");
+      return;
+    }
+    wb.activeViewId = view.id;
+    newViewId = null;
+    closeCenterDialog(false);
+    renderAll();
+    showToast("已打开「" + view.name + "」", "这是你保存到工作台的视图");
+  }
+
+  function applyScenario(name) {
+    window.clearTimeout(toastTimer);
+    ui.toast.hidden = true;
+    state.scenario = name;
+    closeAllDialogs(false);
+    if (name === "share") {
+      state.currentUserId = SENDER_ID;
+      workbench[SENDER_ID].activeViewId = "v_renewal";
+      renderAll();
+      openShareDialog();
+      return;
+    }
+    if (name === "receive") {
+      state.currentUserId = RECEIVER_ID;
+      workbench[RECEIVER_ID].activeViewId = "v_daily";
+      newViewId = null;
+      renderAll();
+      openCenterDialog("received");
+      return;
+    }
+    state.currentUserId = SENDER_ID;
+    workbench[SENDER_ID].activeViewId = "v_renewal";
+    newViewId = null;
+    renderAll();
+    openCenterDialog("sent");
+  }
+
+  function resetDemo(openShare) {
+    window.clearTimeout(toastTimer);
+    ui.toast.hidden = true;
+    workbench = buildWorkbench();
+    sentRecords = buildSeedSentRecords();
+    receivedRecords = buildSeedReceivedRecords();
+    newViewId = null;
+    state.currentUserId = SENDER_ID;
+    state.scenario = "share";
+    closeAllDialogs(false);
+    state.center = { open: false, tab: "received" };
+    state.save = { open: false, receivedId: null };
+    renderAll();
+    if (openShare !== false) openShareDialog();
+  }
+
+  function handleKeydown(event) {
+    if (event.key === "Escape") {
+      if (state.save.open) { event.preventDefault(); closeSaveDialog(); return; }
+      if (state.center.open) { event.preventDefault(); closeCenterDialog(); return; }
+      if (state.share.open) { event.preventDefault(); closeShareDialog(); return; }
+    }
+    if (event.key !== "Tab") return;
+    var dialog = topDialog();
+    if (!dialog) return;
+    var focusables = Array.prototype.slice.call(dialog.querySelectorAll('button:not([disabled]), [href], input:not([disabled]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])')).filter(function (el) {
+      return !el.hidden && el.offsetParent !== null;
+    });
+    if (!focusables.length) {
+      event.preventDefault();
+      dialog.focus();
+      return;
+    }
+    var first = focusables[0];
+    var last = focusables[focusables.length - 1];
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  // ---------- 事件绑定：工作台 ----------
+  document.querySelectorAll("[data-scenario]").forEach(function (btn) {
+    btn.addEventListener("click", function () { applyScenario(btn.getAttribute("data-scenario")); });
+  });
+  document.getElementById("resetDemoBtn").addEventListener("click", function () { resetDemo(true); });
+  document.getElementById("shareCenterBtn").addEventListener("click", function () { openCenterDialog(); });
+  document.getElementById("shareViewBtn").addEventListener("click", openShareDialog);
+  document.getElementById("refreshBtn").addEventListener("click", function () { showToast("工作台已刷新", "原型中保留现有刷新能力，数据仍为演示数据"); });
+  document.getElementById("customizeBtn").addEventListener("click", function () { showToast("自定义工作台沿用现有能力", "本轮原型只新增视图分享，不改变编辑与布局体验"); });
+
+  document.querySelectorAll("[data-nav]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      if (btn.classList.contains("active")) return;
+      showToast("原型聚焦工作台视图分享", "「" + btn.getAttribute("data-nav") + "」导航保持现状");
+    });
+  });
+  document.querySelectorAll("[data-top-tab]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var tab = btn.getAttribute("data-top-tab");
+      if (tab === "workbench") return;
+      showToast("原型聚焦工作台视图分享", "「" + btn.textContent + "」Tab 保持现状");
+    });
+  });
+
+  ui.viewPills.addEventListener("click", function (event) {
+    var pill = event.target.closest("[data-view-id]");
+    if (pill) {
+      var wb = currentWorkbench();
+      wb.activeViewId = pill.getAttribute("data-view-id");
+      newViewId = null;
+      renderAll();
+      return;
+    }
+    if (event.target.closest('[data-action="new-view"]')) {
+      showToast("新建视图沿用现有能力", "进入「自定义工作台」后，可新建、复制或套用模板");
+    }
+  });
+
+  ui.viewContext.addEventListener("click", function (event) {
+    if (event.target.closest('[data-action="open-sent-record"]')) openCenterDialog("sent");
+  });
+
+  ui.workbenchContent.addEventListener("click", function (event) {
+    var link = event.target.closest('[data-action="open-link"]');
+    if (link) showToast("已打开「" + link.getAttribute("data-label") + "」", "原型示意；实际会跳转到对应文件或数据入口");
+  });
+
+  // ---------- 事件绑定：分享弹窗 ----------
+  ui.shareCloseBtn.addEventListener("click", closeShareDialog);
+  ui.shareCancelBtn.addEventListener("click", closeShareDialog);
+  ui.shareSendBtn.addEventListener("click", sendShare);
+  document.querySelectorAll("[data-share-tab]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      state.share.tab = btn.getAttribute("data-share-tab");
+      renderShareTabs();
+      renderPickList();
+    });
+  });
+  ui.shareSearch.addEventListener("input", function () {
+    state.share.query[state.share.tab] = ui.shareSearch.value;
+    renderPickList();
+  });
+  ui.shareSearchClear.addEventListener("click", function () {
+    state.share.query[state.share.tab] = "";
+    renderPickList();
+    ui.shareSearch.focus();
+  });
+  ui.sharePickList.addEventListener("click", function (event) {
+    var row = event.target.closest("[data-pick-id]");
+    if (!row) return;
+    toggleSharePick(row.getAttribute("data-pick-type"), row.getAttribute("data-pick-id"));
+  });
+  ui.selectedChips.addEventListener("click", function (event) {
+    var remove = event.target.closest("[data-remove-id]");
+    if (!remove) return;
+    removeSharePick(remove.getAttribute("data-remove-type"), remove.getAttribute("data-remove-id"));
+  });
+  ui.clearSelectedBtn.addEventListener("click", function () {
+    state.share.selected = { user: [], dept: [], role: [] };
+    renderShareModal();
+  });
+  ui.shareMessage.addEventListener("input", function () {
+    state.share.message = ui.shareMessage.value.slice(0, 120);
+    ui.shareMessageCount.textContent = state.share.message.length + "/120";
+  });
+  ui.shareMask.addEventListener("click", function (event) {
+    if (event.target === ui.shareMask) closeShareDialog();
+  });
+
+  // ---------- 事件绑定：分享中心 ----------
+  ui.centerCloseBtn.addEventListener("click", function () { closeCenterDialog(); });
+  ui.centerDoneBtn.addEventListener("click", function () { closeCenterDialog(); });
+  ui.centerMask.addEventListener("click", function (event) {
+    if (event.target === ui.centerMask) closeCenterDialog();
+  });
+  document.querySelectorAll("[data-center-tab]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      state.center.tab = btn.getAttribute("data-center-tab");
+      renderCenter();
+    });
+  });
+  ui.centerBody.addEventListener("click", function (event) {
+    var save = event.target.closest('[data-action="save-received"]');
+    if (save) {
+      openSaveDialog(save.getAttribute("data-id"));
+      return;
+    }
+    var open = event.target.closest('[data-action="open-saved"]');
+    if (open) {
+      openSavedView(open.getAttribute("data-view-id"));
+      return;
+    }
+    if (event.target.closest('[data-action="open-share-from-center"]')) {
+      closeCenterDialog(false);
+      openShareDialog();
+    }
+  });
+
+  // ---------- 事件绑定：保存弹窗 ----------
+  ui.saveCloseBtn.addEventListener("click", function () { closeSaveDialog(); });
+  ui.saveCancelBtn.addEventListener("click", function () { closeSaveDialog(); });
+  ui.saveConfirmBtn.addEventListener("click", saveReceivedItem);
+  ui.saveName.addEventListener("input", updateSaveValidation);
+  ui.saveName.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && !ui.saveConfirmBtn.disabled) {
+      event.preventDefault();
+      saveReceivedItem();
+    }
+  });
+  ui.saveMask.addEventListener("click", function (event) {
+    if (event.target === ui.saveMask) closeSaveDialog();
+  });
+
+  document.addEventListener("keydown", handleKeydown);
+  window.addEventListener("resize", syncProtoHeight);
+  if (window.ResizeObserver) new ResizeObserver(syncProtoHeight).observe(ui.reviewerBar);
+
+  syncProtoHeight();
+  renderAll();
+  openShareDialog();
+})();
+</script>
+</body>
+</html>

@@ -10,7 +10,7 @@ import { renderMarkdown } from '@/utils/markdown';
 import { enhanceMarkdownTablesForMobile } from '@/utils/markdownTableResponsive';
 import { splitStableMarkdownBlocks } from '@/utils/markdownStreaming';
 import { maskFenceInnerBackticks, unmaskFenceInnerBackticks } from '@/utils/markdownFenceMask';
-import { parseQuickButtons, postProcessQuickButtonHtml, stripQuickButtons } from '@/utils/quickButtons';
+import { decodeQuickTarget, isQuickHref, parseQuickButtons, postProcessQuickButtonHtml, stripQuickButtons } from '@/utils/quickButtons';
 import { applyChartDarkTheme, applyChartViewMode, buildChartTableRows, getAvailableChartViewModes, getChartViewModeLabel, mergeChartDefaults, parseChartOptions, resolveActiveChartViewMode, type ChartViewMode } from '@/utils/chartRenderer';
 import { useDarkThemeFlag } from '@/composables/useDarkThemeFlag';
 import { dedupeSqlPlanPayload, parseSqlPlan, type SqlPlanData } from '@/utils/sqlPlan';
@@ -19,6 +19,7 @@ import type { CanvasPanelData } from '@/types/canvas';
 import type { MarkdownTheme } from '@/types/markdownTheme';
 import MermaidRenderer from './MermaidRenderer.vue';
 import SqlPlanCard from './SqlPlanCard.vue';
+import QuickActionTooltip from './QuickActionTooltip.vue';
 
 // Dynamically import ECharts
 import VChart from 'vue-echarts';
@@ -108,6 +109,11 @@ const emit = defineEmits<{
   (e: 'open-canvas', payload: Omit<CanvasPanelData, 'sourcePath'> & { sourcePath?: string }): void;
   (e: 'preview-generated-file', payload: { url: string; name: string }): void;
 }>();
+
+/** 供 QuickActionTooltip 做事件委托：只响应本消息正文内的 quick: 链接。 */
+const rootEl = ref<HTMLElement | null>(null);
+/** 只读预览 / 日志等未监听 quick-question 的宿主，不显示「点击后发送」的气泡。 */
+const canSendQuickQuestion = Boolean(getCurrentInstance()?.vnode.props?.onQuickQuestion);
 
 /**
  * 宿主是否接了产物预览。
@@ -351,7 +357,7 @@ interface ContentSegment {
       }
       if (!isHttpUrl(val) &&
           !val.startsWith('data:') &&
-          !val.startsWith('quick:') &&
+          !isQuickHref(val) &&
           !val.startsWith('canvas:') &&
           !val.startsWith('/static/') &&
           !val.startsWith('/api/') &&
@@ -510,13 +516,11 @@ const handleContentClick = (event: MouseEvent) => {
   if (linkEl) {
     const href = linkEl.getAttribute('href');
     if (href) {
-      if (href.startsWith('quick:')) {
+      if (isQuickHref(href)) {
         event.preventDefault();
         event.stopPropagation();
-        const rawQuestion = href.replace(/^quick:/, '');
-        let question = '';
-        try { question = decodeURIComponent(decodeURIComponent(rawQuestion)); }
-        catch { question = decodeURIComponent(rawQuestion); }
+        // 气泡展示与点击发送共用同一份解码结果，避免「气泡写一个、点下去发另一个」。
+        const question = decodeQuickTarget(href);
         if (question) {
           const normalizedQuestion = question.trim();
           emit(
@@ -977,7 +981,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div :class="['message-renderer', `theme-${theme}`, 'space-y-4 min-w-0 max-w-full']" @click="handleContentClick">
+  <div ref="rootEl" :class="['message-renderer', `theme-${theme}`, 'space-y-4 min-w-0 max-w-full']" @click="handleContentClick">
     <div v-for="(segment, idx) in segments" :key="idx" class="min-w-0 max-w-full">
       <div v-if="segment.type === 'thought'" class="thought-block group mb-6">
         <div class="flex items-center space-x-2 mb-2 text-slate-400">
@@ -1155,6 +1159,7 @@ onBeforeUnmount(() => {
         <div class="clarification-card__body markdown-body text-sm text-gray-700 dark:text-gray-200 leading-relaxed" v-html="segment.content"></div>
       </div>
     </div>
+    <QuickActionTooltip v-if="!hideQuickButtons && canSendQuickQuestion" :root="rootEl" />
   </div>
 </template>
 
@@ -1253,6 +1258,12 @@ onBeforeUnmount(() => {
 .markdown-body :deep(a[href^="quick:"]:active) {
   filter: brightness(0.96) !important;
   transform: scale(0.98) !important;
+}
+
+.markdown-body :deep(.quick-action-btn:focus-visible),
+.markdown-body :deep(a[href^="quick:"]:focus-visible) {
+  outline: 2px solid var(--primary-color, #1677ff) !important;
+  outline-offset: 3px !important;
 }
 
 .markdown-body :deep(.citation-badge) { display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 700; color: #3b82f6; background-color: #eff6ff; border: 1px solid #dbeafe; border-radius: 4px; padding: 0 4px; margin: 0 2px; cursor: pointer; vertical-align: super; transition: all 0.2s ease; }

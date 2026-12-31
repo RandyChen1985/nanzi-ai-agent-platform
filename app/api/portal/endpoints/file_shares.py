@@ -39,6 +39,12 @@ class ExpiryPayload(BaseModel):
     unit: Optional[Literal["hour", "day"]] = None
 
 
+class RenewSharePayload(BaseModel):
+    """续期请求体：与创建时的 ``expiry`` 同形，服务端按当前到期时间重算。"""
+
+    expiry: ExpiryPayload
+
+
 class CreateFileSharePayload(BaseModel):
     """创建文件分享：路径按工作区语义传（绝对路径或相对工作区根均可）。
 
@@ -278,3 +284,40 @@ async def revoke_share(
         # 非本人与不存在同样 404：不能让人拿 share_id 试探归属
         raise HTTPException(status_code=404, detail="分享不存在")
     return StandardResponse(data={"revoked": True})
+
+
+@router.post(
+    "/{share_id}/renew",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="续期文件分享",
+)
+async def renew_share(
+    share_id: str,
+    payload: RenewSharePayload,
+    request: Request,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """延长我的某条文件分享：链接、密码与内容模式都不变，只更新到期时间。
+
+    404 = 不存在或非本人；409 = 已作废 / 原本永久；400 = 有效期参数非法。
+    已过期但未作废的链接可以续，续期后立即恢复访客访问。
+    """
+    user_id, _username = _current_user(user_info)
+    try:
+        row = await share_service.renew_share(
+            db,
+            user_id=user_id,
+            share_id=share_id,
+            expiry=payload.expiry.model_dump(),
+        )
+    except share_service.FileShareNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="分享不存在") from exc
+    except share_service.FileShareConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    data = _serialize(row, _plain_secret(row))
+    data["url"] = await _build_share_url(row.share_id, request)
+    return StandardResponse(data=data)

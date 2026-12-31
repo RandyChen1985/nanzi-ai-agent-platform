@@ -82,3 +82,24 @@ def test_public_share_pages_install_light_and_noindex_guard():
         page = _source(view)
         assert "installSharePageGuard()" in page
         assert "cleanupPageGuard?.()" in page
+
+
+def test_panel_offers_renewal_for_timed_links_only():
+    """续期入口在到期文案旁；永久、已作废没有入口，会话与文件两个列表共用同一弹层。"""
+    panel = _source("frontend/src/components/SharedLinksPanel.vue")
+    assert "续期" in panel
+    assert "ShareRenewDialog" in panel
+    assert "renewConversationShare" in panel and "renewFileShare" in panel
+    assert "item.expires_at" in panel
+    assert "revoked" in panel
+    dialog = _source("frontend/src/components/ShareRenewDialog.vue")
+    assert "延长多久" in dialog and "确认续期" in dialog
+    assert "resolveRenewedExpiry" in dialog
+    assert "链接地址和访问密码都不变" in dialog
+
+
+def test_share_api_exposes_renew_owner_endpoints():
+    chat_api = _source("frontend/src/api/chatShare.ts")
+    file_api = _source("frontend/src/api/fileShare.ts")
+    assert "/renew" in chat_api and "renewConversationShare" in chat_api
+    assert "/renew" in file_api and "renewFileShare" in file_api

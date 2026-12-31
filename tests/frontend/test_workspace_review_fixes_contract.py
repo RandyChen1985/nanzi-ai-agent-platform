@@ -97,7 +97,7 @@ def test_picker_save_dialog_and_grant_drawer_stability_guards():
     assert "if (spaceListMode.value && !isSearching.value) {" in picker
     assert "if (seq !== spaceListSeq || isSearching.value) return;" in picker
     assert "enterDir(row, { resetBreadcrumbs: isSearching.value });" in picker
-    assert "row.teamEntry || (spaceListMode && !isSearching)" in picker
+    assert 'v-if="spaceListMode && !isSearching"' in picker
     assert "spaceListMode && !isSearching && row.permission" in picker
     watch_block = picker.split("watch(keyword, (value) => {", 1)[1].split("\n})", 1)[0]
     # 搜索打断慢目录加载后，清空搜索词必须重新加载未缓存目录 / 根目录，避免误显示空目录

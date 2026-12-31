@@ -74,7 +74,7 @@ export function useEmbedRoutingAndAgents(options: UseEmbedRoutingAndAgentsOption
    *  由 generate_image 在调用时锁定尺寸；null = 不指定，用后台默认尺寸。 */
   const imageSizeOverride = ref<string | null>(null);
 
-  /** URL ?agent_id= 深链锁定：禁止切换专家 / 自动路由 / @提及 */
+  /** URL ?agent_id= 深链锁定：禁止切换专家 / 自动路由 */
   const urlPinnedAgentKey = ref("");
   /** 集成方指定的 agent_id：URL、INIT_CONFIG、Ticket 均使用同一实例锁定状态。 */
   const integrationAgentLockId = ref("");

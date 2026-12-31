@@ -32,7 +32,7 @@ def test_banner_component_exists_with_team_identity():
     assert "'专家团'" in banner
     # 说明里要交代「谁在干活」和「怎么指定某位」
     assert "主专家会按分工调度" in banner
-    assert "在输入框里 @ 他" in banner
+    assert "想指定某位，可点击输入框下方的专家入口切换" in banner
 
 
 def test_member_count_null_and_zero_are_not_the_same_copy():

@@ -78,7 +78,7 @@ export const TOUR_STEPS: TourStep[] = [
     id: 'composer-routing',
     selector: '[data-tour="composer-routing"]',
     title: '专家委派',
-    body: '默认由主助手处理；点这里可以指定常驻专家，也可以在输入框用 @ 临时选专家或挂文件。',
+    body: '默认由主助手处理；点这里可以指定常驻专家，也可以在输入框用 @ 选择文件或目录。',
   },
   {
     id: 'composer-approval',

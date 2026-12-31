@@ -5,6 +5,61 @@ export function encodeQuickTarget(target: string): string {
   return trimmed.includes("%") ? trimmed : encodeURIComponent(trimmed);
 }
 
+/** 统一判断链接是否属于 quick: 协议（协议名大小写不敏感）。 */
+export function isQuickHref(href: string | null | undefined): boolean {
+  return /^quick:/i.test(String(href || "").trim());
+}
+
+export interface QuickActionTooltipContent {
+  /** 按钮上显示的完整标签（保留 emoji） */
+  label: string;
+  /** 点击后实际发送的问题 */
+  target: string;
+  /** 标签与实际发送内容不同，才补一行「点击后发送」 */
+  showTarget: boolean;
+}
+
+/** 标签前的 🙋 / ⚡ / 🇨🇳 / 1️⃣ 等装饰 emoji 不参与「是否与发送内容相同」的比较。 */
+const LEADING_QUICK_LABEL_DECORATION =
+  /^(?:(?:[0-9#*]\uFE0F?\u20E3)|[\s\uFE0F\u200D]|\p{Extended_Pictographic}|\p{Emoji_Modifier}|\p{Regional_Indicator})+/u;
+
+function normalizeQuickLabelForCompare(value: string): string {
+  return value.replace(LEADING_QUICK_LABEL_DECORATION, "").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * 从 `quick:` 链接还原实际发送的问题。
+ *
+ * 历史点击逻辑会连续解码两次，这里保持一致；非法编码（如末尾被截断的 `%E4%B8`）
+ * 不再抛错，原样返回，保证气泡至少能展示已收到的内容。
+ */
+export function decodeQuickTarget(href: string): string {
+  const raw = String(href || "").replace(/^quick:/i, "");
+  let target = raw;
+  for (let pass = 0; pass < 2; pass += 1) {
+    try {
+      const decoded = decodeURIComponent(target);
+      if (decoded === target) break;
+      target = decoded;
+    } catch {
+      break;
+    }
+  }
+  return target.trim();
+}
+
+export function getQuickActionTooltipContent(label: string, target: string): QuickActionTooltipContent {
+  const cleanLabel = String(label ?? "").trim();
+  const cleanTarget = String(target ?? "").trim();
+  return {
+    label: cleanLabel,
+    target: cleanTarget,
+    showTarget:
+      Boolean(cleanTarget) &&
+      normalizeQuickLabelForCompare(cleanLabel) !== normalizeQuickLabelForCompare(cleanTarget),
+  };
+}
+
 export function buildQuickButtonHtml(label: string, target: string): string {
   const encodedTarget = encodeQuickTarget(target);
   return `<a class="quick-action-btn" href="quick:${encodedTarget}">${label.trim()}</a>`;

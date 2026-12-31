@@ -7,6 +7,7 @@ import 'katex/dist/katex.min.css'
 import { normalizeGroundingNoticeMarkdown } from './markdownNormalization'
 import { registerBareFilenameUnlink } from './markdownBareFilename'
 import { registerTypographerWithoutPlusMinus } from './markdownTypographer'
+import { isQuickHref } from './quickButtons'
 import { sanitizeRenderedHtml } from './sanitizeHtml'
 
 const mathOptions = {
@@ -81,7 +82,7 @@ md.renderer.rules.link_open = function (tokens, idx, options, _env, self) {
     const href = token.attrs![hAttr]![1];
 
     // quick: 是站内快捷动作，不能当外链开新页（否则移动端易出现点两次才生效）
-    if (href.startsWith('quick:')) {
+    if (isQuickHref(href)) {
       const classIndex = token.attrIndex('class');
       const className = 'quick-action-btn';
       if (classIndex < 0) {

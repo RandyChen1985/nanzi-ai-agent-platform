@@ -147,9 +147,9 @@ export function useWorkbenchLayout() {
   // 代际让 load/reset/cancel 能作废尚未发出的排队保存。
   let layoutEpoch = 0
   let persistChain: Promise<unknown> = Promise.resolve()
-  let pendingPersistTasks = 0
+  const pendingPersistTasks = ref(0)
   let lastPersistOutcome: PersistOutcome = "saved"
-  let persistTimer: ReturnType<typeof setTimeout> | null = null
+  const persistTimer = ref<ReturnType<typeof setTimeout> | null>(null)
   const AUTOSAVE_DEBOUNCE_MS = 350
   const REPORT_METRICS_BATCH_SIZE = 20
 
@@ -163,22 +163,22 @@ export function useWorkbenchLayout() {
   }
 
   function cancelScheduledPersist() {
-    if (persistTimer !== null) {
-      clearTimeout(persistTimer)
-      persistTimer = null
+    if (persistTimer.value !== null) {
+      clearTimeout(persistTimer.value)
+      persistTimer.value = null
     }
   }
 
   function schedulePersistLayout() {
     cancelScheduledPersist()
-    persistTimer = setTimeout(() => {
-      persistTimer = null
+    persistTimer.value = setTimeout(() => {
+      persistTimer.value = null
       void persistLayout()
     }, AUTOSAVE_DEBOUNCE_MS)
   }
 
   function hasPendingPersist(): boolean {
-    return persistTimer !== null || pendingPersistTasks > 0
+    return persistTimer.value !== null || pendingPersistTasks.value > 0
   }
 
   async function flushPendingPersist(): Promise<PersistOutcome> {
@@ -549,7 +549,7 @@ export function useWorkbenchLayout() {
     }
     // 路由离开的异步守卫会先 flush；这里兜底其它卸载路径（如父组件卸载），
     // 不把最后 350ms 的自动保存留在已被清理的定时器里。
-    if (persistTimer !== null) {
+    if (persistTimer.value !== null) {
       cancelScheduledPersist()
       if (userInfo.value && !layoutLoadFailed.value) {
         if (hasCurrentLayoutIdentity()) void persistLayout()
@@ -722,6 +722,79 @@ export function useWorkbenchLayout() {
     }
   }
 
+  /**
+   * 接受视图分享后，服务端已经返回完整的接收人布局。这里直接采用该布局，
+   * 避免再发一次 GET 造成闪烁；只有当前账号、非编辑且没有待保存修改时才允许接管。
+   */
+  const applyServerLayout = (payload: WorkbenchLayoutPayload): boolean => {
+    if (scopeDisposed || lifecycleAbandoned) return false
+    if (editing.value || hasPendingPersist() || enteringEdit.value || saving.value) return false
+    if (loading.value) return false
+    if (hasRecoverableDraft.value) return false
+    if (!hasCurrentLayoutIdentity()) return false
+    if (payload.layout_invalid || payload.storage_ready === false) return false
+    if (!Array.isArray(payload.views) || payload.views.length === 0) return false
+
+    invalidatePendingLayoutResponses()
+    const loaded = withNormalizedHeightTracks(payload)
+    layout.value = loaded
+    layoutOwnerId = currentUserId.value
+    clearEditHistory()
+    layoutLoadFailed.value = false
+    error.value = ""
+    captureSavedLayout()
+    lastSavedBaselineSeq = persistSeq
+    setPersistedPersonalWidgetIds(collectPersonalWidgetIds(loaded.views))
+    void loadReportMetrics()
+    return true
+  }
+
+  /**
+   * 接受分享后若服务端返回的布局无法直接接管，重新读取一次最新布局。
+   * 不能在响应返回时绕过 applyServerLayout 的本地状态门禁：用户可能在等待
+   * 期间进入编辑、产生待保存修改或出现本机草稿，此时宁可保持现状并提示，
+   * 也不能用一份刚拉到的布局覆盖本地操作。
+   */
+  const reloadLayoutSafely = async (preferredActiveViewId?: string): Promise<boolean> => {
+    if (scopeDisposed || lifecycleAbandoned) return false
+    if (editing.value || hasPendingPersist() || enteringEdit.value || saving.value) return false
+    if (loading.value || hasRecoverableDraft.value) return false
+    if (!hasCurrentLayoutIdentity()) return false
+    try {
+      const response = await axios.get("/api/portal/workbench/layout")
+      if (scopeDisposed || lifecycleAbandoned) return false
+      const data = response.data?.data as WorkbenchLayoutPayload | undefined
+      if (
+        !data ||
+        data.layout_invalid ||
+        !Array.isArray(data.views) ||
+        data.views.length === 0
+      ) {
+        return false
+      }
+      let activeViewId = data.active_view_id
+      if (
+        data.default_view_id &&
+        data.views.some((view) => view.id === data.default_view_id)
+      ) {
+        activeViewId = data.default_view_id
+      }
+      if (
+        preferredActiveViewId &&
+        data.views.some((view) => view.id === preferredActiveViewId)
+      ) {
+        activeViewId = preferredActiveViewId
+      }
+      const candidate: WorkbenchLayoutPayload = {
+        ...data,
+        active_view_id: activeViewId,
+      }
+      return applyServerLayout(candidate)
+    } catch {
+      return false
+    }
+  }
+
   async function persistLayoutNow(
     payloadViews: WorkbenchView[],
     payloadActiveId: string,
@@ -808,10 +881,10 @@ export function useWorkbenchLayout() {
             ? (data!.default_view_id ?? null)
             : (payloadDefaultViewId ?? null)
         }
-        if (pendingPersistTasks <= 1) {
+        if (pendingPersistTasks.value <= 1) {
           if (editing.value) {
             error.value = "保存期间布局又有改动，已保留你的最新修改；请再次点击「保存布局」。"
-          } else if (persistTimer === null && !layoutLoadFailed.value) {
+          } else if (persistTimer.value === null && !layoutLoadFailed.value) {
             schedulePersistLayout()
           }
         }
@@ -858,7 +931,7 @@ export function useWorkbenchLayout() {
         error.value = err?.response?.data?.detail || "保存工作台布局失败，请稍后重试。"
         // 后面还有排队保存时不能回滚：下一笔用的是入队时的新快照，回滚会把它们的输入
         // 改成旧布局，接着“保存成功”反而把旧布局固化下来。
-        if (pendingPersistTasks <= 1) {
+        if (pendingPersistTasks.value <= 1) {
           rollbackUnsavedLayout(payloadViews, payloadActiveId, payloadDefaultViewId ?? null)
           if (!editing.value) {
             // 最终失败后不能假装还是已加载状态：像加载失败一样暂停保存/编辑，
@@ -894,7 +967,7 @@ export function useWorkbenchLayout() {
     const payloadActiveId = nextActiveId ?? layout.value.active_view_id
     const payloadDefaultViewId = layout.value.default_view_id ?? null
     const requestEpoch = layoutEpoch
-    pendingPersistTasks += 1
+    pendingPersistTasks.value += 1
     const run = (): Promise<PersistOutcome> =>
       requestEpoch === layoutEpoch
         ? persistLayoutNow(payloadViews, payloadActiveId, payloadDefaultViewId)
@@ -903,11 +976,11 @@ export function useWorkbenchLayout() {
     const settled = result.then(
       (outcome) => {
         lastPersistOutcome = outcome
-        pendingPersistTasks -= 1
+        pendingPersistTasks.value -= 1
       },
       () => {
         lastPersistOutcome = "failed"
-        pendingPersistTasks -= 1
+        pendingPersistTasks.value -= 1
       },
     )
     persistChain = settled.then(
@@ -919,8 +992,8 @@ export function useWorkbenchLayout() {
 
   async function drainPendingPersists(): Promise<boolean> {
     if (!hasPendingPersist()) return true
-    while (persistTimer !== null || pendingPersistTasks > 0) {
-      if (persistTimer !== null) {
+    while (persistTimer.value !== null || pendingPersistTasks.value > 0) {
+      if (persistTimer.value !== null) {
         cancelScheduledPersist()
         await persistLayout()
       } else {
@@ -1091,7 +1164,7 @@ export function useWorkbenchLayout() {
   const switchView = async (viewId: string) => {
     if (layout.value.active_view_id === viewId) return
     if (!layout.value.views.some((v) => v.id === viewId)) return
-    const hadPendingPersist = persistTimer !== null
+    const hadPendingPersist = persistTimer.value !== null
     cancelScheduledPersist()
     if (editing.value) {
       // 编辑态里 active_view_id 也会随「保存布局」提交进整份快照，所以切换视图
@@ -1508,6 +1581,8 @@ export function useWorkbenchLayout() {
     hasPendingPersist,
     flushPendingPersist,
     loadLayout,
+    applyServerLayout,
+    reloadLayoutSafely,
     loadReportMetrics,
     persistLayout,
     enterEditMode,

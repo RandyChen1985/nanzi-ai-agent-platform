@@ -42,13 +42,13 @@ def test_embed_chat_url_agent_lock_and_status_label():
 
 
 def test_chat_input_hides_expert_switch_but_keeps_at_for_files_when_locked():
-    """链接锁定专家时，专家切换入口仍要隐藏；但 `@` 不能整体失效——
-    文件 tab 与「由谁切专家」无关，锁定的只是专家切换。"""
+    """链接锁定专家时，专家切换入口仍要隐藏；`@` 只保留文件/目录选择。"""
     text = CHAT_INPUT.read_text(encoding="utf-8")
     assert "lockExpertAgent" in text
     assert "v-if=\"!lockExpertAgent\"" in text or "v-if='!lockExpertAgent'" in text
     assert "!isMobileViewport && !lockExpertAgent" in text
-    # 旧行为：锁定后 @ 完全不响应；现在 @ 仍弹层，由 MentionList 把专家 tab 换成锁定提示
     assert "if (atMatch && !props.lockExpertAgent)" not in text
-    assert ':expert-locked="lockExpertAgent"' in text
+    # @ 菜单已改为纯文件/目录选择器，不再向它传专家锁定参数
+    assert ":expert-locked" not in text
+    assert "handleMentionSelect" not in text
     assert "sys_knowledge_portal" in text

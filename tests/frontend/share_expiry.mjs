@@ -10,6 +10,7 @@ import {
   generateShareSecret,
   isExpiryPresetActive,
   resolveExpiry,
+  resolveRenewedExpiry,
 } from '../../frontend/src/utils/shareExpiry.ts'
 
 const NOW = new Date('2026-10-28T13:20:00+08:00')
@@ -73,6 +74,25 @@ for (let i = 0; i < 40; i += 1) {
 assert.ok(seen.size > 30, '随机源可能被写死')
 
 // 状态推导：作废优先于过期
+
+// 续期：生效中从原到期顺延，已过期从当下起算；转为永久返回 null；原本永久不提供续期
+const CURRENT = new Date('2026-11-01T10:00:00+08:00')
+assert.equal(
+  resolveRenewedExpiry(CURRENT, { mode: 'preset', preset: '7d' }, NOW).toISOString(),
+  new Date('2026-11-08T10:00:00+08:00').toISOString(),
+)
+assert.equal(
+  resolveRenewedExpiry(CURRENT, { mode: 'custom', value: 12, unit: 'hour' }, NOW).toISOString(),
+  new Date('2026-11-01T22:00:00+08:00').toISOString(),
+)
+const EXPIRED = new Date('2026-10-27T10:00:00+08:00')
+assert.equal(
+  resolveRenewedExpiry(EXPIRED, { mode: 'preset', preset: '7d' }, NOW).toISOString(),
+  new Date('2026-11-04T13:20:00+08:00').toISOString(),
+)
+assert.equal(resolveRenewedExpiry(CURRENT, { mode: 'permanent' }, NOW), null)
+assert.equal(resolveRenewedExpiry(null, { mode: 'preset', preset: '7d' }, NOW), null)
+
 assert.equal(deriveShareStatus({ status: 'revoked', expires_at: null }, NOW), 'revoked')
 assert.equal(
   deriveShareStatus({ status: 'active', expires_at: '2026-10-28T13:00:00+08:00' }, NOW),

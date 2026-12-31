@@ -70,6 +70,7 @@ const notificationKindLabel = (item: any) => {
   if (isSavedReportNotification(item)) return "固化报表";
   if (item?.resource_type === "skill_share" || item?.category === "skill_share" || item?.category === "skill_share_result") return "技能分享";
   if (item?.resource_type === "mcp_share" || item?.category === "mcp_share" || item?.category === "mcp_share_result") return "MCP 分享";
+  if (item?.resource_type === "workbench_view_share" || item?.category === "workbench_view_share" || item?.category === "workbench_view_share_result") return "视图分享";
   if (item?.resource_type === "agent_share") return "智能体分享";
   if (item?.category === "agent") return "智能体";
   if (item?.category === "saved_report") return "报表";
@@ -93,6 +94,11 @@ const isMcpShareNotification = (item: any) =>
   item?.resource_type === "mcp_share" ||
   item?.category === "mcp_share" ||
   item?.category === "mcp_share_result";
+
+const isWorkbenchViewShareNotification = (item: any) =>
+  item?.resource_type === "workbench_view_share" ||
+  item?.category === "workbench_view_share" ||
+  item?.category === "workbench_view_share_result";
 
 const isAgentShareNotification = (item: any) =>
   item?.resource_type === "agent_share";
@@ -374,6 +380,17 @@ const openNotification = async (item: any) => {
     closeDetail();
     await router
       .push({ path: "/dashboard/personal", query: { tab: "mcp", mcp_tab: targetTab } })
+      .catch(() => undefined);
+    return;
+  }
+
+  // 工作台视图分享：打开工作台的分享中心，并按通知落点切到收到/我发出的。
+  if (isWorkbenchViewShareNotification(item)) {
+    const targetTab = meta.target_tab === "sent" ? "sent" : "received";
+    closeNotifications();
+    closeDetail();
+    await router
+      .push({ path: "/dashboard/workbench", query: { workbench_share: targetTab } })
       .catch(() => undefined);
     return;
   }

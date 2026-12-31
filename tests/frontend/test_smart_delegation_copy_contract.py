@@ -15,15 +15,12 @@ def _read(relative_path: str) -> str:
 
 
 def test_expert_selector_uses_smart_delegation_copy():
-    mention_list = _read("frontend/src/components/agent/MentionList.vue")
     expert_menu = _read("frontend/src/components/embed/ExpertCascadeMenu.vue")
     chat_input = _read("frontend/src/components/embed/ChatInput.vue")
 
-    for source in (mention_list, expert_menu):
-        assert "智能委派" in source
-        assert "全能助手 (自动)" not in source
-        assert "智能调度最合适的专家处理" not in source
-    assert "由主助手直接处理，或按任务需要自动委派其他专家" in mention_list
+    assert "智能委派" in expert_menu
+    assert "全能助手 (自动)" not in expert_menu
+    assert "智能调度最合适的专家处理" not in expert_menu
     # 底部预览区移除后，命令面板内的说明收敛到行内副标题
     assert "自动识别意图并按需调度专家" in expert_menu
 

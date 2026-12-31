@@ -287,10 +287,13 @@ def _email_verified(raw: Any) -> bool:
 
 
 def is_protected_account(user: User) -> bool:
-    """OAuth2 不允许自动落到内置保护账号或系统管理员。"""
+    """OAuth2 只保护内置 admin 账号（按用户名）。
+
+    普通系统管理员（``users.role == "admin"``）允许通过 OAuth2 登录，
+    与本地 / 目录登录的保护口径保持一致，不再因管理员身份被拒。
+    """
     user_name = str(getattr(user, "user_name", "") or "").strip().lower()
-    role = str(getattr(user, "role", "") or "").strip().lower()
-    return user_name in BUILTIN_PROTECTED_USERS or role == "admin"
+    return user_name in BUILTIN_PROTECTED_USERS
 
 
 def build_oauth2_identity(cfg: OAuth2Config, userinfo: Any) -> OAuth2Identity:
