@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, Field
 from redis.exceptions import RedisError
+from sqlalchemy.exc import OperationalError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.portal.endpoints.saved_reports import _get_user_role_ids as get_user_role_ids
@@ -39,6 +40,20 @@ from app.services.workbench_layout_service import (
     run_deferred_personal_actions_now,
 )
 from app.services.workbench_template_service import WorkbenchTemplateService
+from app.services.workbench_view_share_service import (
+    WorkbenchViewShareConflictError,
+    WorkbenchViewShareNotFoundError,
+    WorkbenchViewSharePermissionError,
+    WorkbenchViewShareStorageUnavailableError,
+    WorkbenchViewShareValidationError,
+    accept_view_share as accept_workbench_view_share,
+    create_view_share as create_workbench_view_share,
+    list_received_shares as list_workbench_view_share_received,
+    list_sent_shares as list_workbench_view_share_sent,
+    preview_share_targets as preview_workbench_view_share_targets,
+    search_share_targets as search_workbench_view_share_targets,
+    share_summary as get_workbench_view_share_summary,
+)
 
 
 router = APIRouter()
@@ -198,6 +213,21 @@ class WorkbenchReportMetricsPayload(BaseModel):
 class WorkbenchTemplateSavePayload(BaseModel):
     name: str = Field(min_length=1, max_length=32)
     widgets: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class WorkbenchViewShareTargetScopePayload(BaseModel):
+    user_ids: List[int] = Field(default_factory=list)
+    department_ids: List[int] = Field(default_factory=list)
+    role_ids: List[int] = Field(default_factory=list)
+
+
+class WorkbenchViewShareCreatePayload(WorkbenchViewShareTargetScopePayload):
+    view_id: str = Field(min_length=1, max_length=64)
+    message: Optional[str] = Field(default=None, max_length=120)
+
+
+class WorkbenchViewShareAcceptPayload(BaseModel):
+    name: Optional[str] = Field(default=None, max_length=32)
 
 
 @router.get("/home", response_model=StandardResponse[Dict[str, Any]], summary="获取个人业务工作台")
@@ -513,3 +543,239 @@ async def apply_workbench_personal_state_action(
             detail="工作台个人数据存储暂时不可用，请稍后重试",
         ) from exc
     return StandardResponse(data=data)
+
+
+# ==================== 工作台视图分享 ====================
+
+
+def _is_view_share_column_missing_error(exc: Exception) -> bool:
+    message = str(exc).lower()
+    # MySQL 的缺列报错不会带表名（Unknown column 'xxx' in 'field list'），
+    # 只能按 SQL 方言的固定措辞识别；PG 才带 column ... does not exist。
+    return (
+        "unknown column" in message
+        or "no such column" in message
+        or (
+            "portal_workbench_view_share" in message
+            and "column" in message
+            and "does not exist" in message
+        )
+    )
+
+
+def _is_view_share_table_missing_error(exc: Exception) -> bool:
+    if _is_view_share_column_missing_error(exc):
+        return False
+    message = str(exc).lower()
+    if "column" in message:
+        return False
+    return "portal_workbench_view_share" in message and any(
+        marker in message
+        for marker in ("doesn't exist", "does not exist", "no such table")
+    )
+
+
+def _view_share_http_exception(exc: Exception) -> Optional[HTTPException]:
+    if isinstance(exc, WorkbenchViewShareNotFoundError):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+    if isinstance(exc, WorkbenchViewSharePermissionError):
+        return HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    if isinstance(exc, WorkbenchViewShareConflictError):
+        return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+    if isinstance(exc, WorkbenchViewShareValidationError):
+        return HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+    if isinstance(exc, WorkbenchViewShareStorageUnavailableError):
+        return HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        )
+    if isinstance(exc, (OperationalError, ProgrammingError)):
+        if _is_view_share_column_missing_error(exc):
+            return HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    "工作台视图分享表结构与当前版本不匹配，"
+                    "请按顺序执行数据库迁移脚本（V250 / V148）"
+                ),
+            )
+        if _is_view_share_table_missing_error(exc):
+            return HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="工作台视图分享表尚未初始化，请先执行数据库迁移脚本（V250 / V148）",
+            )
+    return None
+
+
+def _raise_view_share_http_error(exc: Exception) -> None:
+    mapped = _view_share_http_exception(exc)
+    if mapped is not None:
+        raise mapped from exc
+    raise exc
+
+
+@router.get(
+    "/view-shares/targets",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="搜索工作台视图可分享的人、部门和角色",
+)
+async def search_workbench_share_targets_endpoint(
+    target_type: str = Query(..., description="user / department / role"),
+    keyword: str = Query(default="", max_length=50),
+    limit: int = Query(default=30, ge=1, le=100),
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    try:
+        data = await search_workbench_view_share_targets(
+            db,
+            user_id=int(user_info["user_id"]),
+            target_type=target_type,
+            keyword=keyword,
+            limit=limit,
+        )
+        return StandardResponse(data=data)
+    except Exception as exc:
+        _raise_view_share_http_error(exc)
+
+
+@router.post(
+    "/view-shares/preview",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="预览工作台视图分享的预计送达人数",
+)
+async def preview_workbench_share_audience_endpoint(
+    payload: WorkbenchViewShareTargetScopePayload,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    try:
+        data = await preview_workbench_view_share_targets(
+            db,
+            user_id=int(user_info["user_id"]),
+            user_ids=payload.user_ids,
+            department_ids=payload.department_ids,
+            role_ids=payload.role_ids,
+        )
+        return StandardResponse(data=data)
+    except Exception as exc:
+        _raise_view_share_http_error(exc)
+
+
+@router.post(
+    "/view-shares",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="把已保存的工作台视图分享给指定人、部门或角色",
+)
+async def create_workbench_view_share_endpoint(
+    payload: WorkbenchViewShareCreatePayload,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    try:
+        data = await create_workbench_view_share(
+            db,
+            user=user_info,
+            view_id=payload.view_id,
+            user_ids=payload.user_ids,
+            department_ids=payload.department_ids,
+            role_ids=payload.role_ids,
+            message=payload.message,
+        )
+        if hasattr(db, "commit"):
+            await db.commit()
+        return StandardResponse(data=data)
+    except Exception as exc:
+        _raise_view_share_http_error(exc)
+
+
+@router.get(
+    "/view-shares/received",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="我收到的工作台视图分享",
+)
+async def list_received_workbench_view_shares_endpoint(
+    status_filter: str = Query(default="all", alias="status"),
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    try:
+        data = await list_workbench_view_share_received(
+            db,
+            user_id=int(user_info["user_id"]),
+            status=status_filter,
+            limit=limit,
+            offset=offset,
+        )
+        return StandardResponse(data=data)
+    except Exception as exc:
+        _raise_view_share_http_error(exc)
+
+
+@router.post(
+    "/view-shares/received/{share_id}/accept",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="接受工作台视图分享并保存到我的视图",
+)
+async def accept_received_workbench_view_share_endpoint(
+    share_id: str = Path(..., min_length=1, max_length=36),
+    payload: Optional[WorkbenchViewShareAcceptPayload] = None,
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    try:
+        data = await accept_workbench_view_share(
+            db,
+            user=user_info,
+            share_id=share_id,
+            name=payload.name if payload else None,
+        )
+        deferred_actions = pop_deferred_personal_actions(db)
+        if hasattr(db, "commit"):
+            await db.commit()
+        if deferred_actions:
+            await run_deferred_personal_actions_now(deferred_actions)
+        return StandardResponse(data=data)
+    except Exception as exc:
+        _raise_view_share_http_error(exc)
+
+
+@router.get(
+    "/view-shares/sent",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="我发出的工作台视图分享",
+)
+async def list_sent_workbench_view_shares_endpoint(
+    limit: int = Query(default=100, ge=1, le=200),
+    offset: int = Query(default=0, ge=0),
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    try:
+        data = await list_workbench_view_share_sent(
+            db,
+            user_id=int(user_info["user_id"]),
+            limit=limit,
+            offset=offset,
+        )
+        return StandardResponse(data=data)
+    except Exception as exc:
+        _raise_view_share_http_error(exc)
+
+
+@router.get(
+    "/view-shares/summary",
+    response_model=StandardResponse[Dict[str, Any]],
+    summary="工作台视图分享未读摘要",
+)
+async def get_workbench_view_share_counts_endpoint(
+    user_info: Dict[str, Any] = Depends(require_api_key),
+    db: AsyncSession = Depends(get_db_session),
+):
+    try:
+        data = await get_workbench_view_share_summary(
+            db, user_id=int(user_info["user_id"])
+        )
+        return StandardResponse(data=data)
+    except Exception as exc:
+        _raise_view_share_http_error(exc)

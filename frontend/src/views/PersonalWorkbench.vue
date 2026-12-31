@@ -83,7 +83,47 @@
           </button>
         </div>
 
-        <div class="flex shrink-0 items-center gap-2">
+        <div class="flex flex-wrap items-center justify-end gap-2 sm:shrink-0">
+          <button
+            v-if="activeTab === 'workbench'"
+            type="button"
+            data-testid="workbench-view-share-center-button"
+            class="relative inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:border-primary/40 hover:text-primary dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+            title="查看收到的分享和我发出的分享"
+            @click="openViewShareCenter('received')"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <path d="M22 12h-6l-2 3h-4l-2-3H2" />
+              <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+            </svg>
+            <span>分享中心</span>
+            <span
+              v-if="shareSummary.received_pending > 0"
+              class="inline-grid h-4 min-w-4 place-items-center rounded-full bg-rose-500 px-1 text-[10px] font-bold leading-none text-white tabular-nums"
+              :aria-label="`${shareSummary.received_pending} 个待保存分享`"
+            >
+              {{ shareSummary.received_pending > 99 ? "99+" : shareSummary.received_pending }}
+            </span>
+          </button>
+
+          <button
+            v-if="activeTab === 'workbench' && !editing"
+            type="button"
+            data-testid="workbench-view-share-button"
+            class="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 text-xs font-medium text-gray-600 transition-colors hover:border-primary/40 hover:text-primary disabled:cursor-not-allowed disabled:opacity-45 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-300"
+            :disabled="!!shareViewDisabledReason"
+            :title="shareViewDisabledReason || '选择接收人分享当前视图'"
+            @click="openViewShareDialog"
+          >
+            <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <circle cx="18" cy="5" r="3" />
+              <circle cx="6" cy="12" r="3" />
+              <circle cx="18" cy="19" r="3" />
+              <path d="m8.59 13.51 6.83 3.98M15.41 6.51l-6.82 3.98" />
+            </svg>
+            <span>分享视图</span>
+          </button>
+
           <button
             type="button"
             class="workbench-refresh-btn inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-medium text-gray-500 transition-colors hover:bg-primary/5 hover:text-primary focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/20 disabled:cursor-not-allowed disabled:opacity-50 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-primary"
@@ -667,6 +707,24 @@
       @close="closeArtifactPreview"
     />
 
+    <WorkbenchViewShareDialog
+      :visible="viewShareDialogOpen"
+      :view="activeView"
+      @close="viewShareDialogOpen = false"
+      @sent="handleViewShareSent"
+    />
+
+    <WorkbenchViewShareCenterModal
+      :visible="viewShareCenterOpen"
+      :initial-tab="viewShareCenterTab"
+      :existing-view-names="views.map((v) => v.name)"
+      :save-disabled-reason="saveSharedViewDisabledReason"
+      @close="viewShareCenterOpen = false"
+      @accepted="handleViewShareAccepted"
+      @open-view="handleOpenSharedView"
+      @request-share="handleShareCenterRequestShare"
+    />
+
     <input
       ref="importLayoutInput"
       type="file"
@@ -690,6 +748,8 @@ import WorkbenchNewViewModal from "@/components/workbench/WorkbenchNewViewModal.
 import WorkbenchPresetConfirmModal from "@/components/workbench/WorkbenchPresetConfirmModal.vue"
 import WorkbenchResetBackupModal from "@/components/workbench/WorkbenchResetBackupModal.vue"
 import WorkbenchScenarios from "@/components/workbench/WorkbenchScenarios.vue"
+import WorkbenchViewShareCenterModal from "@/components/workbench/WorkbenchViewShareCenterModal.vue"
+import WorkbenchViewShareDialog from "@/components/workbench/WorkbenchViewShareDialog.vue"
 import WorkbenchViewManagerModal from "@/components/workbench/WorkbenchViewManagerModal.vue"
 import WorkbenchWidgetConfigDrawer from "@/components/workbench/WorkbenchWidgetConfigDrawer.vue"
 import ResourceSquarePanel from "@/components/resource-square/ResourceSquarePanel.vue"
@@ -726,6 +786,11 @@ import {
   openPortalInboxPanel,
 } from "@/constants/personalResources"
 import type { FileShareItem } from "@/api/fileShare"
+import {
+  fetchWorkbenchViewShareSummary,
+  type WorkbenchShareAcceptResult,
+  type WorkbenchViewShareSummary,
+} from "@/api/workbenchViewShare"
 import {
   isSafeWorkbenchQuickLinkUrl,
   mergeFavoritesIntoQuickLinks,
@@ -797,6 +862,8 @@ watch(
 watch(activeTab, (tab) => {
   if (tab !== "workbench") {
     closeWorkbenchDialogs()
+  } else {
+    void loadViewShareSummary()
   }
 })
 
@@ -817,6 +884,8 @@ const {
   hasPendingPersist,
   flushPendingPersist,
   loadLayout,
+  applyServerLayout,
+  reloadLayoutSafely,
   loadReportMetrics,
   enterEditMode,
   restoreLocalDraft,
@@ -1000,6 +1069,14 @@ const viewManagerOpen = ref(false)
 const presetConfirmKey = ref<WorkbenchPresetKey | null>(null)
 const resetBackupOpen = ref(false)
 const importLayoutInput = ref<HTMLInputElement | null>(null)
+const viewShareDialogOpen = ref(false)
+const viewShareCenterOpen = ref(false)
+const viewShareCenterTab = ref<"received" | "sent">("received")
+const shareSummary = ref<WorkbenchViewShareSummary>({
+  received_pending: 0,
+  sent_total: 0,
+})
+let viewShareSummarySeq = 0
 
 const busy = computed(
   () =>
@@ -1009,6 +1086,23 @@ const busy = computed(
     squareRefreshing.value ||
     galleryRefreshing.value,
 )
+
+const shareViewDisabledReason = computed(() => {
+  if (layoutLoading.value) return "正在加载工作台布局"
+  if (layoutLoadFailed.value) return "工作台布局加载失败，请先重试或恢复默认布局"
+  if (editing.value || enteringEdit.value) return "请先保存或取消当前编辑"
+  if (layoutSaving.value || hasPendingPersist()) return "正在保存布局，请稍候"
+  return ""
+})
+
+const saveSharedViewDisabledReason = computed(() => {
+  if (shareViewDisabledReason.value) return shareViewDisabledReason.value
+  if (hasRecoverableDraft.value) return "请先处理本机未保存的编辑草稿"
+  if (views.value.length >= WORKBENCH_MAX_VIEWS) {
+    return `已达到 ${WORKBENCH_MAX_VIEWS} 个视图上限，请先删除一个旧视图`
+  }
+  return ""
+})
 
 const pendingDeleteViewName = computed(
   () =>
@@ -1031,7 +1125,7 @@ async function refreshCurrent() {
   }
   if (activeTab.value !== 'square') {
     workbenchRefreshToken.value += 1
-    await Promise.all([refresh(), loadReportMetrics()])
+    await Promise.all([refresh(), loadReportMetrics(), loadViewShareSummary()])
     return
   }
   squareRefreshing.value = true
@@ -1040,6 +1134,84 @@ async function refreshCurrent() {
   } finally {
     squareRefreshing.value = false
   }
+}
+
+async function loadViewShareSummary() {
+  const seq = ++viewShareSummarySeq
+  try {
+    const data = await fetchWorkbenchViewShareSummary()
+    if (seq !== viewShareSummarySeq) return
+    shareSummary.value = data
+  } catch {
+    // 摘要只用于入口角标，失败时保留上一次结果，不影响工作台和其他分享操作。
+  }
+}
+
+function openViewShareCenter(tab: "received" | "sent" = "received") {
+  viewShareCenterTab.value = tab
+  viewShareCenterOpen.value = true
+  // 打开时同步一次全量摘要，避免头部角标长期停留在上次挂载的结果。
+  void loadViewShareSummary()
+}
+
+function openViewShareDialog() {
+  if (shareViewDisabledReason.value) return
+  viewShareDialogOpen.value = true
+}
+
+function handleViewShareSent(payload: { recipientCount: number; viewId: string }) {
+  viewShareDialogOpen.value = false
+  showToast({
+    title: `已分享给 ${payload.recipientCount} 人`,
+    description: "对方可在「分享中心」查看并保存为独立视图",
+    type: "success",
+  })
+  void loadViewShareSummary()
+}
+
+async function handleViewShareAccepted(result: WorkbenchShareAcceptResult) {
+  viewShareCenterOpen.value = false
+  let applied = applyServerLayout(result.layout)
+  if (!applied) {
+    // 兜底请求同样经过 applyServerLayout 的本地状态门禁，不能在等待期间
+    // 进入编辑或产生待保存修改时直接覆盖当前工作台。
+    applied = await reloadLayoutSafely(result.saved_view_id)
+  }
+  showToast({
+    title: applied ? `已保存为「${result.saved_view_name}」` : "分享已保存",
+    description: applied
+      ? "已加入你的工作台视图；数据会按你的权限重新加载"
+      : "当前有未保存的修改或仍在加载布局，已避免覆盖；请稍后刷新工作台查看新视图",
+    type: applied ? "success" : "warning",
+  })
+  void loadViewShareSummary()
+}
+
+async function handleOpenSharedView(viewId: string) {
+  if (!views.value.some((view) => view.id === viewId)) {
+    showToast({
+      title: "该视图已不存在",
+      description: "可能已在其他窗口删除，请重新加载工作台布局",
+      type: "warning",
+    })
+    void loadViewShareSummary()
+    return
+  }
+  viewShareCenterOpen.value = false
+  await switchView(viewId)
+}
+
+function handleShareCenterRequestShare() {
+  viewShareCenterOpen.value = false
+  if (shareViewDisabledReason.value) {
+    showToast({
+      title: "暂时不能分享视图",
+      description: shareViewDisabledReason.value,
+      type: "warning",
+    })
+    return
+  }
+  viewShareDialogOpen.value = true
 }
 
 const workbenchPersonalResources = computed(() =>
@@ -1410,6 +1582,8 @@ function closeWorkbenchDialogs() {
   resetConfirmOpen.value = false
   deleteConfirmOpen.value = false
   pendingDeleteViewId.value = null
+  viewShareDialogOpen.value = false
+  viewShareCenterOpen.value = false
 }
 
 function anyWorkbenchDialogOpen(): boolean {
@@ -1423,6 +1597,8 @@ function anyWorkbenchDialogOpen(): boolean {
       viewManagerOpen.value ||
       resetBackupOpen.value ||
       presetConfirmKey.value ||
+      viewShareDialogOpen.value ||
+      viewShareCenterOpen.value ||
       workbenchConfirm.value,
   )
 }
@@ -2282,16 +2458,36 @@ function openScenarios() {
   router.push({ path: "/dashboard/scenario-templates" })
 }
 
+function consumeWorkbenchShareQuery() {
+  const raw = Array.isArray(route.query.workbench_share)
+    ? route.query.workbench_share[0]
+    : route.query.workbench_share
+  if (raw !== "received" && raw !== "sent") return
+  const query = { ...route.query }
+  delete query.workbench_share
+  if (activeTab.value !== "workbench") {
+    activeTab.value = "workbench"
+    delete query.tab
+  }
+  viewShareCenterTab.value = raw
+  viewShareCenterOpen.value = true
+  void router.replace({ query })
+  void loadViewShareSummary()
+}
+
+watch(() => route.query.workbench_share, consumeWorkbenchShareQuery, { immediate: true })
+
 onMounted(() => {
   window.addEventListener("beforeunload", handleBeforeUnload)
   window.addEventListener("keydown", handleWorkbenchKeydown)
   window.addEventListener("storage", handleWorkbenchStorage)
-  void Promise.all([load(), loadLayout(), loadMyWorkbenchTemplates()])
+  void Promise.all([load(), loadLayout(), loadMyWorkbenchTemplates(), loadViewShareSummary()])
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener("beforeunload", handleBeforeUnload)
   window.removeEventListener("keydown", handleWorkbenchKeydown)
   window.removeEventListener("storage", handleWorkbenchStorage)
+  viewShareSummarySeq += 1
 })
 </script>

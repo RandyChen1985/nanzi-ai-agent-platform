@@ -1933,6 +1933,93 @@ async def delete_user(
     )
     await db.execute(delete(McpServerShare).where(mcp_share_scope))
 
+    # 工作台视图分享：同样两个方向都清。删除发送人时连同其批次一起删；删除接收人时
+    # 只删自己的接收行，并仅清理因此失去全部接收人的批次，避免影响同批次的其他接收人。
+    from app.models.portal_notification import PortalNotification
+    from app.models.workbench_view_share import (
+        PortalWorkbenchViewShare,
+        PortalWorkbenchViewShareRecipient,
+    )
+
+    sent_share_ids = list(
+        (
+            await db.execute(
+                select(PortalWorkbenchViewShare.id).where(
+                    PortalWorkbenchViewShare.source_user_id == user_id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    received_share_ids = list(
+        (
+            await db.execute(
+                select(PortalWorkbenchViewShareRecipient.share_id).where(
+                    PortalWorkbenchViewShareRecipient.target_user_id == user_id
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+
+    await db.execute(
+        delete(PortalWorkbenchViewShareRecipient).where(
+            PortalWorkbenchViewShareRecipient.target_user_id == user_id
+        )
+    )
+    await db.execute(
+        delete(PortalWorkbenchViewShareRecipient).where(
+            PortalWorkbenchViewShareRecipient.share_id.in_(
+                select(PortalWorkbenchViewShare.id).where(
+                    PortalWorkbenchViewShare.source_user_id == user_id
+                )
+            )
+        )
+    )
+    await db.execute(
+        delete(PortalWorkbenchViewShare).where(
+            PortalWorkbenchViewShare.source_user_id == user_id
+        )
+    )
+    orphan_share_ids: list[str] = []
+    if received_share_ids:
+        orphan_share_ids = list(
+            (
+                await db.execute(
+                    select(PortalWorkbenchViewShare.id).where(
+                        PortalWorkbenchViewShare.id.in_(received_share_ids),
+                        ~select(PortalWorkbenchViewShareRecipient.id)
+                        .where(
+                            PortalWorkbenchViewShareRecipient.share_id
+                            == PortalWorkbenchViewShare.id
+                        )
+                        .exists(),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        if orphan_share_ids:
+            await db.execute(
+                delete(PortalWorkbenchViewShare).where(
+                    PortalWorkbenchViewShare.id.in_(orphan_share_ids)
+                )
+            )
+
+    # 分享批次被删后，双方站内通知会变成点不开的死链。只删指向已删批次的分享通知；
+    # 删除人自己收到的通知仍由后面的按 user_id 清理兜底。
+    affected_share_ids = list(dict.fromkeys([*sent_share_ids, *orphan_share_ids]))
+    if affected_share_ids:
+        await db.execute(
+            delete(PortalNotification).where(
+                PortalNotification.resource_type == "workbench_view_share",
+                PortalNotification.resource_id.in_(affected_share_ids),
+            )
+        )
+
     # 会话在线分享、文件在线分享与智能体分享请求同样不建物理外键（见各模型注释），
     # 删除用户时必须一并清理，否则离职/已删账号发出的「永久有效」公开分享链接会继续在公网存活。
     # 注意 ConversationShare / FileShare 的 owner_user_id 为 VARCHAR(64)，必须传 str(user_id)。
