@@ -356,15 +356,20 @@ async def test_oauth2_2fa_cancel_clears_cookie_and_redis(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_two_factor_success_finalizes_deferred_oauth2_binding(monkeypatch):
+@pytest.mark.parametrize(
+    "user_name,user_role", [("alice", "user"), ("xlchen", "admin")]
+)
+async def test_two_factor_success_finalizes_deferred_oauth2_binding(
+    monkeypatch, user_name, user_role
+):
     auth_module = importlib.import_module("app.api.portal.endpoints.auth")
     from app.services.permission_service import PermissionService
 
     redis = FakeRedis()
     user = {
         "user_id": "12",
-        "user_name": "alice",
-        "role": "user",
+        "user_name": user_name,
+        "role": user_role,
         "two_factor_enabled": True,
     }
     consume = AsyncMock(
@@ -429,12 +434,13 @@ async def test_two_factor_success_finalizes_deferred_oauth2_binding(monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case,user_role,context_value,finalize_error,expected_status,expected_reason",
+    "case,user_name,user_role,context_value,finalize_error,expected_status,expected_reason",
     [
-        ("missing_context", "user", None, None, 401, "oauth2_invalid_state"),
-        ("promoted_admin", "admin", {"user_id": "12"}, None, 403, "protected_account"),
+        ("missing_context", "alice", "user", None, None, 401, "oauth2_invalid_state"),
+        ("protected_admin", "admin", "user", {"user_id": "12"}, None, 403, "protected_account"),
         (
             "binding_conflict",
+            "alice",
             "user",
             {"user_id": "12", "provider": "p", "subject": "s"},
             "oauth2_account_conflict",
@@ -444,13 +450,8 @@ async def test_two_factor_success_finalizes_deferred_oauth2_binding(monkeypatch)
     ],
 )
 async def test_two_factor_oauth2_failures_clear_cookie_and_record_audit(
-    monkeypatch,
-    case,
-    user_role,
-    context_value,
-    finalize_error,
-    expected_status,
-    expected_reason,
+    monkeypatch, case, user_name, user_role, context_value, finalize_error,
+    expected_status, expected_reason,
 ):
     from app.services.oauth2_login import OAuth2AuthError
 
@@ -458,7 +459,7 @@ async def test_two_factor_oauth2_failures_clear_cookie_and_record_audit(
     redis = FakeRedis()
     user = {
         "user_id": "12",
-        "user_name": "alice",
+        "user_name": user_name,
         "role": user_role,
         "two_factor_enabled": True,
     }
@@ -533,7 +534,7 @@ async def test_two_factor_body_token_cannot_bypass_oauth2_guards(monkeypatch):
     redis = FakeRedis()
     user = {
         "user_id": "12",
-        "user_name": "alice",
+        "user_name": "admin",
         "role": "admin",
         "two_factor_enabled": True,
     }

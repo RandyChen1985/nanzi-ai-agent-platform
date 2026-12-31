@@ -2,6 +2,12 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2026-12-31 OAuth2 登录保护账号口径调整（只保护内置 admin 用户名）
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| OAuth2 保护账号判定只保留内置 `admin` 用户名（大小写不敏感），不再因 `users.role == "admin"` 拦截普通系统管理员；2FA 回调同步去掉 role 判定；同步更新设计文档与测试 | 后端：`app/services/oauth2_login.py`、`app/api/portal/endpoints/auth.py`；文档：`docs/superpowers/specs/2026-12-28-oauth2-login-design.md`；测试：`tests/services/test_oauth2_login_service.py`、`tests/api/portal/test_oauth2_login_api.py`；清单：`tests/CHECKLIST.md` | 用户反馈管理员账号 `xlchen`（`users.role=admin`）被 OAuth2 保护账号判定拦截无法登录，要求只保护内置 admin 账号名（与 LDAP 口径一致；LDAP 现状本就只按用户名保护，未改动） | OAuth2 定向：`tests/services/test_oauth2_login_service.py` + `tests/api/portal/test_oauth2_login_api.py` **54 passed**（含 2FA 端点放行 `role=admin` 普通用户名的回归用例）；LDAP 定向回归（`test_ldap_config.py`、`test_authenticate_ldap_user.py`、`test_ldap_login_api.py`）**18 passed**；**未跑**后端全量/前端全量，未执行 `./dev.sh`；未 `git commit` | ✅ 已完成，待用户自行 `./dev.sh` 验收（未提交） | 2026-12-31 |
+
 ## 2026-12-30 AI 追问按钮 Tooltip（Review 后修复）
 
 | 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |

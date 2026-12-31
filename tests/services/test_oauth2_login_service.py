@@ -433,7 +433,7 @@ async def test_finalize_pending_binding_rejects_binding_owned_by_another_user(mo
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "user_name,role", [("admin", "user"), ("alice", "admin")]
+    "user_name,role", [("admin", "user"), ("ADMIN", "admin")]
 )
 async def test_authenticate_rejects_protected_accounts_before_binding(
     monkeypatch, user_name, role
@@ -458,6 +458,31 @@ async def test_authenticate_rejects_protected_accounts_before_binding(
 
     assert exc.value.reason == "protected_account"
     bind.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_authenticate_allows_system_admin_with_non_protected_username(monkeypatch):
+    """普通系统管理员（role=admin）不应因身份字段被 OAuth2 保护判定拦下。"""
+    user = User(
+        id=2,
+        user_name="xlchen",
+        role="admin",
+        status=1,
+        two_factor_enabled=False,
+        auth_source="local",
+    )
+    bind = AsyncMock(return_value=user)
+    monkeypatch.setattr(OAuth2LoginService, "_find_binding", AsyncMock(return_value=None))
+    monkeypatch.setattr(OAuth2LoginService, "_match_existing_user", AsyncMock(return_value=user))
+    monkeypatch.setattr(OAuth2LoginService, "_bind_user", bind)
+
+    data = await OAuth2LoginService.authenticate_identity(
+        SimpleNamespace(), _cfg(), OAuth2Identity("sub-1", "xlchen", "", "", False)
+    )
+
+    bind.assert_awaited_once()
+    assert data["user_name"] == "xlchen"
+    assert data["role"] == "admin"
 
 
 @pytest.mark.asyncio
