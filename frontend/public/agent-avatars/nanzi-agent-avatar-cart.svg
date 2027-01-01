@@ -1,12 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#d97706" />
+    <linearGradient id="bg-cart" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#b45309" />
+      <stop offset="50%" stop-color="#d97706" />
       <stop offset="100%" stop-color="#fcd34d" />
     </linearGradient>
+    <linearGradient id="w-cart" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M2.5 4h3l2.4 10.8h10.2L20.5 7H6"/><circle cx="9" cy="19" r="1.5"/><circle cx="17" cy="19" r="1.5"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-cart)" />
+  <path d="M22 30 H38 L48 78" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M48 46 H108 L99 80 H56 Z" fill="url(#w-cart)"/>
+  <circle cx="60" cy="96" r="9" fill="url(#w-cart)"/>
+  <circle cx="92" cy="96" r="9" fill="url(#w-cart)"/>
+  <circle cx="60" cy="96" r="3.5" fill="#b45309"/>
+  <circle cx="92" cy="96" r="3.5" fill="#b45309"/>
+  <circle cx="68" cy="60" r="7" fill="#f472b6" opacity=".85"/>
+  <circle cx="82" cy="64" r="8" fill="#22d3ee" opacity=".85"/>
+  <path d="M70 74 H90" stroke="#b45309" stroke-width="4" stroke-linecap="round" opacity=".45"/>
+  <path d="M104 24 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

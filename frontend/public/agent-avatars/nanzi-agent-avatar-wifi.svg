@@ -1,12 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0369a1" />
+    <linearGradient id="bg-wifi" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#075985" />
+      <stop offset="50%" stop-color="#0284c7" />
       <stop offset="100%" stop-color="#7dd3fc" />
     </linearGradient>
+    <linearGradient id="w-wifi" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3 9.2a13.5 13.5 0 0 1 18 0M6.2 12.6a9 9 0 0 1 11.6 0M9.4 16a4.2 4.2 0 0 1 5.2 0"/><circle cx="12" cy="19.3" r="1.1" fill="#fff" stroke="none"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-wifi)" />
+  <path d="M24 48 C44 24 84 24 104 48" fill="none" stroke="#ffffff" stroke-width="11" stroke-linecap="round"/>
+  <path d="M38 64 C50 48 78 48 90 64" fill="none" stroke="#ffffff" stroke-width="10" stroke-linecap="round"/>
+  <path d="M51 79 C58 70 70 70 77 79" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="64" cy="91" r="7.5" fill="url(#w-wifi)"/>
+  <rect x="44" y="100" width="40" height="8" rx="4" fill="url(#w-wifi)"/>
+  <circle cx="98" cy="30" r="2.6" fill="#fde68a"/>
 </svg>

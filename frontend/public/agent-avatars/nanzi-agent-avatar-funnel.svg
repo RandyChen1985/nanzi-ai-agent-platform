@@ -1,12 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0891b2" />
+    <linearGradient id="bg-funnel" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0e7490" />
+      <stop offset="50%" stop-color="#0891b2" />
       <stop offset="100%" stop-color="#67e8f9" />
     </linearGradient>
+    <linearGradient id="w-funnel" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3 5h18l-7 8v5l-4 2v-7z"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-funnel)" />
+  <path d="M24 26 H104 L90 52 H38 Z" fill="url(#w-funnel)"/>
+  <path d="M44 60 H84 L76 82 H52 Z" fill="url(#w-funnel)"/>
+  <path d="M57 88 H71 L67 104 H61 Z" fill="url(#w-funnel)"/>
+  <path d="M30 110 H98" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity=".55"/>
+  <circle cx="64" cy="70" r="4" fill="#0e7490" opacity=".7"/>
+  <circle cx="64" cy="96" r="3" fill="#fbbf24"/>
+  <path d="M101 24 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

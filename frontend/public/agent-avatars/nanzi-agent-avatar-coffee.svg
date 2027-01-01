@@ -1,12 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#92400e" />
-      <stop offset="100%" stop-color="#fbbf24" />
+    <linearGradient id="bg-coffee" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#78350f" />
+      <stop offset="50%" stop-color="#b45309" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+    <linearGradient id="w-coffee" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M4 7.5h12.5v6.2a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5z"/><path d="M16.5 9.2h2.3a2.6 2.6 0 0 1 0 5.2h-2.3M3 21.2h15"/><path d="M7.5 3.2v2M11 2.8v2.4"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-coffee)" />
+  <path d="M28 50 H82 V70 C82 85 72 96 58 96 H52 C38 96 28 85 28 70 Z" fill="url(#w-coffee)"/>
+  <path d="M82 58 h6 a12 12 0 0 1 0 24 h-6" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round"/>
+  <ellipse cx="55" cy="50" rx="27" ry="8" fill="#92400e"/>
+  <path d="M44 36 c-3-5 4-7 0-13 M62 36 c-3-5 4-7 0-13" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity=".85"/>
+  <rect x="24" y="98" width="70" height="6" rx="3" fill="#ffffff" opacity=".85"/>
+  <path d="M102 30 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

@@ -1,12 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bg-chat" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0e7490" />
-      <stop offset="100%" stop-color="#67e8f9" />
+      <stop offset="50%" stop-color="#0891b2" />
+      <stop offset="100%" stop-color="#22d3ee" />
+    </linearGradient>
+    <linearGradient id="w-chat" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M4 5h16v11.5H9.6L5 20v-3.5H4z"/><path d="M8 9h8M8 12h5"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-chat)" />
+  <path d="M30 34 H98 a14 14 0 0 1 14 14 V74 a14 14 0 0 1-14 14 H52 L34 102 V88 H30 a14 14 0 0 1-14-14 V48 a14 14 0 0 1 14-14 Z" fill="url(#w-chat)"/>
+  <circle cx="47" cy="62" r="6" fill="#0e7490"/>
+  <circle cx="64" cy="62" r="6" fill="#0e7490" opacity=".82"/>
+  <circle cx="81" cy="62" r="6" fill="#0e7490" opacity=".64"/>
+  <path d="M100 24 l2 5 5 2 -5 2 -2 5 -2-5 -5-2 5-2z" fill="#fde68a"/>
+  <circle cx="34" cy="44" r="2.2" fill="#ffffff" opacity=".9"/>
 </svg>

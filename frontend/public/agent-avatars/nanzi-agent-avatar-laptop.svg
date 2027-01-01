@@ -1,12 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bg-laptop" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#1e3a8a" />
-      <stop offset="100%" stop-color="#3b82f6" />
+      <stop offset="50%" stop-color="#1d4ed8" />
+      <stop offset="100%" stop-color="#60a5fa" />
+    </linearGradient>
+    <linearGradient id="w-laptop" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="4.5" y="5" width="15" height="10.5" rx="2"/><path d="M2.5 19.5h19l-1.8-4H4.3z"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-laptop)" />
+  <rect x="22" y="28" width="84" height="56" rx="11" fill="url(#w-laptop)"/>
+  <rect x="31" y="37" width="66" height="38" rx="6" fill="#1e3a8a"/>
+  <path d="M46 47 L36 56 L46 65 M82 47 L92 56 L82 65" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M56 77 H72" stroke="#fde68a" stroke-width="4" stroke-linecap="round"/>
+  <path d="M18 88 H110 L98 102 H30 Z" fill="url(#w-laptop)"/>
+  <path d="M52 94 H76" stroke="#1e3a8a" stroke-width="4" stroke-linecap="round" opacity=".45"/>
+  <circle cx="100" cy="24" r="2.8" fill="#fde68a"/>
 </svg>

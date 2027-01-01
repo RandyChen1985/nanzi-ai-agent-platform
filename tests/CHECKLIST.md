@@ -2,6 +2,13 @@
 
 > 说明：本清单记录近期功能交付与自动化测试覆盖情况。历史已稳定的旧版本记录定期清理瘦身，完整变更可追溯 Git 历史；**2026-10-21 之前的记录已归档到 [`docs/changelog/`](../docs/changelog/)**（按月分文件，可直接 grep）。
 
+## 2027-01-01 智能体头像图标插画风原型
+
+| 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |
+|---|---|---|---|---|---|
+| 按原 18 款老图标的视觉语言重做新图标的风格原型：白色实心主体 + 纵向渐层 + 彩色细节 + 高光，图形放大约 25%、线宽加粗到 6–7px；先出 24 个代表图标（6 组 × 4 个），支持「重绘前（当前细线）/ 重绘后」与 32 / 52 / 64 / 84 尺寸对比；混排选择弹框放老图标 18 个 + 重绘示例 24 个（共 42 个），保留分组、搜索、组内空态跨组查看、选中草稿、取消 / 确认提示；老 18 个不动，确认方向后再重绘剩余 58 个、全部 82 个。只做原型，未改实现代码 | 原型：`prototypes/2027-01-01-agent-avatar-illustrated-style.html`（新增，自包含）；`prototypes/index.html`（`python3 prototypes/build_index.py` 重建为 208 个）；`tests/CHECKLIST.md` | 用户反馈 100 款里的新图标与老图标风格不同，要求「出一版原型，按老的风格 更立体、更粗、更有插画感」 | Chrome 无头截图（1440 桌面 / 390 移动）+ CDP 实测 27 项断言全部通过：风格拆解三列对照、六组 × 四个示范、重绘前后切换、32 / 64 / 84 尺寸切换、混排弹框 42 个与 7 个分组标签、技术研发 9 个（5 老 + 4 新）、组内搜索空态与跨组查看、清空搜索、点选 / 取消 / 确认示例、老图标选中、移动端无横向溢出与 4 列网格、无 console 异常；内联 JS `node --check` 通过；`python3 prototypes/build_index.py` 重建 208 个原型。未跑 pytest、vue-tsc、`./dev.sh`（本轮仅新增原型，未改业务代码与前端契约） | ✅ 原型已确认（实现见下一条） | 2027-01-01 |
+| 落地智能体头像插画风：原有 18 个老图标逐字节不动，82 个非老图标全部换成「三色渐变底 + 白色渐变实心主体 + 彩色细节 / 高光」的插画风（已确认的 24 个样张原样保留，补齐剩余 58 个）；100 个预设的 id / 名称 / 分组 / 顺序、`AgentAvatarField`、`AgentAvatarPickerModal` 与后端均不改；把 82 份插画定义与确定性生成器纳入仓库，支持 `--check` 防止资源与源码漂移 | `frontend/public/agent-avatars/nanzi-agent-avatar-*.svg`（82 张新图标重绘）、`frontend/scripts/agent-avatar-illustrations.mjs`（新增 82 份定义）、`frontend/scripts/generate-agent-avatars.mjs`（新增生成器，含 82 个 id 对账、引用校验与 <4KB 校验）、`tests/frontend/test_agent_avatar_illustrated_assets_contract.py`（新增：18 个老图标 SHA-256 锁定、82 个新图标结构、生成器一致性）、`docs/superpowers/plans/2027-01-01-agent-avatar-illustrated-assets.md`、`tests/CHECKLIST.md`；原型文件不改 | 用户确认「按老的风格 更立体、更粗、更有插画感」的原型后要求「落地开发」 | 新增资源契约 **3 passed**（老 18 SHA-256 不变、82 个新图标均为 `data-avatar-style="illustrated"`、三色背景 + 白色主体、无外部引用、均 <4KB、82 个内容哈希互不重复、生成器可复现）；`pytest --confcutdir=tests/frontend tests/frontend -k "avatar"` **42 passed / 7165 deselected**；Node 行为测试通过；`node frontend/scripts/generate-agent-avatars.mjs --check` 输出 82 张一致；Chrome 联系表实测 **100/100 张图片加载成功**，6 组 80px 与全部 32px 目检通过；临时静态夹具 + CDP 实测真实组件 **36 项断言全部通过**（弹框 100 个图标、分组 / 搜索 / 草稿确认 / 取消 / 继承全局 / 焦点 / Esc / 遮罩 / 移动端，console 无异常）；`node tests/frontend/compile_vue_templates.cjs` **452 SFC / 0 problems**。未跑 `vue-tsc`（本轮未改 TS / Vue 源码）、未跑前后端全量、未运行 `./dev.sh`、未提交 | ✅ 已实现，待用户自行执行 `./dev.sh` 后实机验收（未提交） | 2027-01-01 |
+
 ## 2026-12-31 智能体头像图标库原型
 
 | 需求 | 改动文件 | 背景 | 验证 | 状态 | 日期 |

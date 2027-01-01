@@ -1,12 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#7c3aed" />
-      <stop offset="100%" stop-color="#f0abfc" />
+    <linearGradient id="bg-music" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6d28d9" />
+      <stop offset="50%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#d8b4fe" />
+    </linearGradient>
+    <linearGradient id="w-music" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M9 18V5.6l10-2V16"/><circle cx="6.4" cy="18" r="2.6"/><circle cx="16.4" cy="16" r="2.6"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-music)" />
+  <ellipse cx="42" cy="88" rx="15" ry="12" transform="rotate(-18 42 88)" fill="url(#w-music)"/>
+  <ellipse cx="84" cy="80" rx="15" ry="12" transform="rotate(-18 84 80)" fill="url(#w-music)"/>
+  <path d="M55 86 V38 L96 28 V78" fill="none" stroke="#ffffff" stroke-width="9" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M55 38 L96 28 V44 L55 54 Z" fill="url(#w-music)"/>
+  <path d="M78 62 C78 50 88 44 100 42" fill="none" stroke="#fde68a" stroke-width="4" stroke-linecap="round" opacity=".75"/>
+  <circle cx="101" cy="24" r="2.6" fill="#fde68a"/>
 </svg>

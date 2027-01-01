@@ -1,12 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#c026d3" />
-      <stop offset="100%" stop-color="#f0abfc" />
+    <linearGradient id="bg-abtest" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6b21a8" />
+      <stop offset="50%" stop-color="#9333ea" />
+      <stop offset="100%" stop-color="#c084fc" />
+    </linearGradient>
+    <linearGradient id="w-abtest" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M9 3h6M10 3v5.5L4.7 18a2 2 0 0 0 1.8 2.9h11a2 2 0 0 0 1.8-2.9L14 8.5V3"/><path d="M7.5 15h9"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-abtest)" />
+  <defs><clipPath id="clip-abtest"><path d="M55 52 L35 86 a11 11 0 0 0 9.6 16 h38.8 A11 11 0 0 0 93 86 L73 52 Z"/></clipPath></defs>
+  <rect x="48" y="20" width="32" height="11" rx="5.5" fill="url(#w-abtest)"/>
+  <rect x="54" y="29" width="20" height="26" rx="5" fill="url(#w-abtest)"/>
+  <path d="M55 52 L35 86 a11 11 0 0 0 9.6 16 h38.8 A11 11 0 0 0 93 86 L73 52 Z" fill="url(#w-abtest)"/>
+  <g clip-path="url(#clip-abtest)"><rect x="24" y="77" width="80" height="34" fill="#22d3ee"/></g>
+  <circle cx="56" cy="90" r="3" fill="#ffffff"/>
+  <circle cx="68" cy="84" r="2.4" fill="#ffffff" opacity=".85"/>
+  <circle cx="74" cy="95" r="2" fill="#ffffff" opacity=".75"/>
+  <path d="M100 24 l2 5.4 5.4 2 -5.4 2 -2 5.4 -2-5.4 -5.4-2 5.4-2z" fill="#fde68a"/>
 </svg>

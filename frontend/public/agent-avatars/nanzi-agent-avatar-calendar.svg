@@ -1,12 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#c2410c" />
+    <linearGradient id="bg-calendar" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9a3412" />
+      <stop offset="50%" stop-color="#ea580c" />
       <stop offset="100%" stop-color="#fdba74" />
     </linearGradient>
+    <linearGradient id="w-calendar" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="3.5" y="5" width="17" height="15.5" rx="2.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-calendar)" />
+  <rect x="24" y="28" width="80" height="76" rx="13" fill="url(#w-calendar)"/>
+  <path d="M24 44 a13 13 0 0 1 13-13 H91 a13 13 0 0 1 13 13 V52 H24 Z" fill="#7c2d12" opacity=".85"/>
+  <rect x="42" y="18" width="9" height="22" rx="4.5" fill="url(#w-calendar)"/>
+  <rect x="78" y="18" width="9" height="22" rx="4.5" fill="url(#w-calendar)"/>
+  <path d="M24 52 H104" stroke="#7c2d12" stroke-width="3" opacity=".3"/>
+  <circle cx="42" cy="66" r="4.5" fill="#fbbf24"/>
+  <circle cx="64" cy="66" r="4.5" fill="#fbbf24"/>
+  <circle cx="86" cy="66" r="4.5" fill="#fbbf24" opacity=".5"/>
+  <circle cx="42" cy="82" r="4.5" fill="#fb923c"/>
+  <circle cx="64" cy="82" r="4.5" fill="#fb923c"/>
+  <circle cx="86" cy="82" r="4.5" fill="#fdba74" opacity=".7"/>
+  <path d="M39 92 l4 4 7-7" fill="none" stroke="#ea580c" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>

@@ -1,12 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0891b2" />
+    <linearGradient id="bg-audio" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0e7490" />
+      <stop offset="50%" stop-color="#0891b2" />
       <stop offset="100%" stop-color="#67e8f9" />
     </linearGradient>
+    <linearGradient id="w-audio" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3 12h1M6.5 8v8M10 5v14M13.5 9v6M17 7v10M20.5 11v2"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-audio)" />
+  <circle cx="64" cy="64" r="40" fill="url(#w-audio)"/>
+  <circle cx="64" cy="64" r="32" fill="#0e7490"/>
+  <rect x="43" y="56" width="6" height="16" rx="3" fill="url(#w-audio)"/>
+  <rect x="51" y="50" width="6" height="28" rx="3" fill="url(#w-audio)"/>
+  <rect x="59" y="42" width="6" height="44" rx="3" fill="url(#w-audio)"/>
+  <rect x="67" y="42" width="6" height="44" rx="3" fill="url(#w-audio)"/>
+  <rect x="75" y="50" width="6" height="28" rx="3" fill="url(#w-audio)"/>
+  <rect x="83" y="56" width="6" height="16" rx="3" fill="url(#w-audio)"/>
+  <circle cx="100" cy="27" r="2.6" fill="#fde68a"/>
 </svg>

@@ -1,12 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0284c7" />
-      <stop offset="100%" stop-color="#38bdf8" />
+    <linearGradient id="bg-upload" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#075985" />
+      <stop offset="50%" stop-color="#0284c7" />
+      <stop offset="100%" stop-color="#7dd3fc" />
+    </linearGradient>
+    <linearGradient id="w-upload" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M4 16v3.5A1.5 1.5 0 0 0 5.5 21h13a1.5 1.5 0 0 0 1.5-1.5V16"/><path d="M12 16V4M7.5 8.5L12 4l4.5 4.5"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-upload)" />
+  <path d="M34 88 C19 88 14 73 24 63 C22 50 34 41 47 45 C54 28 80 26 89 46 C102 43 113 53 110 67 C114 81 102 90 89 88 Z" fill="url(#w-upload)"/>
+  <path d="M64 80 V56 M52 66 L64 54 L76 66" fill="none" stroke="#0369a1" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M34 104 C47 98 81 98 94 104" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" opacity=".55"/>
+  <path d="M100 24 l2 5 5 2 -5 2 -2 5 -2-5 -5-2 5-2z" fill="url(#w-upload)" opacity=".9"/>
+  <circle cx="100" cy="52" r="2.6" fill="#fde68a"/>
 </svg>

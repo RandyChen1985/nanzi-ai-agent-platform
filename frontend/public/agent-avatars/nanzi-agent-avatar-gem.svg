@@ -1,12 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#4338ca" />
+    <linearGradient id="bg-gem" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e3a8a" />
+      <stop offset="50%" stop-color="#4338ca" />
       <stop offset="100%" stop-color="#818cf8" />
     </linearGradient>
+    <linearGradient id="w-gem" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M7 4h10l4 5.5L12 21 3 9.5z"/><path d="M3 9.5h18M9 4l3 5.5L15 4M12 9.5V21"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-gem)" />
+  <path d="M64 27 L97 50 L64 101 L31 50 Z" fill="url(#w-gem)" stroke="#ffffff" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M31 50 H97 M64 27 L48 50 L64 101 M64 27 L80 50" fill="none" stroke="#4338ca" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" opacity=".8"/>
+  <path d="M100 24 l2.4 6.2 6.2 2.4 -6.2 2.4 -2.4 6.2 -2.4-6.2 -6.2-2.4 6.2-2.4z" fill="#fde68a"/>
+  <circle cx="46" cy="43" r="2.4" fill="#ffffff" opacity=".9"/>
 </svg>

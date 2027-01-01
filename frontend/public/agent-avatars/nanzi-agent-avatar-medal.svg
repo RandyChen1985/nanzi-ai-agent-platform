@@ -1,12 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bg-medal" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#9a3412" />
-      <stop offset="100%" stop-color="#fdba74" />
+      <stop offset="50%" stop-color="#ea580c" />
+      <stop offset="100%" stop-color="#fb923c" />
+    </linearGradient>
+    <linearGradient id="w-medal" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="12" cy="9" r="5"/><path d="M8.6 12.8L7 21l5-2.5L17 21l-1.6-8.2"/><path d="M10 9.2l1.4 1.4 2.7-3"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-medal)" />
+  <path d="M46 70 L36 104 L49 100 L58 108 L62 78 Z" fill="url(#w-medal)" opacity=".92"/>
+  <path d="M82 70 L92 104 L79 100 L70 108 L66 78 Z" fill="url(#w-medal)" opacity=".92"/>
+  <circle cx="64" cy="56" r="27" fill="url(#w-medal)"/>
+  <circle cx="64" cy="56" r="20" fill="none" stroke="#f59e0b" stroke-width="3.2" opacity=".85"/>
+  <path d="M64 42 l4.8 9.7 10.7 1.6 -7.7 7.5 1.8 10.7 -9.6-5 -9.6 5 1.8-10.7 -7.7-7.5 10.7-1.6z" fill="#0e7490"/>
+  <circle cx="52" cy="46" r="2.2" fill="#ffffff" opacity=".9"/>
+  <circle cx="95" cy="31" r="2.6" fill="#fde68a"/>
 </svg>

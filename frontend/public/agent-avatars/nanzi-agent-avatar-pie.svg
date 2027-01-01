@@ -1,12 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#c026d3" />
+    <linearGradient id="bg-pie" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#a21caf" />
+      <stop offset="50%" stop-color="#c026d3" />
       <stop offset="100%" stop-color="#f0abfc" />
     </linearGradient>
+    <linearGradient id="w-pie" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="12" cy="12" r="8.8"/><path d="M12 3.2V12h8.8"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-pie)" />
+  <circle cx="62" cy="66" r="34" fill="url(#w-pie)"/>
+  <path d="M66 62 L66 28 A34 34 0 0 1 100 62 Z" fill="#fde68a"/>
+  <path d="M66 62 L66 28 M66 62 H100" fill="none" stroke="#a21caf" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="52" cy="52" r="3" fill="#ffffff" opacity=".9"/>
+  <path d="M102 28 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#ffffff" opacity=".85"/>
 </svg>

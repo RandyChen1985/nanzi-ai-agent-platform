@@ -1,12 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#c2410c" />
-      <stop offset="100%" stop-color="#fdba74" />
+    <linearGradient id="bg-food" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#991b1b" />
+      <stop offset="50%" stop-color="#dc2626" />
+      <stop offset="100%" stop-color="#f87171" />
+    </linearGradient>
+    <linearGradient id="w-food" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M5 3v7a2.5 2.5 0 0 0 5 0V3M7.5 3v18"/><path d="M16 3c-1.5 1.5-2.2 3.5-2.2 5.6 0 1.4.9 2.4 2.2 2.4s2.2-1 2.2-2.4C18.2 6.5 17.5 4.5 16 3zM16 11v10"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-food)" />
+  <path d="M70 26 L94 84 M82 22 L104 78" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round"/>
+  <path d="M46 44 c-3-5 3-7 0-12 M60 44 c-3-5 3-7 0-12 M74 44 c-3-5 3-7 0-12" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round" opacity=".85"/>
+  <path d="M34 54 H94 V78 C94 92 80 104 64 104 C48 104 34 92 34 78 Z" fill="url(#w-food)"/>
+  <path d="M38 56 H90" fill="none" stroke="#b91c1c" stroke-width="3.4" stroke-linecap="round" opacity=".5"/>
+  <circle cx="102" cy="32" r="2.6" fill="#fde68a"/>
 </svg>

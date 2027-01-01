@@ -1,12 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#ea580c" />
+    <linearGradient id="bg-slide" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9a3412" />
+      <stop offset="50%" stop-color="#ea580c" />
       <stop offset="100%" stop-color="#fdba74" />
     </linearGradient>
+    <linearGradient id="w-slide" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 9h8M8 12.5h5M12 17v3M8.5 21l3.5-3 3.5 3"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-slide)" />
+  <rect x="34" y="22" width="76" height="54" rx="10" fill="url(#w-slide)" opacity=".65"/>
+  <rect x="20" y="38" width="88" height="58" rx="11" fill="url(#w-slide)"/>
+  <rect x="28" y="46" width="72" height="42" rx="6" fill="#7c2d12" opacity=".88"/>
+  <rect x="40" y="66" width="10" height="14" rx="3" fill="#fbbf24"/>
+  <rect x="56" y="58" width="10" height="22" rx="3" fill="#22d3ee"/>
+  <rect x="72" y="50" width="10" height="30" rx="3" fill="#f472b6"/>
+  <path d="M32 96 H96" stroke="#9a3412" stroke-width="4" stroke-linecap="round" opacity=".4"/>
+  <circle cx="105" cy="24" r="2.8" fill="#fde68a"/>
 </svg>

@@ -1,12 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#92400e" />
+    <linearGradient id="bg-film" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#78350f" />
+      <stop offset="50%" stop-color="#b45309" />
       <stop offset="100%" stop-color="#fdba74" />
     </linearGradient>
+    <linearGradient id="w-film" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M7 5v14M17 5v14M3 9h4M3 15h4M17 9h4M17 15h4"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-film)" />
+  <rect x="24" y="52" width="80" height="42" rx="9" fill="url(#w-film)"/>
+  <path d="M26 34 L100 26 L102 42 L28 50 Z" fill="url(#w-film)"/>
+  <path d="M36 44 L46 56 M56 40 L66 52 M76 36 L86 48" fill="none" stroke="#78350f" stroke-width="5" stroke-linecap="round" opacity=".55"/>
+  <circle cx="64" cy="74" r="16" fill="#fbbf24"/>
+  <path d="M59 67 L72 74 L59 81 Z" fill="#ffffff"/>
+  <circle cx="34" cy="64" r="3.5" fill="#78350f"/>
+  <circle cx="34" cy="82" r="3.5" fill="#78350f"/>
+  <path d="M88 20 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

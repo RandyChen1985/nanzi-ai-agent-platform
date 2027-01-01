@@ -1,12 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#be123c" />
+    <linearGradient id="bg-compass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9f1239" />
+      <stop offset="50%" stop-color="#e11d48" />
       <stop offset="100%" stop-color="#fb7185" />
     </linearGradient>
+    <linearGradient id="w-compass" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="12" cy="12" r="9"/><path d="M15.6 8.4l-2.1 5.1-5.1 2.1 2.1-5.1z"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-compass)" />
+  <circle cx="64" cy="65" r="40" fill="url(#w-compass)"/>
+  <circle cx="64" cy="65" r="30" fill="#be123c" opacity=".92"/>
+  <path d="M86 42 L72 70 L42 88 L56 60 Z" fill="url(#w-compass)"/>
+  <path d="M86 42 L72 70 L56 60 Z" fill="#fde68a"/>
+  <circle cx="64" cy="65" r="5" fill="url(#w-compass)"/>
+  <path d="M44 24 l4 4 -4 4 M84 24 l-4 4 4 4" fill="none" stroke="#ffffff" stroke-width="4" stroke-linecap="round"/>
+  <circle cx="104" cy="32" r="2.6" fill="#fde68a"/>
 </svg>

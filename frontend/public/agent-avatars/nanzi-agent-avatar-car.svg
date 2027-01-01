@@ -1,12 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#334155" />
+    <linearGradient id="bg-car" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="50%" stop-color="#334155" />
       <stop offset="100%" stop-color="#94a3b8" />
     </linearGradient>
+    <linearGradient id="w-car" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3 13.5l2.2-5.8h13.6l2.2 5.8v3H3z"/><path d="M5.2 13h13.6"/><circle cx="7.5" cy="16.5" r="2"/><circle cx="16.5" cy="16.5" r="2"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-car)" />
+  <path d="M14 82 C14 71 21 66 31 64 L45 45 C50 38 57 36 64 36 H78 C86 36 92 40 96 48 L105 64 C112 66 116 71 116 79 V90 H14 Z" fill="url(#w-car)"/>
+  <path d="M55 45 H64 V62 H42 Z" fill="#1e293b"/>
+  <path d="M69 45 H77 C82 45 86 48 88 53 L90 62 H69 Z" fill="#1e293b"/>
+  <circle cx="40" cy="90" r="13" fill="#1e293b"/>
+  <circle cx="96" cy="90" r="13" fill="#1e293b"/>
+  <circle cx="40" cy="90" r="5" fill="url(#w-car)"/>
+  <circle cx="96" cy="90" r="5" fill="url(#w-car)"/>
+  <rect x="104" y="72" width="9" height="7" rx="3.5" fill="#fbbf24"/>
+  <rect x="16" y="72" width="8" height="7" rx="3.5" fill="#f87171"/>
+  <path d="M36 64 H52" stroke="#64748b" stroke-width="3" stroke-linecap="round" opacity=".7"/>
 </svg>

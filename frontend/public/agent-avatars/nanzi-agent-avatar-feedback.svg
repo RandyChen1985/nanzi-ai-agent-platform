@@ -1,12 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+    <linearGradient id="bg-feedback" x1="0%" y1="0%" x2="100%" y2="100%">
       <stop offset="0%" stop-color="#0e7490" />
+      <stop offset="50%" stop-color="#0891b2" />
       <stop offset="100%" stop-color="#67e8f9" />
     </linearGradient>
+    <linearGradient id="w-feedback" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M4 4.5h16v12H9.6L5 20v-3.5H4z"/><path d="M12 8l1.1 2.2 2.4.35-1.75 1.7.4 2.4L12 13.5l-2.15 1.15.4-2.4L8.5 10.55l2.4-.35z"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-feedback)" />
+  <rect x="18" y="26" width="92" height="62" rx="18" fill="url(#w-feedback)"/>
+  <path d="M38 88 L34 106 L58 88 Z" fill="url(#w-feedback)"/>
+  <path d="M0 -10 L2.4 -3.3 L9.5 -3.1 L3.8 1.2 L5.9 8 L0 4 L-5.9 8 L-3.8 1.2 L-9.5 -3.1 L-2.4 -3.3 Z" fill="#fde68a" transform="translate(34 58) scale(.9)"/>
+  <path d="M0 -10 L2.4 -3.3 L9.5 -3.1 L3.8 1.2 L5.9 8 L0 4 L-5.9 8 L-3.8 1.2 L-9.5 -3.1 L-2.4 -3.3 Z" fill="#fde68a" transform="translate(49 58) scale(.9)"/>
+  <path d="M0 -10 L2.4 -3.3 L9.5 -3.1 L3.8 1.2 L5.9 8 L0 4 L-5.9 8 L-3.8 1.2 L-9.5 -3.1 L-2.4 -3.3 Z" fill="#fde68a" transform="translate(64 58) scale(.9)"/>
+  <path d="M0 -10 L2.4 -3.3 L9.5 -3.1 L3.8 1.2 L5.9 8 L0 4 L-5.9 8 L-3.8 1.2 L-9.5 -3.1 L-2.4 -3.3 Z" fill="#fde68a" transform="translate(79 58) scale(.9)"/>
+  <path d="M0 -10 L2.4 -3.3 L9.5 -3.1 L3.8 1.2 L5.9 8 L0 4 L-5.9 8 L-3.8 1.2 L-9.5 -3.1 L-2.4 -3.3 Z" fill="#fde68a" transform="translate(94 58) scale(.9)"/>
+  <circle cx="24" cy="40" r="3" fill="#5eead4"/>
+  <circle cx="104" cy="40" r="3" fill="#5eead4"/>
 </svg>

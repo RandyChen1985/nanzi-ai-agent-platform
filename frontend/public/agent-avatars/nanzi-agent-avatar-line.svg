@@ -1,12 +1,27 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#7c3aed" />
+    <linearGradient id="bg-line" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5b21b6" />
+      <stop offset="50%" stop-color="#7c3aed" />
       <stop offset="100%" stop-color="#c084fc" />
     </linearGradient>
+    <linearGradient id="w-line" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3.5 19.5V4.5M3.5 19.5H21"/><path d="M6 15l4-4.8 3.5 3 5-7"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-line)" />
+  <path d="M24 24 V98 H104" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M34 82 L52 64 L66 74 L92 40 V98 H34 Z" fill="url(#w-line)" opacity=".22"/>
+  <path d="M34 82 L52 64 L66 74 L92 40" fill="none" stroke="#ffffff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="34" cy="82" r="8" fill="url(#w-line)"/>
+  <circle cx="52" cy="64" r="8" fill="url(#w-line)"/>
+  <circle cx="66" cy="74" r="8" fill="url(#w-line)"/>
+  <circle cx="92" cy="40" r="9" fill="url(#w-line)"/>
+  <circle cx="52" cy="64" r="3" fill="#fbbf24"/>
+  <circle cx="92" cy="40" r="3.5" fill="#fbbf24"/>
+  <circle cx="34" cy="82" r="3" fill="#6d28d9"/>
+  <circle cx="66" cy="74" r="3" fill="#6d28d9"/>
+  <path d="M104 24 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

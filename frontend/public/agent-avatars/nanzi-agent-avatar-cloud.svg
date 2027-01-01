@@ -1,12 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0284c7" />
+    <linearGradient id="bg-cloud" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#075985" />
+      <stop offset="50%" stop-color="#0284c7" />
       <stop offset="100%" stop-color="#7dd3fc" />
     </linearGradient>
+    <linearGradient id="w-cloud" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M7.2 18.5a4.2 4.2 0 0 1-.4-8.4 6 6 0 0 1 11.6 1.2 3.7 3.7 0 0 1-.6 7.2z"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-cloud)" />
+  <path d="M34 96 C19 96 13 80 23 69 C21 55 34 45 48 49 C55 31 82 28 90 48 C103 45 114 56 110 70 C114 85 101 98 88 96 Z" fill="url(#w-cloud)"/>
+  <path d="M45 69 H83 M50 82 H78" stroke="#0369a1" stroke-width="4" stroke-linecap="round" opacity=".55"/>
+  <circle cx="45" cy="69" r="5" fill="#0369a1"/>
+  <circle cx="64" cy="69" r="5" fill="#0369a1" opacity=".85"/>
+  <circle cx="83" cy="69" r="5" fill="#0369a1" opacity=".7"/>
+  <circle cx="64" cy="82" r="4" fill="#fbbf24"/>
+  <path d="M102 25 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="url(#w-cloud)" opacity=".9"/>
 </svg>

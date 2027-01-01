@@ -1,12 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#047857" />
-      <stop offset="100%" stop-color="#6ee7b7" />
+    <linearGradient id="bg-receipt" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#065f46" />
+      <stop offset="50%" stop-color="#059669" />
+      <stop offset="100%" stop-color="#34d399" />
+    </linearGradient>
+    <linearGradient id="w-receipt" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M6 3h12v18l-3-2-3 2-3-2-3 2z"/><path d="M9 8h6M9 12h6"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-receipt)" />
+  <path d="M38 22 H90 V100 L84 94 L78 100 L72 94 L66 100 L60 94 L54 100 L48 94 L42 100 L38 96 Z" fill="url(#w-receipt)"/>
+  <rect x="46" y="34" width="36" height="4" rx="2" fill="#34d399"/>
+  <rect x="46" y="44" width="26" height="4" rx="2" fill="#34d399" opacity=".8"/>
+  <rect x="46" y="54" width="32" height="4" rx="2" fill="#34d399" opacity=".65"/>
+  <circle cx="80" cy="78" r="11" fill="#fbbf24"/>
+  <circle cx="80" cy="78" r="8.2" fill="none" stroke="#ffffff" stroke-width="2" opacity=".85"/>
+  <path d="M76 74 l4 4.5 4-4.5 M80 78.5 v6 M76.5 81 h7 M76.5 84 h7" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="102" cy="28" r="2.6" fill="#fde68a"/>
 </svg>

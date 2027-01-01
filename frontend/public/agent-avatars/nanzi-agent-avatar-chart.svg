@@ -1,12 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0d9488" />
-      <stop offset="100%" stop-color="#5eead4" />
+    <linearGradient id="bg-chart" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f766e" />
+      <stop offset="50%" stop-color="#0d9488" />
+      <stop offset="100%" stop-color="#2dd4bf" />
+    </linearGradient>
+    <linearGradient id="w-chart" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M4.5 20V11M10 20V5.5M15.5 20v-7"/><path d="M3 20h18"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-chart)" />
+  <rect x="32" y="60" width="14" height="36" rx="5" fill="url(#w-chart)"/>
+  <rect x="52" y="46" width="14" height="50" rx="5" fill="url(#w-chart)"/>
+  <rect x="72" y="30" width="14" height="66" rx="5" fill="url(#w-chart)"/>
+  <rect x="28" y="96" width="72" height="5" rx="2.5" fill="#ffffff" opacity=".85"/>
+  <circle cx="100" cy="30" r="3" fill="#fde68a"/>
+  <path d="M103 48 l1.6 4.4 4.4 1.6 -4.4 1.6 -1.6 4.4 -1.6-4.4 -4.4-1.6 4.4-1.6z" fill="#ffffff" opacity=".8"/>
 </svg>

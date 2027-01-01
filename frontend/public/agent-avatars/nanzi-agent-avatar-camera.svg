@@ -1,12 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#334155" />
+    <linearGradient id="bg-camera" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e293b" />
+      <stop offset="50%" stop-color="#334155" />
       <stop offset="100%" stop-color="#94a3b8" />
     </linearGradient>
+    <linearGradient id="w-camera" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3.5 8h3.2l1.9-2.8h6.8L17.3 8h3.2v11H3.5z"/><circle cx="12" cy="13.3" r="3.4"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-camera)" />
+  <rect x="20" y="42" width="88" height="56" rx="15" fill="url(#w-camera)"/>
+  <path d="M42 42 L52 28 H76 L86 42 Z" fill="url(#w-camera)"/>
+  <rect x="86" y="50" width="12" height="8" rx="4" fill="#fbbf24"/>
+  <circle cx="64" cy="70" r="23" fill="#1e293b"/>
+  <circle cx="64" cy="70" r="16" fill="#0ea5e9"/>
+  <circle cx="64" cy="70" r="7" fill="url(#w-camera)" opacity=".75"/>
+  <circle cx="56" cy="61" r="3.5" fill="#ffffff" opacity=".8"/>
+  <path d="M30 54 H40" stroke="#64748b" stroke-width="5" stroke-linecap="round" opacity=".6"/>
+  <path d="M105 28 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

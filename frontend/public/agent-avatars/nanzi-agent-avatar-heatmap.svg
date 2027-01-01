@@ -1,12 +1,32 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#b91c1c" />
+    <linearGradient id="bg-heatmap" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7f1d1d" />
+      <stop offset="50%" stop-color="#b91c1c" />
       <stop offset="100%" stop-color="#fca5a5" />
     </linearGradient>
+    <linearGradient id="w-heatmap" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="4" y="4" width="6" height="6" rx="1.2" fill="#fff" fill-opacity=".22"/><rect x="14" y="4" width="6" height="6" rx="1.2" fill="#fff" fill-opacity=".6"/><rect x="4" y="14" width="6" height="6" rx="1.2"/><rect x="14" y="14" width="6" height="6" rx="1.2" fill="#fff" fill-opacity=".9"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-heatmap)" />
+  <rect x="20" y="24" width="88" height="80" rx="14" fill="url(#w-heatmap)"/>
+  <path d="M20 38 a14 14 0 0 1 14-14 H94 a14 14 0 0 1 14 14 V44 H20 Z" fill="#991b1b" opacity=".85"/>
+  <circle cx="32" cy="35" r="3.2" fill="url(#w-heatmap)"/>
+  <circle cx="43" cy="35" r="3.2" fill="url(#w-heatmap)"/>
+  <rect x="31" y="54" width="13" height="13" rx="4" fill="#fde68a"/>
+  <rect x="48" y="54" width="13" height="13" rx="4" fill="#fdba74"/>
+  <rect x="65" y="54" width="13" height="13" rx="4" fill="#fb923c"/>
+  <rect x="82" y="54" width="15" height="13" rx="4" fill="#dc2626"/>
+  <rect x="31" y="72" width="13" height="13" rx="4" fill="#fef08a"/>
+  <rect x="48" y="72" width="13" height="13" rx="4" fill="#fbbf24"/>
+  <rect x="65" y="72" width="13" height="13" rx="4" fill="#f87171"/>
+  <rect x="82" y="72" width="15" height="13" rx="4" fill="#ef4444"/>
+  <rect x="31" y="90" width="13" height="13" rx="4" fill="#fde68a"/>
+  <rect x="48" y="90" width="13" height="13" rx="4" fill="#fb923c"/>
+  <rect x="65" y="90" width="13" height="13" rx="4" fill="#dc2626"/>
+  <rect x="82" y="90" width="15" height="13" rx="4" fill="#991b1b"/>
+  <path d="M103 17 l1.6 4.4 4.4 1.6 -4.4 1.6 -1.6 4.4 -1.6-4.4 -4.4-1.6 4.4-1.6z" fill="#fde68a"/>
 </svg>

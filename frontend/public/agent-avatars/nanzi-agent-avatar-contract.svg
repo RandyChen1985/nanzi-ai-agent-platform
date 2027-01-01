@@ -1,12 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#6d28d9" />
+    <linearGradient id="bg-contract" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5b21b6" />
+      <stop offset="50%" stop-color="#6d28d9" />
       <stop offset="100%" stop-color="#c4b5fd" />
     </linearGradient>
+    <linearGradient id="w-contract" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M4 18.5c2.5-.6 3.6-5.4 6-8 1.6-1.8 3.4-1.8 3.4.4 0 1.8-1.9 4.2-1.9 6 0 1.5 2 1.5 3.2.4 1.1-1 1.8-2.4 2.8-2.4 1.2 0 1.2 2.2 2.5 2.2"/><path d="M4 20.5h16"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-contract)" />
+  <path d="M32 24 H72 L92 44 V102 H32 Z" fill="url(#w-contract)"/>
+  <path d="M72 24 L92 44 H78 a6 6 0 0 1-6-6 Z" fill="#ddd6fe"/>
+  <rect x="42" y="40" width="22" height="4" rx="2" fill="#c4b5fd"/>
+  <rect x="42" y="50" width="28" height="4" rx="2" fill="#c4b5fd"/>
+  <rect x="42" y="60" width="18" height="4" rx="2" fill="#c4b5fd"/>
+  <path d="M44 88 c3-8 7 4 10-1 s5-5 9 0 s6-5 10-2" fill="none" stroke="#f59e0b" stroke-width="4" stroke-linecap="round"/>
+  <path d="M84 66 L99 81 L92 88 L77 73 Z" fill="#fbbf24"/>
+  <path d="M77 73 L84 80 L81 92 a2 2 0 0 1-3 1 L70 86 a2 2 0 0 1 .5-3 Z" fill="#ffffff" stroke="#4c1d95" stroke-width="2" stroke-linejoin="round"/>
+  <path d="M90 72 L96 78" stroke="#ffffff" stroke-width="3" stroke-linecap="round"/>
+  <circle cx="100" cy="30" r="2.6" fill="#fde68a"/>
 </svg>

@@ -1,12 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#4f46e5" />
+    <linearGradient id="bg-table" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3730a3" />
+      <stop offset="50%" stop-color="#4f46e5" />
       <stop offset="100%" stop-color="#a5b4fc" />
     </linearGradient>
+    <linearGradient id="w-table" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M3 9h18M3 14h18M9 4v16"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-table)" />
+  <rect x="22" y="26" width="84" height="76" rx="13" fill="url(#w-table)"/>
+  <path d="M22 42 a13 13 0 0 1 13-13 H93 a13 13 0 0 1 13 13 V54 H22 Z" fill="#4338ca" opacity=".9"/>
+  <circle cx="34" cy="38" r="3" fill="url(#w-table)"/>
+  <circle cx="44" cy="38" r="3" fill="url(#w-table)"/>
+  <circle cx="54" cy="38" r="3" fill="url(#w-table)"/>
+  <path d="M22 68 H106 M22 82 H106 M46 54 V102 M74 54 V102" fill="none" stroke="#a5b4fc" stroke-width="3.5"/>
+  <rect x="30" y="72" width="10" height="5" rx="2.5" fill="#fbbf24"/>
+  <rect x="52" y="72" width="16" height="5" rx="2.5" fill="#4338ca" opacity=".6"/>
+  <rect x="80" y="72" width="16" height="5" rx="2.5" fill="#f472b6"/>
+  <circle cx="100" cy="26" r="2.6" fill="#fde68a"/>
 </svg>

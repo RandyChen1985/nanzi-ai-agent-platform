@@ -1,12 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#b45309" />
-      <stop offset="100%" stop-color="#fbbf24" />
+    <linearGradient id="bg-pet" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#831843" />
+      <stop offset="50%" stop-color="#be185d" />
+      <stop offset="100%" stop-color="#f472b6" />
+    </linearGradient>
+    <linearGradient id="w-pet" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="7" cy="8" r="1.8"/><circle cx="12" cy="6" r="1.8"/><circle cx="17" cy="8" r="1.8"/><path d="M12 11.5c3.2 0 6 2.4 6 5 0 3-2 4-6 4s-6-1-6-4c0-2.6 2.8-5 6-5z"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-pet)" />
+  <ellipse cx="40" cy="48" rx="9" ry="12" transform="rotate(-18 40 48)" fill="url(#w-pet)"/>
+  <ellipse cx="58" cy="36" rx="9" ry="12" fill="url(#w-pet)"/>
+  <ellipse cx="80" cy="36" rx="9" ry="12" fill="url(#w-pet)"/>
+  <ellipse cx="96" cy="48" rx="9" ry="12" transform="rotate(18 96 48)" fill="url(#w-pet)"/>
+  <path d="M64 58 c16 0 30 14 30 28 0 12-10 16-30 16s-30-4-30-16c0-14 14-28 30-28z" fill="url(#w-pet)"/>
+  <path d="M64 88 c-9-6-13-10-13-15 a6 6 0 0 1 13-3 a6 6 0 0 1 13 3 c0 5-4 9-13 15z" fill="#db2777" opacity=".85"/>
+  <path d="M102 26 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

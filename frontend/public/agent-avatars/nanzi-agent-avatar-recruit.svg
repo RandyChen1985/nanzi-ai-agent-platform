@@ -1,12 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#be123c" />
+    <linearGradient id="bg-recruit" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9f1239" />
+      <stop offset="50%" stop-color="#e11d48" />
       <stop offset="100%" stop-color="#fb7185" />
     </linearGradient>
+    <linearGradient id="w-recruit" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="10" cy="8" r="3.3"/><path d="M3.5 19.5a6.5 6.5 0 0 1 12 0"/><path d="M18 7v6M15 10h6"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-recruit)" />
+  <rect x="32" y="34" width="64" height="74" rx="13" fill="url(#w-recruit)"/>
+  <rect x="50" y="18" width="28" height="20" rx="6" fill="url(#w-recruit)"/>
+  <rect x="58" y="24" width="12" height="7" rx="3.5" fill="#9f1239"/>
+  <circle cx="64" cy="60" r="13" fill="#be123c"/>
+  <path d="M42 98 C42 82 51 76 64 76 C77 76 86 82 86 98 Z" fill="#be123c" opacity=".9"/>
+  <path d="M96 26 l2 5 5 2 -5 2 -2 5 -2-5 -5-2 5-2z" fill="#fde68a"/>
+  <path d="M96 94 l2 5 5 2 -5 2 -2 5 -2-5 -5-2 5-2z" fill="url(#w-recruit)" opacity=".9"/>
 </svg>

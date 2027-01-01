@@ -1,12 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#b91c1c" />
-      <stop offset="100%" stop-color="#fca5a5" />
+    <linearGradient id="bg-target" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7f1d1d" />
+      <stop offset="50%" stop-color="#b91c1c" />
+      <stop offset="100%" stop-color="#f87171" />
+    </linearGradient>
+    <linearGradient id="w-target" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="12" cy="12" r="8.7"/><circle cx="12" cy="12" r="4.7"/><circle cx="12" cy="12" r="1.1" fill="#fff" stroke="none"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-target)" />
+  <circle cx="62" cy="68" r="39" fill="url(#w-target)"/>
+  <circle cx="62" cy="68" r="30" fill="#b91c1c"/>
+  <circle cx="62" cy="68" r="21" fill="url(#w-target)"/>
+  <circle cx="62" cy="68" r="12" fill="#b91c1c"/>
+  <circle cx="62" cy="68" r="5" fill="#fde68a"/>
+  <path d="M64 66 L102 28" fill="none" stroke="#fbbf24" stroke-width="6" stroke-linecap="round"/>
+  <path d="M90 20 L106 16 L102 32 Z" fill="url(#w-target)"/>
+  <path d="M26 24 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

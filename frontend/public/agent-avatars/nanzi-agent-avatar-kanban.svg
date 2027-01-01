@@ -1,12 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#4338ca" />
+    <linearGradient id="bg-kanban" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3730a3" />
+      <stop offset="50%" stop-color="#4338ca" />
       <stop offset="100%" stop-color="#a5b4fc" />
     </linearGradient>
+    <linearGradient id="w-kanban" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="3" y="4" width="5" height="16" rx="1.6"/><rect x="9.5" y="4" width="5" height="11" rx="1.6"/><rect x="16" y="4" width="5" height="7" rx="1.6"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-kanban)" />
+  <rect x="28" y="28" width="20" height="70" rx="8" fill="url(#w-kanban)"/>
+  <rect x="54" y="28" width="20" height="54" rx="8" fill="url(#w-kanban)"/>
+  <rect x="80" y="28" width="20" height="40" rx="8" fill="url(#w-kanban)"/>
+  <rect x="34" y="38" width="8" height="8" rx="2.4" fill="#fbbf24"/>
+  <rect x="34" y="52" width="8" height="8" rx="2.4" fill="#f87171"/>
+  <rect x="34" y="66" width="8" height="8" rx="2.4" fill="#34d399"/>
+  <rect x="60" y="38" width="8" height="8" rx="2.4" fill="#22d3ee"/>
+  <rect x="60" y="52" width="8" height="8" rx="2.4" fill="#c084fc"/>
+  <rect x="86" y="38" width="8" height="8" rx="2.4" fill="#fb7185"/>
+  <circle cx="103" cy="26" r="2.6" fill="#fde68a"/>
 </svg>

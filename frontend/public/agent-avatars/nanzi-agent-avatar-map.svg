@@ -1,12 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0d9488" />
+    <linearGradient id="bg-map" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f766e" />
+      <stop offset="50%" stop-color="#0d9488" />
       <stop offset="100%" stop-color="#5eead4" />
     </linearGradient>
+    <linearGradient id="w-map" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3 6l6-2.5 6 2.5 6-2.5v14L15 20l-6-2.5L3 20z"/><path d="M9 3.5v14M15 6v14"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-map)" />
+  <path d="M14 34 L44 24 L84 38 L114 28 V94 L84 104 L44 90 L14 100 Z" fill="url(#w-map)"/>
+  <path d="M44 24 V90 M84 38 V104" fill="none" stroke="#0f766e" stroke-width="3.5" opacity=".45"/>
+  <path d="M26 76 C40 66 50 74 62 64 C72 56 84 62 92 52" fill="none" stroke="#0f766e" stroke-width="5" stroke-linecap="round" stroke-dasharray="2 12"/>
+  <circle cx="26" cy="76" r="6" fill="#22d3ee"/>
+  <circle cx="92" cy="52" r="8" fill="#fbbf24"/>
+  <circle cx="92" cy="52" r="3" fill="url(#w-map)"/>
+  <path d="M98 22 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

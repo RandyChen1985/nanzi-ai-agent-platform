@@ -1,12 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1e40af" />
+    <linearGradient id="bg-cube" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e3a8a" />
+      <stop offset="50%" stop-color="#2563eb" />
       <stop offset="100%" stop-color="#60a5fa" />
     </linearGradient>
+    <linearGradient id="w-cube" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M4 8l8-4 8 4v8l-8 4-8-4z"/><path d="M4 8l8 4 8-4M12 12v8"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-cube)" />
+  <path d="M64 20 L100 40 L64 60 L28 40 Z" fill="url(#w-cube)"/>
+  <path d="M28 40 L64 60 V104 L28 84 Z" fill="url(#w-cube)" opacity=".95"/>
+  <path d="M100 40 L64 60 V104 L100 84 Z" fill="url(#w-cube)" opacity=".82"/>
+  <path d="M28 40 L64 60 L100 40 M64 60 V104" fill="none" stroke="#1e3a8a" stroke-width="3" stroke-linejoin="round" opacity=".55"/>
+  <circle cx="98" cy="26" r="3" fill="#fde68a"/>
+  <path d="M43 54 L57 62" stroke="#1e3a8a" stroke-width="4" stroke-linecap="round" opacity=".35"/>
 </svg>

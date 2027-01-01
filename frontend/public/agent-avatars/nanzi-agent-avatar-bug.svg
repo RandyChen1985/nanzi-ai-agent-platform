@@ -1,12 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#b91c1c" />
+    <linearGradient id="bg-bug" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#7f1d1d" />
+      <stop offset="50%" stop-color="#b91c1c" />
       <stop offset="100%" stop-color="#f87171" />
     </linearGradient>
+    <linearGradient id="w-bug" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="8" y="7.5" width="8" height="11" rx="4"/><path d="M8 12H3.5M20.5 12H16M8 16l-3 2M16 16l3 2M9 7.5L7.2 4.5M15 7.5l1.8-3M12 7.5v11"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-bug)" />
+  <ellipse cx="64" cy="68" rx="26" ry="32" fill="url(#w-bug)"/>
+  <circle cx="64" cy="36" r="16" fill="url(#w-bug)"/>
+  <path d="M38 54 L24 46 M36 68 L20 68 M40 82 L26 94 M90 54 L104 46 M92 68 L108 68 M88 82 L102 94" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M52 28 C46 22 44 18 42 14 M76 28 C82 22 84 18 86 14" fill="none" stroke="#ffffff" stroke-width="6" stroke-linecap="round"/>
+  <circle cx="57" cy="36" r="4" fill="#7f1d1d"/>
+  <circle cx="71" cy="36" r="4" fill="#7f1d1d"/>
+  <circle cx="57" cy="35" r="1.4" fill="#ffffff"/>
+  <circle cx="71" cy="35" r="1.4" fill="#ffffff"/>
+  <path d="M64 46 V96" stroke="#7f1d1d" stroke-width="3" opacity=".6"/>
+  <path d="M44 62 H84 M44 76 H84" stroke="#7f1d1d" stroke-width="3" opacity=".45"/>
+  <circle cx="64" cy="60" r="5" fill="#fbbf24"/>
 </svg>

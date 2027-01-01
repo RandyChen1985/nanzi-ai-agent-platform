@@ -1,12 +1,21 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#15803d" />
-      <stop offset="100%" stop-color="#4ade80" />
+    <linearGradient id="bg-leaf" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#166534" />
+      <stop offset="50%" stop-color="#16a34a" />
+      <stop offset="100%" stop-color="#86efac" />
+    </linearGradient>
+    <linearGradient id="w-leaf" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M5 19.5C5 11 10 5.5 19.5 4.5 20.5 14 15 19.5 5 19.5z"/><path d="M5 19.5c3.5-5.5 7.5-9 12.5-11.5"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-leaf)" />
+  <path d="M28 96 C28 54 56 26 102 24 C102 64 82 94 44 98 Z" fill="url(#w-leaf)"/>
+  <path d="M40 94 C54 72 70 52 92 34" fill="none" stroke="#166534" stroke-width="5" stroke-linecap="round" opacity=".8"/>
+  <path d="M54 76 C52 66 56 56 64 50 M67 62 C66 52 70 44 78 38" fill="none" stroke="#166534" stroke-width="3.6" stroke-linecap="round" opacity=".65"/>
+  <circle cx="50" cy="48" r="4" fill="url(#w-leaf)" opacity=".9"/>
+  <circle cx="102" cy="30" r="2.8" fill="#fde68a"/>
+  <path d="M30 106 C40 102 48 102 58 106" fill="none" stroke="#ffffff" stroke-width="5" stroke-linecap="round" opacity=".6"/>
 </svg>

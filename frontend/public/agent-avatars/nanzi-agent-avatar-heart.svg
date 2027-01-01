@@ -1,12 +1,19 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#db2777" />
-      <stop offset="100%" stop-color="#f472b6" />
+    <linearGradient id="bg-heart" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#9f1239" />
+      <stop offset="50%" stop-color="#db2777" />
+      <stop offset="100%" stop-color="#f9a8d4" />
+    </linearGradient>
+    <linearGradient id="w-heart" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M12 20.5C10 18.7 4.5 14.6 4.5 10.7A4.1 4.1 0 0 1 12 8.3a4.1 4.1 0 0 1 7.5 2.4c0 3.9-5.5 8-7.5 9.8z"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-heart)" />
+  <path d="M64 102 C34 80 22 62 28 48 C34 33 54 28 64 44 C74 28 94 33 100 48 C106 62 94 80 64 102 Z" fill="url(#w-heart)"/>
+  <path d="M40 60 H52 L58 48 L66 76 L72 60 H88" fill="none" stroke="#be185d" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M99 23 l2 5.2 5.2 2 -5.2 2 -2 5.2 -2-5.2 -5.2-2 5.2-2z" fill="url(#w-heart)" opacity=".9"/>
+  <circle cx="92" cy="47" r="2.6" fill="#fde68a"/>
 </svg>

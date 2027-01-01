@@ -1,12 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1d4ed8" />
-      <stop offset="100%" stop-color="#93c5fd" />
+    <linearGradient id="bg-report" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e40af" />
+      <stop offset="50%" stop-color="#2563eb" />
+      <stop offset="100%" stop-color="#3b82f6" />
+    </linearGradient>
+    <linearGradient id="w-report" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 16.5v-3M12 16.5v-6.5M15 16.5v-4.5"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-report)" />
+  <path d="M32 24 H72 L94 46 V102 H32 Z" fill="url(#w-report)"/>
+  <path d="M72 24 L94 46 H79 a7 7 0 0 1-7-7 Z" fill="#dbeafe"/>
+  <rect x="42" y="36" width="22" height="4" rx="2" fill="#93c5fd"/>
+  <rect x="42" y="45" width="14" height="4" rx="2" fill="#93c5fd" opacity=".8"/>
+  <rect x="42" y="68" width="9" height="22" rx="4" fill="#2563eb"/>
+  <rect x="56" y="59" width="9" height="31" rx="4" fill="#2563eb"/>
+  <rect x="70" y="50" width="9" height="40" rx="4" fill="#f59e0b"/>
+  <rect x="42" y="91" width="37" height="4" rx="2" fill="#93c5fd"/>
+  <path d="M102 25 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

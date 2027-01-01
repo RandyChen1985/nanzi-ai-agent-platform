@@ -1,12 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#d97706" />
-      <stop offset="100%" stop-color="#fbbf24" />
+    <linearGradient id="bg-bolt" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#b45309" />
+      <stop offset="50%" stop-color="#f59e0b" />
+      <stop offset="100%" stop-color="#fde047" />
+    </linearGradient>
+    <linearGradient id="w-bolt" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M13.2 2.5L5 13.5h5.2L10 21.5l8.5-11.5h-5.6z"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-bolt)" />
+  <path d="M76 16 L36 72 H58 L52 112 L94 50 H72 Z" fill="url(#w-bolt)"/>
+  <path d="M30 42 L20 58 M102 56 L112 72" fill="none" stroke="#7c2d12" stroke-width="5" stroke-linecap="round" opacity=".45"/>
+  <path d="M98 25 l2 5.2 5.2 2 -5.2 2 -2 5.2 -2-5.2 -5.2-2 5.2-2z" fill="url(#w-bolt)" opacity=".9"/>
+  <circle cx="99" cy="52" r="2.8" fill="#fde68a"/>
+  <path d="M42 82 H58" stroke="#7c2d12" stroke-width="4" stroke-linecap="round" opacity=".35"/>
 </svg>

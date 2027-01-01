@@ -1,12 +1,25 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#7c3aed" />
-      <stop offset="100%" stop-color="#d8b4fe" />
+    <linearGradient id="bg-users" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5b21b6" />
+      <stop offset="50%" stop-color="#7c3aed" />
+      <stop offset="100%" stop-color="#c4b5fd" />
+    </linearGradient>
+    <linearGradient id="w-users" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
     </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="9" cy="8" r="3.5"/><path d="M2.6 20a6.4 6.4 0 0 1 12.8 0"/><path d="M16 4.9a3.5 3.5 0 0 1 0 6.9M17.6 14.5A6.2 6.2 0 0 1 21.4 20"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-users)" />
+  <circle cx="34" cy="52" r="13" fill="url(#w-users)" opacity=".8"/>
+  <path d="M16 96 C16 80 26 72 40 72 C50 72 56 78 58 86 Z" fill="url(#w-users)" opacity=".75"/>
+  <circle cx="94" cy="52" r="13" fill="url(#w-users)" opacity=".8"/>
+  <path d="M72 88 C74 78 82 72 94 72 C108 72 116 80 116 96 Z" fill="url(#w-users)" opacity=".75"/>
+  <circle cx="64" cy="40" r="16" fill="url(#w-users)"/>
+  <path d="M32 98 C32 80 46 68 64 68 C82 68 96 80 96 98 Z" fill="url(#w-users)"/>
+  <circle cx="64" cy="84" r="5" fill="#fbbf24"/>
+  <circle cx="34" cy="52" r="4" fill="#8b5cf6" opacity=".55"/>
+  <circle cx="94" cy="52" r="4" fill="#f472b6" opacity=".65"/>
+  <path d="M102 25 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

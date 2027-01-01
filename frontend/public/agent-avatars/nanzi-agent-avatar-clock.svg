@@ -1,12 +1,24 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#4f46e5" />
+    <linearGradient id="bg-clock" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3730a3" />
+      <stop offset="50%" stop-color="#4f46e5" />
       <stop offset="100%" stop-color="#a5b4fc" />
     </linearGradient>
+    <linearGradient id="w-clock" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <circle cx="12" cy="12" r="8.8"/><path d="M12 7v5.3l3.4 2"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-clock)" />
+  <circle cx="64" cy="68" r="40" fill="url(#w-clock)"/>
+  <circle cx="64" cy="68" r="32" fill="#4338ca" opacity=".18"/>
+  <circle cx="64" cy="68" r="32" fill="none" stroke="#4338ca" stroke-width="3" opacity=".35"/>
+  <rect x="36" y="18" width="12" height="18" rx="6" fill="url(#w-clock)"/>
+  <rect x="80" y="18" width="12" height="18" rx="6" fill="url(#w-clock)"/>
+  <path d="M64 68 V42 M64 68 L82 78" fill="none" stroke="#312e81" stroke-width="7" stroke-linecap="round"/>
+  <circle cx="64" cy="68" r="6" fill="#fbbf24"/>
+  <path d="M64 40 V45 M64 91 V96 M36 68 H41 M87 68 H92" stroke="#4338ca" stroke-width="3" stroke-linecap="round" opacity=".65"/>
+  <circle cx="100" cy="30" r="2.6" fill="#fde68a"/>
 </svg>

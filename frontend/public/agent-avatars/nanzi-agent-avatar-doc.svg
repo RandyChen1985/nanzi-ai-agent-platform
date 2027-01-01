@@ -1,12 +1,20 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#1d4ed8" />
+    <linearGradient id="bg-doc" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e40af" />
+      <stop offset="50%" stop-color="#2563eb" />
       <stop offset="100%" stop-color="#93c5fd" />
     </linearGradient>
+    <linearGradient id="w-doc" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M6 3h8l4 4v14H6z"/><path d="M14 3v4h4M9 12h6M9 16h6"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-doc)" />
+  <path d="M32 20 H72 L96 44 V104 H32 Z" fill="url(#w-doc)"/>
+  <path d="M72 20 L96 44 H82 a10 10 0 0 1-10-10 Z" fill="#dbeafe"/>
+  <path d="M42 54 H76 M42 66 H70 M42 78 H76 M42 90 H62" fill="none" stroke="#60a5fa" stroke-width="5" stroke-linecap="round" opacity=".8"/>
+  <circle cx="84" cy="90" r="6" fill="#fbbf24"/>
+  <path d="M104 26 l2 5.2 5.2 2 -5.2 2 -2 5.2 -2-5.2 -5.2-2 5.2-2z" fill="url(#w-doc)" opacity=".9"/>
 </svg>

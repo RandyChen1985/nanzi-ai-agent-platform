@@ -1,12 +1,23 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#047857" />
+    <linearGradient id="bg-fitness" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#065f46" />
+      <stop offset="50%" stop-color="#059669" />
       <stop offset="100%" stop-color="#6ee7b7" />
     </linearGradient>
+    <linearGradient id="w-fitness" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <rect x="6" y="7" width="3" height="10" rx="1.2"/><rect x="15" y="7" width="3" height="10" rx="1.2"/><path d="M9 12h6M4 9.5v5M20 9.5v5"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-fitness)" />
+  <rect x="52" y="56" width="24" height="16" rx="6" fill="url(#w-fitness)"/>
+  <rect x="34" y="40" width="18" height="48" rx="8" fill="url(#w-fitness)"/>
+  <rect x="76" y="40" width="18" height="48" rx="8" fill="url(#w-fitness)"/>
+  <rect x="20" y="48" width="14" height="32" rx="6" fill="url(#w-fitness)"/>
+  <rect x="94" y="48" width="14" height="32" rx="6" fill="url(#w-fitness)"/>
+  <path d="M52 64 H76" stroke="#065f46" stroke-width="4" stroke-linecap="round" opacity=".5"/>
+  <path d="M26 64 H34 M82 64 H90" stroke="#fbbf24" stroke-width="5" stroke-linecap="round"/>
+  <path d="M103 28 l1.8 4.8 4.8 1.8 -4.8 1.8 -1.8 4.8 -1.8-4.8 -4.8-1.8 4.8-1.8z" fill="#fde68a"/>
 </svg>

@@ -1,0 +1,600 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智能体头像 · 新图标重绘为老插画风原型</title>
+<meta name="prototype-kind" content="交互原型">
+<style>
+  :root {
+    --primary: #1677ff;
+    --primary-dark: #0958d9;
+    --primary-soft: #eef5ff;
+    --ink: #0f172a;
+    --ink-2: #334155;
+    --ink-3: #64748b;
+    --ink-4: #94a3b8;
+    --line: #e2e8f0;
+    --line-soft: #eef2f7;
+    --bg: #f2f5fa;
+    --card: #ffffff;
+    --shadow-sm: 0 1px 2px rgba(15, 23, 42, .05);
+    --shadow-md: 0 1px 2px rgba(15, 23, 42, .04), 0 18px 40px -24px rgba(15, 23, 42, .22);
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 400 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro SC", "PingFang SC", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  input { font: inherit; color: inherit; }
+  img { display: block; }
+  :focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+  .link-btn { border: none; background: none; padding: 0; color: var(--primary); font-size: 12.5px; font-weight: 500; }
+  .link-btn:hover { color: var(--primary-dark); text-decoration: underline; }
+
+  /* ── 顶部导览 ───────────────────────────── */
+  .topbar {
+    position: sticky; top: 0; z-index: 30;
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    padding: 11px 28px;
+    background: rgba(15, 23, 42, .97);
+    color: #e2e8f0; font-size: 12.5px;
+  }
+  .brand { display: flex; align-items: center; gap: 9px; font-weight: 600; letter-spacing: .01em; white-space: nowrap; }
+  .brand i { width: 8px; height: 8px; border-radius: 50%; background: #38bdf8; box-shadow: 0 0 0 4px rgba(56, 189, 248, .16); }
+  .brand .sep { color: #475569; font-weight: 400; }
+  .brand .muted { color: #94a3b8; font-weight: 400; }
+  .topbar-right { display: flex; align-items: center; gap: 12px; color: #94a3b8; font-size: 12px; }
+  .pill { background: rgba(56, 189, 248, .14); color: #7dd3fc; padding: 3px 9px; border-radius: 999px; font-weight: 600; font-size: 11.5px; white-space: nowrap; }
+
+  /* ── 页面骨架 ───────────────────────────── */
+  .page { max-width: 1140px; margin: 0 auto; padding: 36px 28px 60px; }
+  .intro h1 { margin: 0 0 9px; font-size: 27px; line-height: 1.25; font-weight: 700; letter-spacing: -.015em; }
+  .intro p { margin: 0; max-width: 780px; color: var(--ink-3); font-size: 13.5px; line-height: 1.75; }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin: 16px 0 0; padding: 0; list-style: none; }
+  .chips li { font-size: 12px; color: var(--ink-2); background: #fff; border: 1px solid var(--line); padding: 4px 11px; border-radius: 999px; }
+  .chips b { font-weight: 600; color: var(--ink); }
+  .section { margin-top: 40px; }
+  .sec-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; margin-bottom: 14px; }
+  .sec-head h2 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
+  .sec-head p { margin: 5px 0 0; font-size: 12.5px; line-height: 1.65; color: var(--ink-3); max-width: 760px; }
+
+  /* ── 风格拆解 ───────────────────────────── */
+  .compare-board { background: #fff; border: 1px solid var(--line); border-radius: 18px; padding: 18px 18px 16px; box-shadow: var(--shadow-md); }
+  .compare-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .compare-col { background: #f8fafc; border: 1px solid var(--line-soft); border-radius: 14px; padding: 14px 14px 12px; }
+  .compare-col.is-featured { background: linear-gradient(#f4f8ff, #eef5ff); border-color: #cfe3ff; }
+  .compare-key { display: flex; align-items: center; gap: 7px; margin-bottom: 10px; font-size: 12.5px; font-weight: 600; color: var(--ink-2); }
+  .compare-key .arrow { color: var(--primary); }
+  .compare-icons { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 14px; margin-bottom: 10px; }
+  .compare-icon { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 5px; min-width: 64px; }
+  .compare-icon img { width: 64px; height: 64px; border-radius: 50%; }
+  .compare-icon figcaption { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+  .compare-note { font-size: 11.5px; line-height: 1.55; color: var(--ink-4); }
+  .style-points { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 14px; }
+  .point { background: #fff; border: 1px solid var(--line-soft); border-radius: 12px; padding: 12px 14px; }
+  .point b { display: block; margin-bottom: 3px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
+  .point p { margin: 0; font-size: 11.5px; line-height: 1.65; color: var(--ink-3); }
+
+  /* ── 重绘代表 ───────────────────────────── */
+  .controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; margin-bottom: 14px; }
+  .control-group { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+  .control-label { font-size: 11.5px; color: var(--ink-4); }
+  .seg { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: #e8eef6; }
+  .seg button { height: 28px; padding: 0 12px; border: none; border-radius: 999px; background: transparent; font-size: 12px; color: var(--ink-3); font-weight: 500; white-space: nowrap; }
+  .seg button.active { background: #fff; color: var(--primary-dark); font-weight: 600; box-shadow: 0 1px 3px rgba(15, 23, 42, .1); }
+  .version-status { font-size: 11.5px; color: var(--ink-4); }
+  .group-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; }
+  .group-card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 15px 16px 14px; box-shadow: var(--shadow-sm); }
+  .group-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+  .group-head h3 { margin: 0; font-size: 13px; font-weight: 600; }
+  .group-head span { font-size: 11px; color: var(--ink-4); white-space: nowrap; }
+  .tiles { display: flex; flex-wrap: wrap; gap: 10px; }
+  .tile { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: 1 1 auto; min-width: calc(var(--tile-size) + 8px); padding: 2px 0; border: none; background: transparent; }
+  .tile-img { display: inline-flex; width: var(--tile-size); height: var(--tile-size); border-radius: 50%; overflow: hidden; transition: transform .15s ease; }
+  .tile:hover .tile-img { transform: translateY(-2px) scale(1.04); }
+  .tile img { width: 100%; height: 100%; }
+  .tile-name { font-size: 11.5px; color: var(--ink-3); white-space: nowrap; }
+
+  /* ── 混排弹框 ───────────────────────────── */
+  .mixed .sec-head, .mixed .picker-demo { max-width: 900px; margin-left: auto; margin-right: auto; }
+  .picker-demo { background: #fff; border: 1px solid var(--line); border-radius: 20px; box-shadow: var(--shadow-md); overflow: hidden; }
+  .picker-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 20px 24px 12px; }
+  .picker-head h3 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -.01em; }
+  .picker-head p { margin: 5px 0 0; font-size: 12.5px; line-height: 1.6; color: var(--ink-3); }
+  .mock-close { flex: none; width: 32px; height: 32px; border-radius: 9px; display: grid; place-items: center; color: var(--ink-4); font-size: 22px; line-height: 1; }
+  .picker-tools { display: flex; align-items: center; gap: 12px; padding: 0 24px 12px; }
+  .search { position: relative; flex: 1; max-width: 380px; min-width: 0; }
+  .search > svg { position: absolute; left: 11px; top: 50%; transform: translateY(-50%); color: var(--ink-4); pointer-events: none; }
+  .search input { width: 100%; height: 36px; padding: 0 34px 0 34px; border: 1px solid #d7dee8; border-radius: 9px; background: #fff; font-size: 13px; outline: none; }
+  .search input::-webkit-search-cancel-button { -webkit-appearance: none; }
+  .search input::placeholder { color: var(--ink-3); opacity: .7; }
+  .search input:focus { border-color: #8fbcff; box-shadow: 0 0 0 3px rgba(22, 119, 255, .12); }
+  .search .clear { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 22px; height: 22px; border: none; border-radius: 50%; background: #eef2f7; color: var(--ink-3); font-size: 14px; line-height: 1; display: none; place-items: center; }
+  .search .clear.show { display: grid; }
+  .search .clear:hover { background: #e2e8f0; color: var(--ink); }
+  .tool-count { margin-left: auto; flex: none; font-size: 12px; color: var(--ink-4); font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .demo-tabs { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 24px 14px; }
+  .dtab { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid transparent; border-radius: 999px; background: #f3f6fa; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; transition: background .12s ease; }
+  .dtab:hover { background: #e9eff7; }
+  .dtab.active { background: var(--primary); color: #fff; font-weight: 600; }
+  .dtab span { font-size: 11px; opacity: .55; font-variant-numeric: tabular-nums; }
+  .dtab.active span { opacity: .8; }
+  .demo-grid { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); gap: 4px 6px; min-height: 160px; max-height: 430px; overflow-y: auto; padding: 16px 24px 18px; border-top: 1px solid var(--line-soft); background: linear-gradient(#fbfcff, #fff 160px); overscroll-behavior: contain; }
+  .demo-grid::-webkit-scrollbar { width: 9px; }
+  .demo-grid::-webkit-scrollbar-thumb { background: #d5deeb; border-radius: 999px; border: 2px solid #fff; }
+  .demo-item { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 9px 4px; border: 1px solid transparent; border-radius: 12px; background: transparent; transition: background .12s ease; }
+  .demo-item:hover { background: #f3f7fc; }
+  .demo-icon { position: relative; display: block; width: 52px; height: 52px; }
+  .demo-icon > img { width: 52px; height: 52px; border-radius: 50%; transition: transform .15s ease; }
+  .demo-item:hover .demo-icon > img { transform: scale(1.06); }
+  .demo-name { max-width: 100%; font-size: 11.5px; color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .demo-item:hover .demo-name { color: var(--ink-2); }
+  .demo-item.selected { background: var(--primary-soft); border-color: #bcd9ff; }
+  .demo-item.selected .demo-name { color: var(--primary-dark); font-weight: 600; }
+  .demo-item.selected .demo-icon::after { content: ''; position: absolute; inset: -3px; border-radius: 50%; border: 2px solid var(--primary); pointer-events: none; }
+  .demo-check { position: absolute; right: -3px; bottom: -3px; width: 18px; height: 18px; border-radius: 50%; background: var(--primary); border: 2px solid #fff; display: none; place-items: center; }
+  .demo-item.selected .demo-check { display: grid; }
+  .demo-empty { padding: 46px 20px 50px; text-align: center; font-size: 12.5px; line-height: 1.7; color: var(--ink-3); }
+  .demo-empty b { display: block; margin-bottom: 5px; font-size: 14px; font-weight: 600; color: var(--ink-2); }
+  .demo-empty p { margin: 0; }
+  .demo-empty .link-btn { margin-top: 10px; }
+  .demo-footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 12px 24px; border-top: 1px solid var(--line); background: #fff; }
+  .current { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .current .mini { flex: none; width: 34px; height: 34px; border-radius: 50%; overflow: hidden; }
+  .current .mini img { width: 100%; height: 100%; }
+  .current .txt { min-width: 0; font-size: 11.5px; line-height: 1.45; color: var(--ink-4); }
+  .current .txt b { display: block; font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .demo-actions { flex: none; display: flex; gap: 9px; }
+  .btn { height: 36px; padding: 0 14px; border: 1px solid #d7dee8; border-radius: 9px; background: #fff; color: var(--ink-2); font-size: 12.5px; font-weight: 500; white-space: nowrap; }
+  .btn:hover { background: #f6f8fb; }
+  .btn-primary { background: var(--primary); border-color: var(--primary); color: #fff; box-shadow: 0 4px 12px -4px rgba(22, 119, 255, .5); }
+  .btn-primary:hover { background: var(--primary-dark); }
+  .btn-primary:disabled { background: #b9d4ff; border-color: #b9d4ff; box-shadow: none; cursor: not-allowed; }
+  .demo-footnote { max-width: 900px; margin: 10px auto 0; font-size: 11.5px; line-height: 1.6; color: var(--ink-4); }
+
+  /* ── 落地口径 ───────────────────────────── */
+  .notes { margin-top: 40px; }
+  .notes > h2 { margin: 0 0 12px; font-size: 18px; font-weight: 700; letter-spacing: -.01em; }
+  .note-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .note { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 15px 17px; }
+  .note h3 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; color: var(--ink); }
+  .note p { margin: 0; font-size: 12px; line-height: 1.75; color: var(--ink-3); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11.5px; background: #eef2f8; border-radius: 5px; padding: 1px 5px; color: #334155; }
+  .foot { margin-top: 34px; text-align: center; font-size: 11.5px; color: var(--ink-4); }
+
+  .toast { position: fixed; left: 50%; bottom: 28px; z-index: 80; transform: translate(-50%, 10px); padding: 9px 16px; border-radius: 10px; background: #0f172a; color: #fff; font-size: 12.5px; box-shadow: 0 20px 50px -16px rgba(15, 23, 42, .5); opacity: 0; pointer-events: none; transition: opacity .2s ease, transform .2s ease; white-space: nowrap; }
+  .toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 1020px) {
+    .group-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .style-points { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 860px) {
+    .compare-grid { grid-template-columns: 1fr; }
+    .demo-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  }
+  @media (max-width: 760px) {
+    .topbar { padding: 10px 16px; }
+    .topbar-right .topbar-hint { display: none; }
+    .page { padding: 26px 16px 46px; }
+    .intro h1 { font-size: 23px; }
+    .group-grid { grid-template-columns: 1fr; }
+    .note-grid { grid-template-columns: 1fr; }
+    .sec-head { flex-direction: column; align-items: flex-start; gap: 0; }
+    .picker-head, .picker-tools, .demo-tabs, .demo-footer { padding-left: 16px; padding-right: 16px; }
+    .demo-grid { padding: 14px 14px 18px; grid-template-columns: repeat(5, minmax(0, 1fr)); }
+    .compare-board { padding: 12px; }
+    .picker-demo { border-radius: 16px; }
+  }
+  @media (max-width: 460px) {
+    .demo-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .demo-footer { flex-direction: column; align-items: stretch; gap: 10px; }
+    .demo-actions { justify-content: flex-end; }
+    .style-points { grid-template-columns: 1fr; }
+    .compare-icons { gap: 10px; }
+    .seg button { padding: 0 10px; }
+    .control-group { width: 100%; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <i></i>
+    <span>云枢智能体平台</span>
+    <span class="sep">/</span>
+    <span class="muted">头像图标库 · 插画风格原型</span>
+  </div>
+  <div class="topbar-right">
+    <span class="pill">风格探索</span>
+    <span class="topbar-hint">先看 24 个代表图标 · 确认后重绘全部 82 个</span>
+  </div>
+</header>
+
+<main class="page">
+  <section class="intro">
+    <h1>新图标重绘：更粗、更立体、更有插画感</h1>
+    <p>按老 18 款的视觉语言重做新图标：白色实心主体、彩色细节、高光点缀；图形放大约 25%，线条加粗到 6–7px。这次先拿 24 个代表（6 组 × 4）看方向，老图标保持原样。</p>
+    <ul class="chips">
+      <li><b>24</b> 个重绘示例</li>
+      <li><b>6</b> 个场景分组</li>
+      <li>老图标 <b>18</b> 个原样</li>
+      <li>待确认后重绘全部 <b>82</b> 个</li>
+    </ul>
+  </section>
+
+  <section class="section">
+    <div class="sec-head">
+      <div>
+        <h2>风格拆解</h2>
+        <p>同样的图形，从细线符号改成“实心白形 + 彩色细节 + 立体层次”。右边放三款老图标作对照。</p>
+      </div>
+    </div>
+    <div class="compare-board">
+      <div class="compare-grid" id="compareGrid"></div>
+      <div class="style-points">
+        <div class="point"><b>更粗</b><p>主形放大到 70px 左右，线宽约 6–7px，小尺寸也不发虚。</p></div>
+        <div class="point"><b>更立体</b><p>白色主体用轻微渐变，形状之间留出深浅层次，不再是一层描边。</p></div>
+        <div class="point"><b>更有插画感</b><p>白形为主，加彩色细节和 1–2 个高光点，接近老图标里的星火、调色板、机器人。</p></div>
+        <div class="point"><b>还是同一套圆底</b><p>仍是圆形三段渐变底 + 白色符号，色彩沿用原主题，不额外引入风格。</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="sec-head">
+      <div>
+        <h2>24 个重绘代表</h2>
+        <p>6 个场景分组各取 4 个。切换“重绘前”可以和当前细线资源直接对比；切换尺寸看看 32px 下的辨识度。</p>
+      </div>
+    </div>
+    <div class="controls">
+      <div class="control-group">
+        <span class="control-label">版本</span>
+        <div class="seg" role="group" aria-label="版本">
+          <button type="button" data-version="after" class="active" aria-pressed="true">重绘后</button>
+          <button type="button" data-version="before" aria-pressed="false">重绘前（当前细线）</button>
+        </div>
+      </div>
+      <div class="control-group">
+        <span class="version-status" id="versionStatus">当前：重绘后</span>
+        <span class="control-label">尺寸</span>
+        <div class="seg" role="group" aria-label="预览尺寸">
+          <button type="button" data-size="32" aria-pressed="false">32</button>
+          <button type="button" data-size="52" aria-pressed="false">52</button>
+          <button type="button" data-size="64" class="active" aria-pressed="true">64</button>
+          <button type="button" data-size="84" aria-pressed="false">84</button>
+        </div>
+      </div>
+    </div>
+    <div class="group-grid" id="specimenGrid"></div>
+  </section>
+
+  <section class="section mixed">
+    <div class="sec-head">
+      <div>
+        <h2>放进老图标里看</h2>
+        <p>把 18 个老图标和 24 个重绘示例放在同一个选择弹框里。打开“全部”会按分组把老图标和重绘图标排在一起，点击图标可看选中态。</p>
+      </div>
+    </div>
+    <div class="picker-demo">
+      <div class="picker-head">
+        <div>
+          <h3>选择智能体头像</h3>
+          <p>示例混排：老图标 18 个（原样）+ 重绘图标 24 个；实际落地后是 100 个。</p>
+        </div>
+        <span class="mock-close" aria-hidden="true">×</span>
+      </div>
+      <div class="picker-tools">
+        <div class="search">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.3"/><path d="M15.2 15.2l5.3 5.3"/></svg>
+          <input id="demoSearch" type="search" placeholder="搜索图标，如：数据、客服、文档" autocomplete="off" aria-label="搜索示例图标">
+          <button type="button" class="clear" id="demoSearchClear" aria-label="清空搜索">×</button>
+        </div>
+        <span class="tool-count" id="demoCount" aria-live="polite">共 42 个</span>
+      </div>
+      <div class="demo-tabs" id="demoTabs" role="group" aria-label="示例图标分组"></div>
+      <div class="demo-grid" id="demoGrid"></div>
+      <div class="demo-empty" id="demoEmpty" hidden></div>
+      <div class="demo-footer">
+        <div class="current">
+          <span class="mini" id="demoMini" aria-hidden="true"></span>
+          <span class="txt"><b id="demoName">尚未选择</b><span id="demoNote">点上方任意图标试用选中态</span></span>
+        </div>
+        <div class="demo-actions">
+          <button type="button" class="btn" id="demoCancel">取消</button>
+          <button type="button" class="btn btn-primary" id="demoConfirm" disabled>使用这个头像</button>
+        </div>
+      </div>
+    </div>
+    <p class="demo-footnote">说明：老图标是现有真实资源；重绘图标是本次风格示例。示例中“使用这个头像”仅展示按钮样式与提示，不写回任何数据。</p>
+  </section>
+
+  <section class="notes">
+    <h2>落地口径</h2>
+    <div class="note-grid">
+      <div class="note"><h3>只动新图标</h3><p>老 18 个保持现状；按确认后的风格重绘新增的 82 个，分组、预设 id、交互与数据结构都不变。</p></div>
+      <div class="note"><h3>仍是短路径独立 SVG</h3><p>每个图标一张纯自绘 SVG，继续放在 <code>frontend/public/agent-avatars/</code>，不引入外部图标库或字体，体积与智能体头像 255 字符上限不变。</p></div>
+      <div class="note"><h3>先确认，再批量重绘</h3><p>本页先看 24 个代表；确认方向后，再按这套规则完成剩余 58 个并替换资源、补契约测试。</p></div>
+      <div class="note"><h3>小尺寸优先</h3><p>重绘时同时检查 32px / 52px 两档，确保线条加粗后仍能辨认，不靠大尺寸才看得出细节。</p></div>
+    </div>
+  </section>
+  <footer class="foot">原型 · 2027-01-01 · 仅用于风格评审，未改实现代码</footer>
+</main>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var GROUPS = [{"id":"official","name":"通用与官方"},{"id":"tech","name":"技术研发"},{"id":"data","name":"数据洞察"},{"id":"work","name":"办公与业务"},{"id":"create","name":"内容与创意"},{"id":"life","name":"生活与服务"}];
+  var LEGACY_ICONS = [{"id":"default","name":"官方默认","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyNTYiIGhlaWdodD0iMjU2IiB2aWV3Qm94PSIwIDAgMjU2IDI1NiIgZmlsbD0ibm9uZSI+CiAgPHRpdGxlPk5hblppIGRlZmF1bHQgYWdlbnQgYXZhdGFyPC90aXRsZT4KICA8ZGVmcz48bGluZWFyR3JhZGllbnQgaWQ9ImFnZW50LWF2YXRhci1ncmFkaWVudCIgeDE9IjMyIiB5MT0iMjI0IiB4Mj0iMjI0IiB5Mj0iMzIiIGdyYWRpZW50VW5pdHM9InVzZXJTcGFjZU9uVXNlIj48c3RvcCBzdG9wLWNvbG9yPSIjMDg5MUIyIi8+PHN0b3Agb2Zmc2V0PSIwLjUiIHN0b3AtY29sb3I9IiMyNTYzRUIiLz48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiM3QzNBRUQiLz48L2xpbmVhckdyYWRpZW50PjwvZGVmcz4KICA8Y2lyY2xlIGN4PSIxMjgiIGN5PSIxMjgiIHI9IjExMiIgZmlsbD0idXJsKCNhZ2VudC1hdmF0YXItZ3JhZGllbnQpIi8+CiAgPGNpcmNsZSBjeD0iMTI4IiBjeT0iMTI4IiByPSI5MSIgc3Ryb2tlPSJ3aGl0ZSIgc3Ryb2tlLW9wYWNpdHk9IjAuMjIiIHN0cm9rZS13aWR0aD0iMiIgc3Ryb2tlLWRhc2hhcnJheT0iMyA4Ii8+CiAgPHBhdGggZD0iTTgyIDE4M1Y3N0M4MiA2NiA5NiA2MSAxMDMgNzFMMTYxIDE0M1Y3NyIgc3Ryb2tlPSJ3aGl0ZSIgc3Ryb2tlLXdpZHRoPSIyNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgPHBhdGggZD0iTTgyIDE4M0wxMTIgMTU4TDE2MSAxNDNMMTc5IDExMiIgc3Ryb2tlPSIjQTVGM0ZDIiBzdHJva2Utd2lkdGg9IjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogIDxjaXJjbGUgY3g9IjgyIiBjeT0iMTgzIiByPSI5IiBmaWxsPSIjQTVGM0ZDIiBzdHJva2U9IndoaXRlIiBzdHJva2Utd2lkdGg9IjMiLz4KICA8Y2lyY2xlIGN4PSIxNjEiIGN5PSIxNDMiIHI9IjkiIGZpbGw9IiNDNEI1RkQiIHN0cm9rZT0id2hpdGUiIHN0cm9rZS13aWR0aD0iMyIvPgogIDxjaXJjbGUgY3g9IjE3OSIgY3k9IjExMiIgcj0iOSIgZmlsbD0iI0E1RjNGQyIgc3Ryb2tlPSJ3aGl0ZSIgc3Ryb2tlLXdpZHRoPSIzIi8+Cjwvc3ZnPgo="},{"id":"spark","name":"智慧星火","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNwYXJrLWJnIiB4MT0iMCUiIHkxPSIxMDAlIiB4Mj0iMTAwJSIgeTI9IjAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzdjM2FlZCIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiNjMDI2ZDMiIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2Y1OWUwYiIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI3NwYXJrLWJnKSIgLz4KICA8cGF0aCBkPSJNNjQgMjYgQzY0IDQ3IDcwIDU0IDkwIDY0IEM3MCA3NCA2NCA4MSA2NCAxMDIgQzY0IDgxIDU4IDc0IDM4IDY0IEM1OCA1NCA2NCA0NyA2NCAyNiBaIiBmaWxsPSIjZmZmZmZmIiAvPgogIDxjaXJjbGUgY3g9Ijg4IiBjeT0iNDAiIHI9IjMuNSIgZmlsbD0iI2ZlZjA4YSIgLz4KICA8Y2lyY2xlIGN4PSI0MCIgY3k9Ijg4IiByPSIzLjUiIGZpbGw9IiNmZWYwOGEiIC8+CiAgPGNpcmNsZSBjeD0iNDQiIGN5PSI0MiIgcj0iMiIgZmlsbD0iI2ZmZmZmZiIgLz4KICA8Y2lyY2xlIGN4PSI4NiIgY3k9Ijg0IiByPSIyIiBmaWxsPSIjZmZmZmZmIiAvPgo8L3N2Zz4K"},{"id":"scholar","name":"博识专家","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNjaG9sYXItYmciIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMWUxYjRiIiAvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMzMTJlODEiIC8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNzY2hvbGFyLWJnKSIgLz4KICA8cGF0aCBkPSJNNjQgNTQgQzU0IDQ0IDQwIDQ0IDMyIDQ2IEwzMiA4NiBDNDAgODQgNTQgODQgNjQgOTIgQzc0IDg0IDg4IDg0IDk2IDg2IEw5NiA0NiBDODggNDQgNzQgNDQgNjQgNTQgWiIgZmlsbD0iI2ZmZmZmZiIgZmlsbC1vcGFjaXR5PSIwLjkiIC8+CiAgPGxpbmUgeDE9IjY0IiB5MT0iNTQiIHgyPSI2NCIgeTI9IjkyIiBzdHJva2U9IiM0ZjQ2ZTUiIHN0cm9rZS13aWR0aD0iMi41IiAvPgogIDxwYXRoIGQ9Ik02NCAyOCBMNjcgMzYgTDc1IDM5IEw2NyA0MiBMNjQgNTAgTDYxIDQyIEw1MyAzOSBMNjEgMzYgWiIgZmlsbD0iI2ZiYmYyNCIgLz4KPC9zdmc+Cg=="},{"id":"assistant","name":"日程助理","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImFzc2lzdGFudC1iZyIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMxZDRlZDgiIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzRmNDZlNSIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2Fzc2lzdGFudC1iZykiIC8+CiAgPGxpbmUgeDE9IjQ4IiB5MT0iMzAiIHgyPSI0OCIgeTI9IjQ0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiAvPgogIDxsaW5lIHgxPSI4MCIgeTE9IjMwIiB4Mj0iODAiIHkyPSI0NCIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgLz4KICA8cmVjdCB4PSIzMiIgeT0iMzgiIHdpZHRoPSI2NCIgaGVpZ2h0PSI1NiIgcng9IjEwIiBmaWxsPSIjZmZmZmZmIiAvPgogIDxsaW5lIHgxPSIzMiIgeTE9IjUyIiB4Mj0iOTYiIHkyPSI1MiIgc3Ryb2tlPSIjYzdkMmZlIiBzdHJva2Utd2lkdGg9IjQiIC8+CiAgPHJlY3QgeD0iNDIiIHk9IjYwIiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIzIiBmaWxsPSIjYzdkMmZlIiAvPgogIDxyZWN0IHg9IjU5IiB5PSI2MCIgd2lkdGg9IjEwIiBoZWlnaHQ9IjEwIiByeD0iMyIgZmlsbD0iI2M3ZDJmZSIgLz4KICA8cmVjdCB4PSI3NiIgeT0iNjAiIHdpZHRoPSIxMCIgaGVpZ2h0PSIxMCIgcng9IjMiIGZpbGw9IiNjN2QyZmUiIC8+CiAgPHJlY3QgeD0iNDIiIHk9Ijc2IiB3aWR0aD0iMTAiIGhlaWdodD0iMTAiIHJ4PSIzIiBmaWxsPSIjYzdkMmZlIiAvPgogIDxwYXRoIGQ9Ik01OSA4MSBMNjUgODcgTDc5IDcxIiBmaWxsPSJub25lIiBzdHJva2U9IiMyNTYzZWIiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIiAvPgo8L3N2Zz4K"},{"id":"robot","name":"智能小机","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzAyODRjNyIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjMjU2M2ViIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iZmFjZSIgeDE9IjAlIiB5MT0iMCUiIHgyPSIwJSIgeTI9IjEwMCUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiAvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNlMmU4ZjAiIC8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZykiIC8+CiAgPGxpbmUgeDE9IjY0IiB5MT0iMjgiIHgyPSI2NCIgeTI9IjM4IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiAvPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iMjQiIHI9IjUiIGZpbGw9IiMzOGJkZjgiIC8+CiAgPHJlY3QgeD0iMzYiIHk9IjM4IiB3aWR0aD0iNTYiIGhlaWdodD0iNDYiIHJ4PSIxNCIgZmlsbD0idXJsKCNmYWNlKSIgLz4KICA8cmVjdCB4PSI0MiIgeT0iNDYiIHdpZHRoPSI0NCIgaGVpZ2h0PSIyNCIgcng9IjgiIGZpbGw9IiMwZjE3MmEiIC8+CiAgPGNpcmNsZSBjeD0iNTMiIGN5PSI1OCIgcj0iNC41IiBmaWxsPSIjMzhiZGY4IiAvPgogIDxjaXJjbGUgY3g9Ijc1IiBjeT0iNTgiIHI9IjQuNSIgZmlsbD0iIzM4YmRmOCIgLz4KICA8cGF0aCBkPSJNNTYgNzQgUTY0IDc5IDcyIDc0IiBzdHJva2U9IiM2NDc0OGIiIHN0cm9rZS13aWR0aD0iMyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBmaWxsPSJub25lIiAvPgogIDxyZWN0IHg9IjMwIiB5PSI1MiIgd2lkdGg9IjYiIGhlaWdodD0iMTYiIHJ4PSIzIiBmaWxsPSIjMzhiZGY4IiAvPgogIDxyZWN0IHg9IjkyIiB5PSI1MiIgd2lkdGg9IjYiIGhlaWdodD0iMTYiIHJ4PSIzIiBmaWxsPSIjMzhiZGY4IiAvPgo8L3N2Zz4K"},{"id":"cyber","name":"赛博科技","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImN5YmVyLWJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzBmMTcyYSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjMWUyOTNiIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICAgIDxsaW5lYXJHcmFkaWVudCBpZD0iY3liZXItZ2xvdyIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMxMGI5ODEiIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzA2YjZkNCIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2N5YmVyLWJnKSIgc3Ryb2tlPSIjMTBiOTgxIiBzdHJva2Utd2lkdGg9IjIiIC8+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iMzQiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzMzNDE1NSIgc3Ryb2tlLXdpZHRoPSIyIiBzdHJva2UtZGFzaGFycmF5PSI2IDQiIC8+CiAgPHBvbHlnb24gcG9pbnRzPSI2NCwzNiA4OCw1MCA4OCw3OCA2NCw5MiA0MCw3OCA0MCw1MCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSJ1cmwoI2N5YmVyLWdsb3cpIiBzdHJva2Utd2lkdGg9IjMuNSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgLz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSIxMCIgZmlsbD0idXJsKCNjeWJlci1nbG93KSIgLz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjM2IiByPSIzLjUiIGZpbGw9IiMzNGQzOTkiIC8+CiAgPGNpcmNsZSBjeD0iODgiIGN5PSI1MCIgcj0iMy41IiBmaWxsPSIjMzhiZGY4IiAvPgogIDxjaXJjbGUgY3g9Ijg4IiBjeT0iNzgiIHI9IjMuNSIgZmlsbD0iIzM4YmRmOCIgLz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjkyIiByPSIzLjUiIGZpbGw9IiMzNGQzOTkiIC8+CiAgPGNpcmNsZSBjeD0iNDAiIGN5PSI3OCIgcj0iMy41IiBmaWxsPSIjMzRkMzk5IiAvPgogIDxjaXJjbGUgY3g9IjQwIiBjeT0iNTAiIHI9IjMuNSIgZmlsbD0iIzM0ZDM5OSIgLz4KPC9zdmc+Cg=="},{"id":"shield","name":"安全守护","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNoaWVsZC1iZyIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMwNDc4NTciIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzEwYjk4MSIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI3NoaWVsZC1iZykiIC8+CiAgPHBhdGggZD0iTTY0IDMyIEw5MCA0MSBMOTAgNjQgQzkwIDgxIDc3IDkyIDY0IDk4IEM1MSA5MiAzOCA4MSAzOCA2NCBMMzggNDEgWiIgZmlsbD0iI2ZmZmZmZiIgLz4KICA8cGF0aCBkPSJNNTMgNjQgTDYxIDcyIEw3NyA1NCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMDY1ZjQ2IiBzdHJva2Utd2lkdGg9IjYuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIiAvPgo8L3N2Zz4K"},{"id":"code","name":"代码开发","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImNvZGUtYmciIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjNDMzOGNhIiAvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiM3YzNhZWQiIC8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNjb2RlLWJnKSIgLz4KICA8cGF0aCBkPSJNNDYgNDIgTDI4IDY0IEw0NiA4NiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgLz4KICA8cGF0aCBkPSJNODIgNDIgTDEwMCA2NCBMODIgODYiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSI3IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIC8+CiAgPHBhdGggZD0iTTcyIDM2IEw1NiA5MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjciIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgb3BhY2l0eT0iMC43NSIgLz4KPC9zdmc+Cg=="},{"id":"devops","name":"运维监控","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImRldm9wcy1iZyIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMzMzQxNTUiIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzBmMTcyYSIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2Rldm9wcy1iZykiIC8+CiAgPHJlY3QgeD0iMzIiIHk9IjM2IiB3aWR0aD0iNjQiIGhlaWdodD0iMjIiIHJ4PSI3IiBmaWxsPSIjZmZmZmZmIiAvPgogIDxyZWN0IHg9IjMyIiB5PSI3MCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjIyIiByeD0iNyIgZmlsbD0iI2ZmZmZmZiIgZmlsbC1vcGFjaXR5PSIwLjgyIiAvPgogIDxjaXJjbGUgY3g9IjQ2IiBjeT0iNDciIHI9IjMuNSIgZmlsbD0iIzM0ZDM5OSIgLz4KICA8Y2lyY2xlIGN4PSI0NiIgY3k9IjgxIiByPSIzLjUiIGZpbGw9IiMzOGJkZjgiIC8+CiAgPGxpbmUgeDE9IjU4IiB5MT0iNDciIHgyPSI4MiIgeTI9IjQ3IiBzdHJva2U9IiMxZTI5M2IiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiAvPgogIDxsaW5lIHgxPSI1OCIgeTE9IjgxIiB4Mj0iODIiIHkyPSI4MSIgc3Ryb2tlPSIjMWUyOTNiIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgLz4KPC9zdmc+Cg=="},{"id":"analytics","name":"数据分析","group":"data","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImFuYWx5dGljcy1iZyIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiM0ZjQ2ZTUiIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzYzNjZmMSIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2FuYWx5dGljcy1iZykiIC8+CiAgPHJlY3QgeD0iMzYiIHk9Ijc0IiB3aWR0aD0iMTQiIGhlaWdodD0iMjIiIHJ4PSI0IiBmaWxsPSIjZmZmZmZmIiBmaWxsLW9wYWNpdHk9IjAuNzIiIC8+CiAgPHJlY3QgeD0iNTciIHk9IjYyIiB3aWR0aD0iMTQiIGhlaWdodD0iMzQiIHJ4PSI0IiBmaWxsPSIjZmZmZmZmIiBmaWxsLW9wYWNpdHk9IjAuODgiIC8+CiAgPHJlY3QgeD0iNzgiIHk9IjU0IiB3aWR0aD0iMTQiIGhlaWdodD0iNDIiIHJ4PSI0IiBmaWxsPSIjZmZmZmZmIiAvPgogIDxwYXRoIGQ9Ik0zNCA1OCBMNTIgNDQgTDcwIDUwIEw5MiAzMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjQuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIiAvPgogIDxjaXJjbGUgY3g9IjUyIiBjeT0iNDQiIHI9IjQiIGZpbGw9IiNmZmZmZmYiIC8+CiAgPGNpcmNsZSBjeD0iNzAiIGN5PSI1MCIgcj0iNCIgZmlsbD0iI2ZmZmZmZiIgLz4KICA8Y2lyY2xlIGN4PSI5MiIgY3k9IjMwIiByPSI1IiBmaWxsPSIjZmZmZmZmIiAvPgo8L3N2Zz4K"},{"id":"legal","name":"法务合规","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImxlZ2FsLWJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzM3MzBhMyIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjNmQyOGQ5IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjbGVnYWwtYmcpIiAvPgogIDxsaW5lIHgxPSI2NCIgeTE9IjM0IiB4Mj0iNjQiIHkyPSI5MCIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjUiIC8+CiAgPGxpbmUgeDE9IjM0IiB5MT0iNDQiIHgyPSI5NCIgeTI9IjQ0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiAvPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iMzIiIHI9IjUiIGZpbGw9IiNmZmZmZmYiIC8+CiAgPHBhdGggZD0iTTM0IDQ0IEwyNCA2OCBNMzQgNDQgTDQ0IDY4IE0yNCA2OCBBMTAgMTAgMCAwIDAgNDQgNjgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWNhcD0icm91bmQiIC8+CiAgPHBhdGggZD0iTTk0IDQ0IEw4NCA2OCBNOTQgNDQgTDEwNCA2OCBNODQgNjggQTEwIDEwIDAgMCAwIDEwNCA2OCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgLz4KICA8bGluZSB4MT0iNDgiIHkxPSI5MCIgeDI9IjgwIiB5Mj0iOTAiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWNhcD0icm91bmQiIC8+Cjwvc3ZnPgo="},{"id":"finance","name":"财务金融","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImZpbmFuY2UtYmciIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDY1ZjQ2IiAvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMxNmEzNGEiIC8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNmaW5hbmNlLWJnKSIgLz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSIzNCIgZmlsbD0iI2ZmZmZmZiIgLz4KICA8cGF0aCBkPSJNNDggNDYgTDY0IDY4IEw4MCA0NiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjMDY1ZjQ2IiBzdHJva2Utd2lkdGg9IjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgLz4KICA8bGluZSB4MT0iNjQiIHkxPSI2OCIgeDI9IjY0IiB5Mj0iOTAiIHN0cm9rZT0iIzA2NWY0NiIgc3Ryb2tlLXdpZHRoPSI2IiBzdHJva2UtbGluZWNhcD0icm91bmQiIC8+CiAgPGxpbmUgeDE9IjQ4IiB5MT0iNzIiIHgyPSI4MCIgeTI9IjcyIiBzdHJva2U9IiMwNjVmNDYiIHN0cm9rZS13aWR0aD0iNiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiAvPgogIDxsaW5lIHgxPSI0OCIgeTE9IjgyIiB4Mj0iODAiIHkyPSI4MiIgc3Ryb2tlPSIjMDY1ZjQ2IiBzdHJva2Utd2lkdGg9IjYiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgLz4KPC9zdmc+Cg=="},{"id":"marketing","name":"营销增长","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9Im1hcmtldGluZy1iZyIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNkYzI2MjYiIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2Y5NzMxNiIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI21hcmtldGluZy1iZykiIC8+CiAgPHBhdGggZD0iTTY0IDI0IEM3NiAzOCA4MiA1NCA4MiA2OCBMNjQgODQgTDQ2IDY4IEM0NiA1NCA1MiAzOCA2NCAyNCBaIiBmaWxsPSIjZmZmZmZmIiAvPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNDgiIHI9IjciIGZpbGw9IiNkYzI2MjYiIC8+CiAgPHBhdGggZD0iTTQ2IDY2IEwzNiA4MCBMNTIgNzggWiIgZmlsbD0iI2ZmZmZmZiIgZmlsbC1vcGFjaXR5PSIwLjgyIiAvPgogIDxwYXRoIGQ9Ik04MiA2NiBMOTIgODAgTDc2IDc4IFoiIGZpbGw9IiNmZmZmZmYiIGZpbGwtb3BhY2l0eT0iMC44MiIgLz4KICA8cGF0aCBkPSJNNjQgODQgQzU4IDkyIDU4IDk4IDY0IDEwNiBDNzAgOTggNzAgOTIgNjQgODQgWiIgZmlsbD0iI2ZkZTY4YSIgLz4KPC9zdmc+Cg=="},{"id":"creative","name":"创意设计","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImNyZWF0aXZlLWJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2MwMjZkMyIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZjQzZjVlIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjY3JlYXRpdmUtYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDIzLjIgMjMuMikgc2NhbGUoMy40KSI+CiAgICA8cGF0aCBkPSJNMTIgMkM2LjUgMiAyIDYuNSAyIDEyczQuNSAxMCAxMCAxMGMuOTI2IDAgMS42NDgtLjc0NiAxLjY0OC0xLjY4OCAwLS40MzctLjE4LS44MzUtLjQzNy0xLjEyNS0uMjktLjI4OS0uNDM4LS42NTItLjQzOC0xLjEyNWExLjY0IDEuNjQgMCAwIDEgMS42NjgtMS42NjhoMS45OTZjMy4wNTEgMCA1LjU1NS0yLjUwMyA1LjU1NS01LjU1NEMyMS45NjUgNi4wMTIgMTcuNDYxIDIgMTIgMnoiIGZpbGw9IiNmZmZmZmYiIC8+CiAgICA8Y2lyY2xlIGN4PSIxMy41IiBjeT0iNi41IiByPSIxLjM1IiBmaWxsPSIjZjQ3MmI2IiAvPgogICAgPGNpcmNsZSBjeD0iMTcuNSIgY3k9IjEwLjUiIHI9IjEuMzUiIGZpbGw9IiNmYjkyM2MiIC8+CiAgICA8Y2lyY2xlIGN4PSI4LjUiIGN5PSI3LjUiIHI9IjEuMzUiIGZpbGw9IiNmYmJmMjQiIC8+CiAgICA8Y2lyY2xlIGN4PSI2LjUiIGN5PSIxMi41IiByPSIxLjI1IiBmaWxsPSIjZmJjZmU4IiAvPgogIDwvZz4KPC9zdmc+Cg=="},{"id":"writer","name":"文案写作","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9IndyaXRlci1iZyIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNiNDUzMDkiIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2Y1OWUwYiIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI3dyaXRlci1iZykiIC8+CiAgPHJlY3QgeD0iMzAiIHk9IjMwIiB3aWR0aD0iNDQiIGhlaWdodD0iNjYiIHJ4PSI4IiBmaWxsPSIjZmZmZmZmIiBmaWxsLW9wYWNpdHk9IjAuOTUiIC8+CiAgPGxpbmUgeDE9IjQyIiB5MT0iNDgiIHgyPSI2MiIgeTI9IjQ4IiBzdHJva2U9IiNiNDUzMDkiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIC8+CiAgPGxpbmUgeDE9IjQyIiB5MT0iNjEiIHgyPSI2MiIgeTI9IjYxIiBzdHJva2U9IiNiNDUzMDkiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIC8+CiAgPGxpbmUgeDE9IjQyIiB5MT0iNzQiIHgyPSI1NCIgeTI9Ijc0IiBzdHJva2U9IiNiNDUzMDkiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIC8+CiAgPHBhdGggZD0iTTg2IDg4IEw3OCA4MCBMMTAyIDU2IEwxMTAgNjYgWiIgZmlsbD0iI2ZmZmZmZiIgLz4KICA8cGF0aCBkPSJNMTAyIDU2IEwxMTAgNjYgTDExNiA2MCBDMTE4IDU4IDExOCA1NCAxMTUgNTIgTDExNCA1MSBDMTExIDQ5IDEwOCA0OSAxMDYgNTEgWiIgZmlsbD0iI2ZkZTY4YSIgLz4KICA8cGF0aCBkPSJNNzggODAgTDc0IDk0IEw4NiA4OCBaIiBmaWxsPSIjZmRlNjhhIiAvPgo8L3N2Zz4K"},{"id":"translate","name":"多语翻译","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InRyYW5zbGF0ZS1iZyIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CiAgICAgIDxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMwMzY5YTEiIC8+CiAgICAgIDxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzA2YjZkNCIgLz4KICAgIDwvbGluZWFyR3JhZGllbnQ+CiAgPC9kZWZzPgogIDxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI3RyYW5zbGF0ZS1iZykiIC8+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iMzAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSI1IiAvPgogIDxlbGxpcHNlIGN4PSI2NCIgY3k9IjY0IiByeD0iMTQiIHJ5PSIzMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjUiIC8+CiAgPGxpbmUgeDE9IjM0IiB5MT0iNjQiIHgyPSI5NCIgeTI9IjY0IiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgLz4KICA8cGF0aCBkPSJNNDAgNDYgUTY0IDU2IDg4IDQ2IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIC8+CiAgPHBhdGggZD0iTTQwIDgyIFE2NCA3MiA4OCA4MiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjQuNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiAvPgo8L3N2Zz4K"},{"id":"service","name":"智能客服","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9InNlcnZpY2UtYmciIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMGQ5NDg4IiAvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMwNmI2ZDQiIC8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNzZXJ2aWNlLWJnKSIgLz4KICA8cGF0aCBkPSJNNDAgNjggYTI0IDI0IDAgMCAxIDQ4IDAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSI3IiBzdHJva2UtbGluZWNhcD0icm91bmQiIC8+CiAgPHJlY3QgeD0iMzEiIHk9IjU2IiB3aWR0aD0iMTciIGhlaWdodD0iMjciIHJ4PSI4LjUiIGZpbGw9IiNmZmZmZmYiIC8+CiAgPHJlY3QgeD0iODAiIHk9IjU2IiB3aWR0aD0iMTciIGhlaWdodD0iMjciIHJ4PSI4LjUiIGZpbGw9IiNmZmZmZmYiIC8+CiAgPHBhdGggZD0iTTI0IDYxIEE3LjUgNy41IDAgMCAwIDI0IDc1IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNC41IiBzdHJva2UtbGluZWNhcD0icm91bmQiIG9wYWNpdHk9IjAuODUiIC8+CiAgPHBhdGggZD0iTTEwNCA2MSBBNy41IDcuNSAwIDAgMSAxMDQgNzUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSI0LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgb3BhY2l0eT0iMC44NSIgLz4KPC9zdmc+Cg=="},{"id":"medical","name":"医疗健康","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9Im1lZGljYWwtYmciIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgogICAgICA8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjYmUxMjNjIiAvPgogICAgICA8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNmNDNmNWUiIC8+CiAgICA8L2xpbmVhckdyYWRpZW50PgogIDwvZGVmcz4KICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNtZWRpY2FsLWJnKSIgLz4KICA8cGF0aCBkPSJNNjQgOTQgQzY0IDk0IDI4IDcyIDI4IDUyIEMyOCA0MSAzNyAzNCA0NiAzNCBDNTQgMzQgNjAgNDAgNjQgNDcgQzY4IDQwIDc0IDM0IDgyIDM0IEM5MSAzNCAxMDAgNDEgMTAwIDUyIEMxMDAgNzIgNjQgOTQgNjQgOTQgWiIgZmlsbD0iI2ZmZmZmZiIgLz4KICA8cGF0aCBkPSJNMzYgNjQgSDQ4IEw1NCA1MiBMNjIgNzQgTDcwIDU4IEw3NiA2NCBIOTIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2JlMTIzYyIgc3Ryb2tlLXdpZHRoPSI0LjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIgLz4KPC9zdmc+Cg=="}];
+  var THIN_ICONS = [{"id":"crown","name":"领航旗舰","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2I0NTMwOSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmNkMzRkIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTMgMTguNWgxOE00LjIgMThsLTEuNC04LjhMOC4yIDEzbDMuOC04IDMuOCA4IDUuNC0zLjhMMTkuOCAxOCIvPgogIDwvZz4KPC9zdmc+Cg=="},{"id":"gem","name":"宝石专家","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzQzMzhjYSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjODE4Y2Y4IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTcgNGgxMGw0IDUuNUwxMiAyMSAzIDkuNXoiLz48cGF0aCBkPSJNMyA5LjVoMThNOSA0bDMgNS41TDE1IDRNMTIgOS41VjIxIi8+CiAgPC9nPgo8L3N2Zz4K"},{"id":"medal","name":"荣誉认证","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzlhMzQxMiIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmRiYTc0IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPGNpcmNsZSBjeD0iMTIiIGN5PSI5IiByPSI1Ii8+PHBhdGggZD0iTTguNiAxMi44TDcgMjFsNS0yLjVMMTcgMjFsLTEuNi04LjIiLz48cGF0aCBkPSJNMTAgOS4ybDEuNCAxLjQgMi43LTMiLz4KICA8L2c+Cjwvc3ZnPgo="},{"id":"chat","name":"通用对话","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzBlNzQ5MCIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjNjdlOGY5IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTQgNWgxNnYxMS41SDkuNkw1IDIwdi0zLjVINHoiLz48cGF0aCBkPSJNOCA5aDhNOCAxMmg1Ii8+CiAgPC9nPgo8L3N2Zz4K"},{"id":"brain","name":"AI 模型","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzdjM2FlZCIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZjBhYmZjIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTEyIDUuMmEzIDMgMCAwIDAtNS40IDEuN0EzLjggMy44IDAgMCAwIDQuMSAxMmEzLjggMy44IDAgMCAwIC45IDUuNUEzLjQgMy40IDAgMCAwIDEyIDE4eiIvPjxwYXRoIGQ9Ik0xMiA1LjJhMyAzIDAgMCAxIDUuNCAxLjcgMy44IDMuOCAwIDAgMSAyLjUgNS4xIDMuOCAzLjggMCAwIDEtLjkgNS41QTMuNCAzLjQgMCAwIDEgMTIgMTh6Ii8+PHBhdGggZD0iTTkgOS4yYzEgMCAxLjYuNyAxLjYgMS42TTE1IDkuMmMtMSAwLTEuNi43LTEuNiAxLjZNOC40IDE0LjZjLjYtLjQgMS4zLS41IDItLjJNMTUuNiAxNC42Yy0uNi0uNC0xLjMtLjUtMi0uMiIvPgogIDwvZz4KPC9zdmc+Cg=="},{"id":"lock","name":"访问控制","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzMzNDE1NSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjNjQ3NDhiIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHJlY3QgeD0iNSIgeT0iMTAiIHdpZHRoPSIxNCIgaGVpZ2h0PSIxMC41IiByeD0iMi41Ii8+PHBhdGggZD0iTTggMTBWNy41YTQgNCAwIDAgMSA4IDBWMTAiLz48Y2lyY2xlIGN4PSIxMiIgY3k9IjE1IiByPSIxLjMiIGZpbGw9IiNmZmYiIHN0cm9rZT0ibm9uZSIvPjxwYXRoIGQ9Ik0xMiAxNXYyLjQiLz4KICA8L2c+Cjwvc3ZnPgo="},{"id":"terminal","name":"命令行","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzMzNDE1NSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjMGVhNWU5IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHJlY3QgeD0iMyIgeT0iNC41IiB3aWR0aD0iMTgiIGhlaWdodD0iMTUiIHJ4PSIzIi8+PHBhdGggZD0iTTcgOS41bDMgMi43LTMgMi43TTEyLjQgMTVoNC42Ii8+CiAgPC9nPgo8L3N2Zz4K"},{"id":"database","name":"数据库","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzFlNDBhZiIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjNjBhNWZhIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPGVsbGlwc2UgY3g9IjEyIiBjeT0iNiIgcng9IjgiIHJ5PSIzIi8+PHBhdGggZD0iTTQgNnY2YzAgMS43IDMuNiAzIDggM3M4LTEuMyA4LTNWNk00IDEydjZjMCAxLjcgMy42IDMgOCAzczgtMS4zIDgtM3YtNiIvPgogIDwvZz4KPC9zdmc+Cg=="},{"id":"report","name":"分析报表","group":"data","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzFkNGVkOCIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjOTNjNWZkIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTYgM2g4bDQgNHYxNEg2eiIvPjxwYXRoIGQ9Ik0xNCAzdjRoNE05IDE2LjV2LTNNMTIgMTYuNXYtNi41TTE1IDE2LjV2LTQuNSIvPgogIDwvZz4KPC9zdmc+Cg=="},{"id":"chart","name":"柱状图表","group":"data","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzBkOTQ4OCIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjNWVlYWQ0IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTQuNSAyMFYxMU0xMCAyMFY1LjVNMTUuNSAyMHYtNyIvPjxwYXRoIGQ9Ik0zIDIwaDE4Ii8+CiAgPC9nPgo8L3N2Zz4K"},{"id":"pie","name":"占比分析","group":"data","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2MwMjZkMyIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZjBhYmZjIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPGNpcmNsZSBjeD0iMTIiIGN5PSIxMiIgcj0iOC44Ii8+PHBhdGggZD0iTTEyIDMuMlYxMmg4LjgiLz4KICA8L2c+Cjwvc3ZnPgo="},{"id":"abtest","name":"A/B 实验","group":"data","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2MwMjZkMyIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZjBhYmZjIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTkgM2g2TTEwIDN2NS41TDQuNyAxOGEyIDIgMCAwIDAgMS44IDIuOWgxMWEyIDIgMCAwIDAgMS44LTIuOUwxNCA4LjVWMyIvPjxwYXRoIGQ9Ik03LjUgMTVoOSIvPgogIDwvZz4KPC9zdmc+Cg=="},{"id":"stamp","name":"审批盖章","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2I5MWMxYyIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmRhNGFmIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTkgM2g2djVhMiAyIDAgMCAxLTIgMmgtMmEyIDIgMCAwIDEtMi0yeiIvPjxwYXRoIGQ9Ik01IDE0YTIgMiAwIDAgMSAyLTJoMTBhMiAyIDAgMCAxIDIgMnY0SDV6Ii8+PHBhdGggZD0iTTMuNSAyMC41aDE3Ii8+CiAgPC9nPgo8L3N2Zz4K"},{"id":"kanban","name":"项目看板","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzQzMzhjYSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjYTViNGZjIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHJlY3QgeD0iMyIgeT0iNCIgd2lkdGg9IjUiIGhlaWdodD0iMTYiIHJ4PSIxLjYiLz48cmVjdCB4PSI5LjUiIHk9IjQiIHdpZHRoPSI1IiBoZWlnaHQ9IjExIiByeD0iMS42Ii8+PHJlY3QgeD0iMTYiIHk9IjQiIHdpZHRoPSI1IiBoZWlnaHQ9IjciIHJ4PSIxLjYiLz4KICA8L2c+Cjwvc3ZnPgo="},{"id":"contract","name":"合同签署","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzZkMjhkOSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjYzRiNWZkIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTQgMTguNWMyLjUtLjYgMy42LTUuNCA2LTggMS42LTEuOCAzLjQtMS44IDMuNC40IDAgMS44LTEuOSA0LjItMS45IDYgMCAxLjUgMiAxLjUgMy4yLjQgMS4xLTEgMS44LTIuNCAyLjgtMi40IDEuMiAwIDEuMiAyLjIgMi41IDIuMiIvPjxwYXRoIGQ9Ik00IDIwLjVoMTYiLz4KICA8L2c+Cjwvc3ZnPgo="},{"id":"receipt","name":"票据报销","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzA0Nzg1NyIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjNmVlN2I3IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTYgM2gxMnYxOGwtMy0yLTMgMi0zLTItMyAyeiIvPjxwYXRoIGQ9Ik05IDhoNk05IDEyaDYiLz4KICA8L2c+Cjwvc3ZnPgo="},{"id":"bulb","name":"灵感创意","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2I0NTMwOSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmRlNjhhIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTkgMThoNk0xMCAyMWg0Ii8+PHBhdGggZD0iTTEyIDNhNiA2IDAgMCAwLTMuOCAxMC42Yy42LjUgMSAxLjMgMSAyLjFWMTZoNS42di0uM2MwLS44LjQtMS42IDEtMi4xQTYgNiAwIDAgMCAxMiAzeiIvPgogIDwvZz4KPC9zdmc+Cg=="},{"id":"image","name":"图片生成","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzI1NjNlYiIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjOTNjNWZkIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHJlY3QgeD0iMyIgeT0iNC41IiB3aWR0aD0iMTgiIGhlaWdodD0iMTUiIHJ4PSIyLjUiLz48Y2lyY2xlIGN4PSI4LjUiIGN5PSI5LjUiIHI9IjEuNSIvPjxwYXRoIGQ9Ik00IDE3bDUtNSAzLjUgMy41TDE1LjUgMTJsNC41IDQiLz4KICA8L2c+Cjwvc3ZnPgo="},{"id":"magic","name":"智能生成","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzdjM2FlZCIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZDhiNGZlIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTQgMjBMMTUgOSIvPjxwYXRoIGQ9Ik0xMy41IDcuNWwzIDMiLz48cGF0aCBkPSJNMTcgM2wuOCAyLjJMMjAgNmwtMi4yLjhMMTcgOWwtLjgtMi4yTDE0IDZsMi4yLS44eiIvPjxjaXJjbGUgY3g9IjIwIiBjeT0iMTUiIHI9IjEiIGZpbGw9IiNmZmYiIHN0cm9rZT0ibm9uZSIvPjxjaXJjbGUgY3g9IjgiIGN5PSI1IiByPSIxIiBmaWxsPSIjZmZmIiBzdHJva2U9Im5vbmUiLz4KICA8L2c+Cjwvc3ZnPgo="},{"id":"video","name":"视频剪辑","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2JlMTIzYyIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmRhNGFmIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHJlY3QgeD0iMyIgeT0iNiIgd2lkdGg9IjEyLjUiIGhlaWdodD0iMTIiIHJ4PSIyLjUiLz48cGF0aCBkPSJNMTUuNSAxMGw1LjUtM3YxMGwtNS41LTN6Ii8+CiAgPC9nPgo8L3N2Zz4K"},{"id":"coffee","name":"咖啡休闲","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzkyNDAwZSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmJiZjI0IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTQgNy41aDEyLjV2Ni4yYTUgNSAwIDAgMS01IDVIOWE1IDUgMCAwIDEtNS01eiIvPjxwYXRoIGQ9Ik0xNi41IDkuMmgyLjNhMi42IDIuNiAwIDAgMSAwIDUuMmgtMi4zTTMgMjEuMmgxNSIvPjxwYXRoIGQ9Ik03LjUgMy4ydjJNMTEgMi44djIuNCIvPgogIDwvZz4KPC9zdmc+Cg=="},{"id":"pet","name":"萌宠陪伴","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2I0NTMwOSIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmJiZjI0IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPGNpcmNsZSBjeD0iNyIgY3k9IjgiIHI9IjEuOCIvPjxjaXJjbGUgY3g9IjEyIiBjeT0iNiIgcj0iMS44Ii8+PGNpcmNsZSBjeD0iMTciIGN5PSI4IiByPSIxLjgiLz48cGF0aCBkPSJNMTIgMTEuNWMzLjIgMCA2IDIuNCA2IDUgMCAzLTIgNC02IDRzLTYtMS02LTRjMC0yLjYgMi44LTUgNi01eiIvPgogIDwvZz4KPC9zdmc+Cg=="},{"id":"food","name":"美食菜谱","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2MyNDEwYyIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmRiYTc0IiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTUgM3Y3YTIuNSAyLjUgMCAwIDAgNSAwVjNNNy41IDN2MTgiLz48cGF0aCBkPSJNMTYgM2MtMS41IDEuNS0yLjIgMy41LTIuMiA1LjYgMCAxLjQuOSAyLjQgMi4yIDIuNHMyLjItMSAyLjItMi40QzE4LjIgNi41IDE3LjUgNC41IDE2IDN6TTE2IDExdjEwIi8+CiAgPC9nPgo8L3N2Zz4K"},{"id":"game","name":"游戏娱乐","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CiAgPGRlZnM+CiAgICA8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KICAgICAgPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzdjM2FlZCIgLz4KICAgICAgPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjYzA4NGZjIiAvPgogICAgPC9saW5lYXJHcmFkaWVudD4KICA8L2RlZnM+CiAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmcpIiAvPgogIDxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDMyIDMyKSBzY2FsZSgyLjY2NjcpIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMS44IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPgogICAgPHBhdGggZD0iTTcgOGgxMGE0IDQgMCAwIDEgNCA0bC42IDQuMmEyIDIgMCAwIDEtMy40IDEuOEwxNiAxNkg4bC0yLjIgMmEyIDIgMCAwIDEtMy40LTEuOEwzIDEyYTQgNCAwIDAgMSA0LTR6Ii8+PHBhdGggZD0iTTggMTF2M002LjUgMTIuNWgzTTE1LjUgMTEuN2guMDFNMTcuNSAxMy4zaC4wMSIvPgogIDwvZz4KPC9zdmc+Cg=="}];
+  var NEW_ICONS = [{"id":"crown","name":"领航旗舰","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWNyb3duIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzkyNDAwZSIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiNkOTc3MDYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2ZiYmYyNCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LWNyb3duIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy1jcm93bikiIC8+CgogICAgICA8cGF0aCBkPSJNMzAgODggTDI0IDUwIEw0MyA2NCBMNjAgMzQgTDc3IDY0IEw5NiA1MCBMOTAgODggWiIgZmlsbD0idXJsKCN3LWNyb3duKSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KICAgICAgPHJlY3QgeD0iMzAiIHk9IjkwIiB3aWR0aD0iNjAiIGhlaWdodD0iMTIiIHJ4PSI2IiBmaWxsPSJ1cmwoI3ctY3Jvd24pIi8+CiAgICAgIDxjaXJjbGUgY3g9IjI0IiBjeT0iNDgiIHI9IjQuNSIgZmlsbD0iIzBlNzQ5MCIvPgogICAgICA8Y2lyY2xlIGN4PSI2MCIgY3k9IjMyIiByPSI1LjUiIGZpbGw9IiMwZTc0OTAiLz4KICAgICAgPGNpcmNsZSBjeD0iOTYiIGN5PSI0OCIgcj0iNC41IiBmaWxsPSIjMGU3NDkwIi8+CiAgICAgIDxjaXJjbGUgY3g9IjU4LjUiIGN5PSIzMC41IiByPSIxLjgiIGZpbGw9IiNmZmZmZmYiLz4KICAgICAgPGNpcmNsZSBjeD0iNDAiIGN5PSI5NiIgcj0iMiIgZmlsbD0iIzBlNzQ5MCIgb3BhY2l0eT0iLjgiLz4KICAgICAgPGNpcmNsZSBjeD0iNTIiIGN5PSI5NiIgcj0iMiIgZmlsbD0iIzBlNzQ5MCIgb3BhY2l0eT0iLjYiLz4KICAgICAgPGNpcmNsZSBjeD0iNjQiIGN5PSI5NiIgcj0iMiIgZmlsbD0iIzBlNzQ5MCIgb3BhY2l0eT0iLjQiLz4KICAgICAgPHBhdGggZD0iTTk5IDI4IGwyIDUuMiA1LjIgMiAtNS4yIDIgLTIgNS4yIC0yLTUuMiAtNS4yLTIgNS4yLTJ6IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIuOSIvPgogICAgICA8Y2lyY2xlIGN4PSIxMDYiIGN5PSI0NiIgcj0iMS42IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIuNyIvPgogICAgCjwvc3ZnPg=="},{"id":"gem","name":"宝石专家","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWdlbSIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMxZTNhOGEiIC8+CjxzdG9wIG9mZnNldD0iNTAlIiBzdG9wLWNvbG9yPSIjNDMzOGNhIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiM4MThjZjgiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0idy1nZW0iIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZTJlOGYwIiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM+CjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2JnLWdlbSkiIC8+CgogICAgICA8cGF0aCBkPSJNNjQgMjcgTDk3IDUwIEw2NCAxMDEgTDMxIDUwIFoiIGZpbGw9InVybCgjdy1nZW0pIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogICAgICA8cGF0aCBkPSJNMzEgNTAgSDk3IE02NCAyNyBMNDggNTAgTDY0IDEwMSBNNjQgMjcgTDgwIDUwIiBmaWxsPSJub25lIiBzdHJva2U9IiM0MzM4Y2EiIHN0cm9rZS13aWR0aD0iMy4yIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiIG9wYWNpdHk9Ii44Ii8+CiAgICAgIDxwYXRoIGQ9Ik0xMDAgMjQgbDIuNCA2LjIgNi4yIDIuNCAtNi4yIDIuNCAtMi40IDYuMiAtMi40LTYuMiAtNi4yLTIuNCA2LjItMi40eiIgZmlsbD0iI2ZkZTY4YSIvPgogICAgICA8Y2lyY2xlIGN4PSI0NiIgY3k9IjQzIiByPSIyLjQiIGZpbGw9IiNmZmZmZmYiIG9wYWNpdHk9Ii45Ii8+CiAgICAKPC9zdmc+"},{"id":"medal","name":"荣誉认证","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLW1lZGFsIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzlhMzQxMiIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiNlYTU4MGMiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2ZiOTIzYyIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LW1lZGFsIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy1tZWRhbCkiIC8+CgogICAgICA8cGF0aCBkPSJNNDYgNzAgTDM2IDEwNCBMNDkgMTAwIEw1OCAxMDggTDYyIDc4IFoiIGZpbGw9InVybCgjdy1tZWRhbCkiIG9wYWNpdHk9Ii45MiIvPgogICAgICA8cGF0aCBkPSJNODIgNzAgTDkyIDEwNCBMNzkgMTAwIEw3MCAxMDggTDY2IDc4IFoiIGZpbGw9InVybCgjdy1tZWRhbCkiIG9wYWNpdHk9Ii45MiIvPgogICAgICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjU2IiByPSIyNyIgZmlsbD0idXJsKCN3LW1lZGFsKSIvPgogICAgICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjU2IiByPSIyMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZjU5ZTBiIiBzdHJva2Utd2lkdGg9IjMuMiIgb3BhY2l0eT0iLjg1Ii8+CiAgICAgIDxwYXRoIGQ9Ik02NCA0MiBsNC44IDkuNyAxMC43IDEuNiAtNy43IDcuNSAxLjggMTAuNyAtOS42LTUgLTkuNiA1IDEuOC0xMC43IC03LjctNy41IDEwLjctMS42eiIgZmlsbD0iIzBlNzQ5MCIvPgogICAgICA8Y2lyY2xlIGN4PSI1MiIgY3k9IjQ2IiByPSIyLjIiIGZpbGw9IiNmZmZmZmYiIG9wYWNpdHk9Ii45Ii8+CiAgICAgIDxjaXJjbGUgY3g9Ijk1IiBjeT0iMzEiIHI9IjIuNiIgZmlsbD0iI2ZkZTY4YSIvPgogICAgCjwvc3ZnPg=="},{"id":"chat","name":"通用对话","group":"official","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWNoYXQiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMGU3NDkwIiAvPgo8c3RvcCBvZmZzZXQ9IjUwJSIgc3RvcC1jb2xvcj0iIzA4OTFiMiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjMjJkM2VlIiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9InctY2hhdCIgeDE9IjAlIiB5MT0iMCUiIHgyPSIwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNlMmU4ZjAiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjwvZGVmcz4KPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmctY2hhdCkiIC8+CgogICAgICA8cGF0aCBkPSJNMzAgMzQgSDk4IGExNCAxNCAwIDAgMSAxNCAxNCBWNzQgYTE0IDE0IDAgMCAxLTE0IDE0IEg1MiBMMzQgMTAyIFY4OCBIMzAgYTE0IDE0IDAgMCAxLTE0LTE0IFY0OCBhMTQgMTQgMCAwIDEgMTQtMTQgWiIgZmlsbD0idXJsKCN3LWNoYXQpIi8+CiAgICAgIDxjaXJjbGUgY3g9IjQ3IiBjeT0iNjIiIHI9IjYiIGZpbGw9IiMwZTc0OTAiLz4KICAgICAgPGNpcmNsZSBjeD0iNjQiIGN5PSI2MiIgcj0iNiIgZmlsbD0iIzBlNzQ5MCIgb3BhY2l0eT0iLjgyIi8+CiAgICAgIDxjaXJjbGUgY3g9IjgxIiBjeT0iNjIiIHI9IjYiIGZpbGw9IiMwZTc0OTAiIG9wYWNpdHk9Ii42NCIvPgogICAgICA8cGF0aCBkPSJNMTAwIDI0IGwyIDUgNSAyIC01IDIgLTIgNSAtMi01IC01LTIgNS0yeiIgZmlsbD0iI2ZkZTY4YSIvPgogICAgICA8Y2lyY2xlIGN4PSIzNCIgY3k9IjQ0IiByPSIyLjIiIGZpbGw9IiNmZmZmZmYiIG9wYWNpdHk9Ii45Ii8+CiAgICAKPC9zdmc+"},{"id":"brain","name":"AI 模型","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWJyYWluIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzViMjFiNiIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiM3YzNhZWQiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2E4NTVmNyIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LWJyYWluIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy1icmFpbikiIC8+CgogICAgICA8cGF0aCBkPSJNNjAgMzcgQzUwIDI5IDM2IDM0IDM1IDQ3IEMyNCA1MSAyMiA2NyAzMiA3NSBDMzMgODggNDcgOTQgNjAgODggWiIgZmlsbD0idXJsKCN3LWJyYWluKSIvPgogICAgICA8cGF0aCBkPSJNNjggMzcgQzc4IDI5IDkyIDM0IDkzIDQ3IEMxMDQgNTEgMTA2IDY3IDk2IDc1IEM5NSA4OCA4MSA5NCA2OCA4OCBaIiBmaWxsPSJ1cmwoI3ctYnJhaW4pIi8+CiAgICAgIDxwYXRoIGQ9Ik00NSA1NCBjNC00IDcgMyAxMS0xIE00MiA2NiBjNC0zIDcgMyAxMiAwIE01MiA3OCBjNC0zIDggMiAxMS0xIE04MyA1NCBjLTQtNC03IDMtMTEtMSBNODYgNjYgYy00LTMtNyAzLTEyIDAgTTc2IDc4IGMtNC0zLTggMi0xMS0xIiBmaWxsPSJub25lIiBzdHJva2U9IiM2ZDI4ZDkiIHN0cm9rZS13aWR0aD0iMyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBvcGFjaXR5PSIuOCIvPgogICAgICA8Y2lyY2xlIGN4PSI0NSIgY3k9IjUzIiByPSIzIiBmaWxsPSIjZmJiZjI0Ii8+CiAgICAgIDxjaXJjbGUgY3g9IjUyIiBjeT0iNzciIHI9IjMiIGZpbGw9IiNmYmJmMjQiLz4KICAgICAgPGNpcmNsZSBjeD0iODMiIGN5PSI1MyIgcj0iMyIgZmlsbD0iI2ZiYmYyNCIvPgogICAgICA8Y2lyY2xlIGN4PSI3NiIgY3k9Ijc3IiByPSIzIiBmaWxsPSIjZmJiZjI0Ii8+CiAgICAgIDxwYXRoIGQ9Ik05OSAyNSBsMiA1IDUgMiAtNSAyIC0yIDUgLTItNSAtNS0yIDUtMnoiIGZpbGw9IiNmZGU2OGEiLz4KICAgIAo8L3N2Zz4="},{"id":"lock","name":"访问控制","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWxvY2siIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMGYxNzJhIiAvPgo8c3RvcCBvZmZzZXQ9IjUwJSIgc3RvcC1jb2xvcj0iIzFlM2E4YSIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjM2I4MmY2IiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9InctbG9jayIgeDE9IjAlIiB5MT0iMCUiIHgyPSIwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNlMmU4ZjAiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjwvZGVmcz4KPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmctbG9jaykiIC8+CgogICAgICA8cGF0aCBkPSJNNDIgNTYgVjQ1IGEyMiAyMiAwIDAgMSA0NCAwIFY1NiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjEwIiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICAgICAgPHJlY3QgeD0iMzIiIHk9IjUyIiB3aWR0aD0iNjQiIGhlaWdodD0iNDgiIHJ4PSIxNCIgZmlsbD0idXJsKCN3LWxvY2spIi8+CiAgICAgIDxjaXJjbGUgY3g9IjY0IiBjeT0iNzIiIHI9IjciIGZpbGw9IiMzMzQxNTUiLz4KICAgICAgPHJlY3QgeD0iNjAuNSIgeT0iNzYiIHdpZHRoPSI3IiBoZWlnaHQ9IjE0IiByeD0iMy41IiBmaWxsPSIjMzM0MTU1Ii8+CiAgICAgIDxjaXJjbGUgY3g9IjY0IiBjeT0iNzIiIHI9IjIiIGZpbGw9IiMyMmQzZWUiLz4KICAgICAgPGNpcmNsZSBjeD0iNDYiIGN5PSI2NCIgcj0iMi42IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIuOSIvPgogICAgICA8cGF0aCBkPSJNMTAyIDI4IGwxLjggNC44IDQuOCAxLjggLTQuOCAxLjggLTEuOCA0LjggLTEuOC00LjggLTQuOC0xLjggNC44LTEuOHoiIGZpbGw9IiM2N2U4ZjkiLz4KICAgIAo8L3N2Zz4="},{"id":"terminal","name":"命令行","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLXRlcm1pbmFsIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzFlM2E4YSIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiMwMzY5YTEiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzBlYTVlOSIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LXRlcm1pbmFsIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy10ZXJtaW5hbCkiIC8+CgogICAgICA8cmVjdCB4PSIyNCIgeT0iMzIiIHdpZHRoPSI4MCIgaGVpZ2h0PSI2NCIgcng9IjE0IiBmaWxsPSJ1cmwoI3ctdGVybWluYWwpIi8+CiAgICAgIDxjaXJjbGUgY3g9IjM4IiBjeT0iNDMiIHI9IjMiIGZpbGw9IiNmODcxNzEiLz4KICAgICAgPGNpcmNsZSBjeD0iNDgiIGN5PSI0MyIgcj0iMyIgZmlsbD0iI2ZiYmYyNCIvPgogICAgICA8Y2lyY2xlIGN4PSI1OCIgY3k9IjQzIiByPSIzIiBmaWxsPSIjMzRkMzk5Ii8+CiAgICAgIDxwYXRoIGQ9Ik0yNCA1MiBIMTA0IiBmaWxsPSJub25lIiBzdHJva2U9IiNkYmVhZmUiIHN0cm9rZS13aWR0aD0iMiIgb3BhY2l0eT0iLjkiLz4KICAgICAgPHBhdGggZD0iTTQwIDYwIGwxMCA4IC0xMCA4IiBmaWxsPSJub25lIiBzdHJva2U9IiMwMzY5YTEiIHN0cm9rZS13aWR0aD0iNyIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+CiAgICAgIDxwYXRoIGQ9Ik01NyA3OCBoMTQiIHN0cm9rZT0iIzAzNjlhMSIgc3Ryb2tlLXdpZHRoPSI3IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICAgICAgPHBhdGggZD0iTTk5IDIyIGwyIDUuNCA1LjQgMiAtNS40IDIgLTIgNS40IC0yLTUuNCAtNS40LTIgNS40LTJ6IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAKPC9zdmc+"},{"id":"database","name":"数据库","group":"tech","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWRhdGFiYXNlIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzFlNDBhZiIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiMyNTYzZWIiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzYwYTVmYSIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LWRhdGFiYXNlIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy1kYXRhYmFzZSkiIC8+CgogICAgICA8cGF0aCBkPSJNMzQgNDQgQzM0IDM0IDk0IDM0IDk0IDQ0IFY4NiBDOTQgOTggMzQgOTggMzQgODYgWiIgZmlsbD0idXJsKCN3LWRhdGFiYXNlKSIvPgogICAgICA8ZWxsaXBzZSBjeD0iNjQiIGN5PSI0MCIgcng9IjMwIiByeT0iOCIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iLjU1Ii8+CiAgICAgIDxwYXRoIGQ9Ik0zNCA1OCBDNDYgNjQgODIgNjQgOTQgNTgiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzFkNGVkOCIgc3Ryb2tlLXdpZHRoPSIzLjQiIG9wYWNpdHk9Ii42NSIvPgogICAgICA8cGF0aCBkPSJNMzQgNzIgQzQ2IDc4IDgyIDc4IDk0IDcyIiBmaWxsPSJub25lIiBzdHJva2U9IiMxZDRlZDgiIHN0cm9rZS13aWR0aD0iMy40IiBvcGFjaXR5PSIuNjUiLz4KICAgICAgPGNpcmNsZSBjeD0iOTUiIGN5PSIzNCIgcj0iMi44IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAgIDxwYXRoIGQ9Ik0xMDIgNDYgbDEuOCA0LjggNC44IDEuOCAtNC44IDEuOCAtMS44IDQuOCAtMS44LTQuOCAtNC44LTEuOCA0LjgtMS44eiIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iLjgiLz4KICAgIAo8L3N2Zz4="},{"id":"report","name":"分析报表","group":"data","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLXJlcG9ydCIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMxZTQwYWYiIC8+CjxzdG9wIG9mZnNldD0iNTAlIiBzdG9wLWNvbG9yPSIjMjU2M2ViIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiMzYjgyZjYiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0idy1yZXBvcnQiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZTJlOGYwIiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM+CjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2JnLXJlcG9ydCkiIC8+CgogICAgICA8cGF0aCBkPSJNMzIgMjQgSDcyIEw5NCA0NiBWMTAyIEgzMiBaIiBmaWxsPSJ1cmwoI3ctcmVwb3J0KSIvPgogICAgICA8cGF0aCBkPSJNNzIgMjQgTDk0IDQ2IEg3OSBhNyA3IDAgMCAxLTctNyBaIiBmaWxsPSIjZGJlYWZlIi8+CiAgICAgIDxyZWN0IHg9IjQyIiB5PSIzNiIgd2lkdGg9IjIyIiBoZWlnaHQ9IjQiIHJ4PSIyIiBmaWxsPSIjOTNjNWZkIi8+CiAgICAgIDxyZWN0IHg9IjQyIiB5PSI0NSIgd2lkdGg9IjE0IiBoZWlnaHQ9IjQiIHJ4PSIyIiBmaWxsPSIjOTNjNWZkIiBvcGFjaXR5PSIuOCIvPgogICAgICA8cmVjdCB4PSI0MiIgeT0iNjgiIHdpZHRoPSI5IiBoZWlnaHQ9IjIyIiByeD0iNCIgZmlsbD0iIzI1NjNlYiIvPgogICAgICA8cmVjdCB4PSI1NiIgeT0iNTkiIHdpZHRoPSI5IiBoZWlnaHQ9IjMxIiByeD0iNCIgZmlsbD0iIzI1NjNlYiIvPgogICAgICA8cmVjdCB4PSI3MCIgeT0iNTAiIHdpZHRoPSI5IiBoZWlnaHQ9IjQwIiByeD0iNCIgZmlsbD0iI2Y1OWUwYiIvPgogICAgICA8cmVjdCB4PSI0MiIgeT0iOTEiIHdpZHRoPSIzNyIgaGVpZ2h0PSI0IiByeD0iMiIgZmlsbD0iIzkzYzVmZCIvPgogICAgICA8cGF0aCBkPSJNMTAyIDI1IGwxLjggNC44IDQuOCAxLjggLTQuOCAxLjggLTEuOCA0LjggLTEuOC00LjggLTQuOC0xLjggNC44LTEuOHoiIGZpbGw9IiNmZGU2OGEiLz4KICAgIAo8L3N2Zz4="},{"id":"chart","name":"柱状图表","group":"data","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWNoYXJ0IiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzBmNzY2ZSIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiMwZDk0ODgiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzJkZDRiZiIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LWNoYXJ0IiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy1jaGFydCkiIC8+CgogICAgICA8cmVjdCB4PSIzMiIgeT0iNjAiIHdpZHRoPSIxNCIgaGVpZ2h0PSIzNiIgcng9IjUiIGZpbGw9InVybCgjdy1jaGFydCkiLz4KICAgICAgPHJlY3QgeD0iNTIiIHk9IjQ2IiB3aWR0aD0iMTQiIGhlaWdodD0iNTAiIHJ4PSI1IiBmaWxsPSJ1cmwoI3ctY2hhcnQpIi8+CiAgICAgIDxyZWN0IHg9IjcyIiB5PSIzMCIgd2lkdGg9IjE0IiBoZWlnaHQ9IjY2IiByeD0iNSIgZmlsbD0idXJsKCN3LWNoYXJ0KSIvPgogICAgICA8cmVjdCB4PSIyOCIgeT0iOTYiIHdpZHRoPSI3MiIgaGVpZ2h0PSI1IiByeD0iMi41IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIuODUiLz4KICAgICAgPGNpcmNsZSBjeD0iMTAwIiBjeT0iMzAiIHI9IjMiIGZpbGw9IiNmZGU2OGEiLz4KICAgICAgPHBhdGggZD0iTTEwMyA0OCBsMS42IDQuNCA0LjQgMS42IC00LjQgMS42IC0xLjYgNC40IC0xLjYtNC40IC00LjQtMS42IDQuNC0xLjZ6IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIuOCIvPgogICAgCjwvc3ZnPg=="},{"id":"pie","name":"占比分析","group":"data","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLXBpZSIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNhMjFjYWYiIC8+CjxzdG9wIG9mZnNldD0iNTAlIiBzdG9wLWNvbG9yPSIjYzAyNmQzIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNmMGFiZmMiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0idy1waWUiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZTJlOGYwIiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM+CjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2JnLXBpZSkiIC8+CgogICAgICA8Y2lyY2xlIGN4PSI2MiIgY3k9IjY2IiByPSIzNCIgZmlsbD0idXJsKCN3LXBpZSkiLz4KICAgICAgPHBhdGggZD0iTTY2IDYyIEw2NiAyOCBBMzQgMzQgMCAwIDEgMTAwIDYyIFoiIGZpbGw9IiNmZGU2OGEiLz4KICAgICAgPHBhdGggZD0iTTY2IDYyIEw2NiAyOCBNNjYgNjIgSDEwMCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjYTIxY2FmIiBzdHJva2Utd2lkdGg9IjQiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8Y2lyY2xlIGN4PSI1MiIgY3k9IjUyIiByPSIzIiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIuOSIvPgogICAgICA8cGF0aCBkPSJNMTAyIDI4IGwxLjggNC44IDQuOCAxLjggLTQuOCAxLjggLTEuOCA0LjggLTEuOC00LjggLTQuOC0xLjggNC44LTEuOHoiIGZpbGw9IiNmZmZmZmYiIG9wYWNpdHk9Ii44NSIvPgogICAgCjwvc3ZnPg=="},{"id":"abtest","name":"A/B 实验","group":"data","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWFidGVzdCIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiM2YjIxYTgiIC8+CjxzdG9wIG9mZnNldD0iNTAlIiBzdG9wLWNvbG9yPSIjOTMzM2VhIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNjMDg0ZmMiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0idy1hYnRlc3QiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZTJlOGYwIiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM+CjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2JnLWFidGVzdCkiIC8+CgogICAgICA8ZGVmcz48Y2xpcFBhdGggaWQ9ImNsaXAtYWJ0ZXN0Ij48cGF0aCBkPSJNNTUgNTIgTDM1IDg2IGExMSAxMSAwIDAgMCA5LjYgMTYgaDM4LjggQTExIDExIDAgMCAwIDkzIDg2IEw3MyA1MiBaIi8+PC9jbGlwUGF0aD48L2RlZnM+CiAgICAgIDxyZWN0IHg9IjQ4IiB5PSIyMCIgd2lkdGg9IjMyIiBoZWlnaHQ9IjExIiByeD0iNS41IiBmaWxsPSJ1cmwoI3ctYWJ0ZXN0KSIvPgogICAgICA8cmVjdCB4PSI1NCIgeT0iMjkiIHdpZHRoPSIyMCIgaGVpZ2h0PSIyNiIgcng9IjUiIGZpbGw9InVybCgjdy1hYnRlc3QpIi8+CiAgICAgIDxwYXRoIGQ9Ik01NSA1MiBMMzUgODYgYTExIDExIDAgMCAwIDkuNiAxNiBoMzguOCBBMTEgMTEgMCAwIDAgOTMgODYgTDczIDUyIFoiIGZpbGw9InVybCgjdy1hYnRlc3QpIi8+CiAgICAgIDxnIGNsaXAtcGF0aD0idXJsKCNjbGlwLWFidGVzdCkiPjxyZWN0IHg9IjI0IiB5PSI3NyIgd2lkdGg9IjgwIiBoZWlnaHQ9IjM0IiBmaWxsPSIjMjJkM2VlIi8+PC9nPgogICAgICA8Y2lyY2xlIGN4PSI1NiIgY3k9IjkwIiByPSIzIiBmaWxsPSIjZmZmZmZmIi8+CiAgICAgIDxjaXJjbGUgY3g9IjY4IiBjeT0iODQiIHI9IjIuNCIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iLjg1Ii8+CiAgICAgIDxjaXJjbGUgY3g9Ijc0IiBjeT0iOTUiIHI9IjIiIGZpbGw9IiNmZmZmZmYiIG9wYWNpdHk9Ii43NSIvPgogICAgICA8cGF0aCBkPSJNMTAwIDI0IGwyIDUuNCA1LjQgMiAtNS40IDIgLTIgNS40IC0yLTUuNCAtNS40LTIgNS40LTJ6IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAKPC9zdmc+"},{"id":"stamp","name":"审批盖章","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLXN0YW1wIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzlmMTIzOSIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiNlMTFkNDgiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2ZiNzE4NSIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LXN0YW1wIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy1zdGFtcCkiIC8+CgogICAgICA8cmVjdCB4PSI1MiIgeT0iMjIiIHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgcng9IjkiIGZpbGw9InVybCgjdy1zdGFtcCkiLz4KICAgICAgPHBhdGggZD0iTTQ0IDc2IEM0NCA2MiA0OCA0NiA1MiA0NiBINzYgQzgwIDQ2IDg0IDYyIDg0IDc2IFoiIGZpbGw9InVybCgjdy1zdGFtcCkiLz4KICAgICAgPHJlY3QgeD0iMzIiIHk9Ijc0IiB3aWR0aD0iNjQiIGhlaWdodD0iMjAiIHJ4PSI3IiBmaWxsPSJ1cmwoI3ctc3RhbXApIi8+CiAgICAgIDxyZWN0IHg9IjMyIiB5PSI4OCIgd2lkdGg9IjY0IiBoZWlnaHQ9IjYiIHJ4PSIzIiBmaWxsPSIjOWYxMjM5IiBvcGFjaXR5PSIuNyIvPgogICAgICA8cGF0aCBkPSJNNjQgNzcgbDIuNiA1LjQgNS45LjkgLTQuMyA0LjIgMSA1LjkgLTUuMi0yLjggLTUuMiAyLjggMS01LjkgLTQuMy00LjIgNS45LS45eiIgZmlsbD0iI2Y1OWUwYiIvPgogICAgICA8cmVjdCB4PSI0MCIgeT0iMTA0IiB3aWR0aD0iNDgiIGhlaWdodD0iMy41IiByeD0iMS43IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIuNjUiLz4KICAgICAgPHBhdGggZD0iTTk5IDMwIGwxLjggNC44IDQuOCAxLjggLTQuOCAxLjggLTEuOCA0LjggLTEuOC00LjggLTQuOC0xLjggNC44LTEuOHoiIGZpbGw9IiNmZGU2OGEiLz4KICAgIAo8L3N2Zz4="},{"id":"kanban","name":"项目看板","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWthbmJhbiIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiMzNzMwYTMiIC8+CjxzdG9wIG9mZnNldD0iNTAlIiBzdG9wLWNvbG9yPSIjNDMzOGNhIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNhNWI0ZmMiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0idy1rYW5iYW4iIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZTJlOGYwIiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM+CjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2JnLWthbmJhbikiIC8+CgogICAgICA8cmVjdCB4PSIyOCIgeT0iMjgiIHdpZHRoPSIyMCIgaGVpZ2h0PSI3MCIgcng9IjgiIGZpbGw9InVybCgjdy1rYW5iYW4pIi8+CiAgICAgIDxyZWN0IHg9IjU0IiB5PSIyOCIgd2lkdGg9IjIwIiBoZWlnaHQ9IjU0IiByeD0iOCIgZmlsbD0idXJsKCN3LWthbmJhbikiLz4KICAgICAgPHJlY3QgeD0iODAiIHk9IjI4IiB3aWR0aD0iMjAiIGhlaWdodD0iNDAiIHJ4PSI4IiBmaWxsPSJ1cmwoI3cta2FuYmFuKSIvPgogICAgICA8cmVjdCB4PSIzNCIgeT0iMzgiIHdpZHRoPSI4IiBoZWlnaHQ9IjgiIHJ4PSIyLjQiIGZpbGw9IiNmYmJmMjQiLz4KICAgICAgPHJlY3QgeD0iMzQiIHk9IjUyIiB3aWR0aD0iOCIgaGVpZ2h0PSI4IiByeD0iMi40IiBmaWxsPSIjZjg3MTcxIi8+CiAgICAgIDxyZWN0IHg9IjM0IiB5PSI2NiIgd2lkdGg9IjgiIGhlaWdodD0iOCIgcng9IjIuNCIgZmlsbD0iIzM0ZDM5OSIvPgogICAgICA8cmVjdCB4PSI2MCIgeT0iMzgiIHdpZHRoPSI4IiBoZWlnaHQ9IjgiIHJ4PSIyLjQiIGZpbGw9IiMyMmQzZWUiLz4KICAgICAgPHJlY3QgeD0iNjAiIHk9IjUyIiB3aWR0aD0iOCIgaGVpZ2h0PSI4IiByeD0iMi40IiBmaWxsPSIjYzA4NGZjIi8+CiAgICAgIDxyZWN0IHg9Ijg2IiB5PSIzOCIgd2lkdGg9IjgiIGhlaWdodD0iOCIgcng9IjIuNCIgZmlsbD0iI2ZiNzE4NSIvPgogICAgICA8Y2lyY2xlIGN4PSIxMDMiIGN5PSIyNiIgcj0iMi42IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAKPC9zdmc+"},{"id":"contract","name":"合同签署","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWNvbnRyYWN0IiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzViMjFiNiIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiM2ZDI4ZDkiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2M0YjVmZCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LWNvbnRyYWN0IiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy1jb250cmFjdCkiIC8+CgogICAgICA8cGF0aCBkPSJNMzIgMjQgSDcyIEw5MiA0NCBWMTAyIEgzMiBaIiBmaWxsPSJ1cmwoI3ctY29udHJhY3QpIi8+CiAgICAgIDxwYXRoIGQ9Ik03MiAyNCBMOTIgNDQgSDc4IGE2IDYgMCAwIDEtNi02IFoiIGZpbGw9IiNkZGQ2ZmUiLz4KICAgICAgPHJlY3QgeD0iNDIiIHk9IjQwIiB3aWR0aD0iMjIiIGhlaWdodD0iNCIgcng9IjIiIGZpbGw9IiNjNGI1ZmQiLz4KICAgICAgPHJlY3QgeD0iNDIiIHk9IjUwIiB3aWR0aD0iMjgiIGhlaWdodD0iNCIgcng9IjIiIGZpbGw9IiNjNGI1ZmQiLz4KICAgICAgPHJlY3QgeD0iNDIiIHk9IjYwIiB3aWR0aD0iMTgiIGhlaWdodD0iNCIgcng9IjIiIGZpbGw9IiNjNGI1ZmQiLz4KICAgICAgPHBhdGggZD0iTTQ0IDg4IGMzLTggNyA0IDEwLTEgczUtNSA5IDAgczYtNSAxMC0yIiBmaWxsPSJub25lIiBzdHJva2U9IiNmNTllMGIiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgICAgIDxwYXRoIGQ9Ik04NCA2NiBMOTkgODEgTDkyIDg4IEw3NyA3MyBaIiBmaWxsPSIjZmJiZjI0Ii8+CiAgICAgIDxwYXRoIGQ9Ik03NyA3MyBMODQgODAgTDgxIDkyIGEyIDIgMCAwIDEtMyAxIEw3MCA4NiBhMiAyIDAgMCAxIC41LTMgWiIgZmlsbD0iI2ZmZmZmZiIgc3Ryb2tlPSIjNGMxZDk1IiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz4KICAgICAgPHBhdGggZD0iTTkwIDcyIEw5NiA3OCIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjMiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8Y2lyY2xlIGN4PSIxMDAiIGN5PSIzMCIgcj0iMi42IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAKPC9zdmc+"},{"id":"receipt","name":"票据报销","group":"work","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLXJlY2VpcHQiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjMDY1ZjQ2IiAvPgo8c3RvcCBvZmZzZXQ9IjUwJSIgc3RvcC1jb2xvcj0iIzA1OTY2OSIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjMzRkMzk5IiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9InctcmVjZWlwdCIgeDE9IjAlIiB5MT0iMCUiIHgyPSIwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNlMmU4ZjAiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjwvZGVmcz4KPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmctcmVjZWlwdCkiIC8+CgogICAgICA8cGF0aCBkPSJNMzggMjIgSDkwIFYxMDAgTDg0IDk0IEw3OCAxMDAgTDcyIDk0IEw2NiAxMDAgTDYwIDk0IEw1NCAxMDAgTDQ4IDk0IEw0MiAxMDAgTDM4IDk2IFoiIGZpbGw9InVybCgjdy1yZWNlaXB0KSIvPgogICAgICA8cmVjdCB4PSI0NiIgeT0iMzQiIHdpZHRoPSIzNiIgaGVpZ2h0PSI0IiByeD0iMiIgZmlsbD0iIzM0ZDM5OSIvPgogICAgICA8cmVjdCB4PSI0NiIgeT0iNDQiIHdpZHRoPSIyNiIgaGVpZ2h0PSI0IiByeD0iMiIgZmlsbD0iIzM0ZDM5OSIgb3BhY2l0eT0iLjgiLz4KICAgICAgPHJlY3QgeD0iNDYiIHk9IjU0IiB3aWR0aD0iMzIiIGhlaWdodD0iNCIgcng9IjIiIGZpbGw9IiMzNGQzOTkiIG9wYWNpdHk9Ii42NSIvPgogICAgICA8Y2lyY2xlIGN4PSI4MCIgY3k9Ijc4IiByPSIxMSIgZmlsbD0iI2ZiYmYyNCIvPgogICAgICA8Y2lyY2xlIGN4PSI4MCIgY3k9Ijc4IiByPSI4LjIiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSIyIiBvcGFjaXR5PSIuODUiLz4KICAgICAgPHBhdGggZD0iTTc2IDc0IGw0IDQuNSA0LTQuNSBNODAgNzguNSB2NiBNNzYuNSA4MSBoNyBNNzYuNSA4NCBoNyIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjZmZmZmZmIiBzdHJva2Utd2lkdGg9IjIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgogICAgICA8Y2lyY2xlIGN4PSIxMDIiIGN5PSIyOCIgcj0iMi42IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAKPC9zdmc+"},{"id":"bulb","name":"灵感创意","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWJ1bGIiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjOTI0MDBlIiAvPgo8c3RvcCBvZmZzZXQ9IjUwJSIgc3RvcC1jb2xvcj0iI2Q5NzcwNiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZmJiZjI0IiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9InctYnVsYiIgeDE9IjAlIiB5MT0iMCUiIHgyPSIwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNlMmU4ZjAiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjwvZGVmcz4KPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmctYnVsYikiIC8+CgogICAgICA8Y2lyY2xlIGN4PSI2NCIgY3k9IjU0IiByPSIzMCIgZmlsbD0idXJsKCN3LWJ1bGIpIi8+CiAgICAgIDxwYXRoIGQ9Ik01MyA3NCBDNTYgODIgNTcgODYgNTcgOTAgSDcxIEM3MSA4NiA3MiA4MiA3NSA3NCBaIiBmaWxsPSJ1cmwoI3ctYnVsYikiLz4KICAgICAgPHJlY3QgeD0iNTAiIHk9Ijg4IiB3aWR0aD0iMjgiIGhlaWdodD0iOSIgcng9IjQuNSIgZmlsbD0idXJsKCN3LWJ1bGIpIi8+CiAgICAgIDxyZWN0IHg9IjU0IiB5PSI5NyIgd2lkdGg9IjIwIiBoZWlnaHQ9IjYiIHJ4PSIzIiBmaWxsPSJ1cmwoI3ctYnVsYikiLz4KICAgICAgPHBhdGggZD0iTTU3IDU4IGMyLTYgNS02IDcgMCBjMi02IDUtNiA3IDAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2I0NTMwOSIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWNhcD0icm91bmQiLz4KICAgICAgPHBhdGggZD0iTTEwMyAzMCBsMS42IDQuNCA0LjQgMS42IC00LjQgMS42IC0xLjYgNC40IC0xLjYtNC40IC00LjQtMS42IDQuNC0xLjZ6IiBmaWxsPSIjZmZmZmZmIiBvcGFjaXR5PSIuODUiLz4KICAgICAgPGNpcmNsZSBjeD0iOTQiIGN5PSI0MiIgcj0iMiIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iLjciLz4KICAgICAgPGNpcmNsZSBjeD0iMzgiIGN5PSIzNiIgcj0iMiIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iLjU1Ii8+CiAgICAKPC9zdmc+"},{"id":"image","name":"图片生成","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWltYWdlIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzFkNGVkOCIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiMyNTYzZWIiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iIzYwYTVmYSIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LWltYWdlIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy1pbWFnZSkiIC8+CgogICAgICA8ZGVmcz48Y2xpcFBhdGggaWQ9ImNsaXAtaW1hZ2UiPjxyZWN0IHg9IjMyIiB5PSIzNiIgd2lkdGg9IjY0IiBoZWlnaHQ9IjU2IiByeD0iMTEiLz48L2NsaXBQYXRoPjwvZGVmcz4KICAgICAgPHJlY3QgeD0iMjQiIHk9IjI4IiB3aWR0aD0iODAiIGhlaWdodD0iNzIiIHJ4PSIxNiIgZmlsbD0idXJsKCN3LWltYWdlKSIvPgogICAgICA8ZyBjbGlwLXBhdGg9InVybCgjY2xpcC1pbWFnZSkiPgogICAgICAgIDxyZWN0IHg9IjMyIiB5PSIzNiIgd2lkdGg9IjY0IiBoZWlnaHQ9IjU2IiBmaWxsPSIjMWUzYThhIi8+CiAgICAgICAgPGNpcmNsZSBjeD0iODIiIGN5PSI1MCIgcj0iNi41IiBmaWxsPSIjZmJiZjI0Ii8+CiAgICAgICAgPHBhdGggZD0iTTI4IDkyIEw1MCA2MCBMNjMgNzUgTDc2IDU2IEwxMDAgODggVjk0IEgyOCBaIiBmaWxsPSIjZmZmZmZmIi8+CiAgICAgIDwvZz4KICAgICAgPHBhdGggZD0iTTEwMiAyNCBsMS42IDQuNCA0LjQgMS42IC00LjQgMS42IC0xLjYgNC40IC0xLjYtNC40IC00LjQtMS42IDQuNC0xLjZ6IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAKPC9zdmc+"},{"id":"magic","name":"智能生成","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLW1hZ2ljIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzZkMjhkOSIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiM4YjVjZjYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2MwODRmYyIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LW1hZ2ljIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy1tYWdpYykiIC8+CgogICAgICA8cGF0aCBkPSJNMzYgOTYgTDg0IDQ2IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iMTAiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIvPgogICAgICA8Y2lyY2xlIGN4PSI4NCIgY3k9IjQ2IiByPSI2IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAgIDxwYXRoIGQ9Ik05MiAxNiBsNCAxMCAxMCA0IC0xMCA0IC00IDEwIC00LTEwIC0xMC00IDEwLTR6IiBmaWxsPSIjZmZmZmZmIi8+CiAgICAgIDxwYXRoIGQ9Ik0xMDQgNDYgbDIgNSA1IDIgLTUgMiAtMiA1IC0yLTUgLTUtMiA1LTJ6IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAgIDxjaXJjbGUgY3g9IjcyIiBjeT0iMjYiIHI9IjIuNiIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iLjg1Ii8+CiAgICAgIDxjaXJjbGUgY3g9IjUyIiBjeT0iMzYiIHI9IjIiIGZpbGw9IiNmZmZmZmYiIG9wYWNpdHk9Ii41NSIvPgogICAgCjwvc3ZnPg=="},{"id":"video","name":"视频剪辑","group":"create","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLXZpZGVvIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjEwMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iIzlmMTIzOSIgLz4KPHN0b3Agb2Zmc2V0PSI1MCUiIHN0b3AtY29sb3I9IiNiZTEyM2MiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2ZkYTRhZiIgLz4KPC9saW5lYXJHcmFkaWVudD4KPGxpbmVhckdyYWRpZW50IGlkPSJ3LXZpZGVvIiB4MT0iMCUiIHkxPSIwJSIgeDI9IjAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiNmZmZmZmYiIC8+CjxzdG9wIG9mZnNldD0iMTAwJSIgc3RvcC1jb2xvcj0iI2UyZThmMCIgLz4KPC9saW5lYXJHcmFkaWVudD4KPC9kZWZzPgo8Y2lyY2xlIGN4PSI2NCIgY3k9IjY0IiByPSI1OCIgZmlsbD0idXJsKCNiZy12aWRlbykiIC8+CgogICAgICA8cmVjdCB4PSIyNCIgeT0iNDIiIHdpZHRoPSI0OCIgaGVpZ2h0PSI0NCIgcng9IjExIiBmaWxsPSJ1cmwoI3ctdmlkZW8pIi8+CiAgICAgIDxwYXRoIGQ9Ik03MiA1NCBMMTAwIDQwIFY4OCBMNzIgNzQgWiIgZmlsbD0idXJsKCN3LXZpZGVvKSIvPgogICAgICA8cmVjdCB4PSIzMiIgeT0iNTIiIHdpZHRoPSIzMCIgaGVpZ2h0PSIyNCIgcng9IjYiIGZpbGw9IiM5ZjEyMzkiLz4KICAgICAgPHBhdGggZD0iTTQyIDU4IEw1NCA2NCBMNDIgNzAgWiIgZmlsbD0iI2ZmZmZmZiIvPgogICAgICA8Y2lyY2xlIGN4PSI5MiIgY3k9IjMwIiByPSIyLjgiIGZpbGw9IiNmZGU2OGEiLz4KICAgICAgPGNpcmNsZSBjeD0iMTA0IiBjeT0iNDgiIHI9IjEuNiIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iLjgiLz4KICAgIAo8L3N2Zz4="},{"id":"coffee","name":"咖啡休闲","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWNvZmZlZSIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiM3ODM1MGYiIC8+CjxzdG9wIG9mZnNldD0iNTAlIiBzdG9wLWNvbG9yPSIjYjQ1MzA5IiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNmNTllMGIiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0idy1jb2ZmZWUiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZTJlOGYwIiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM+CjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2JnLWNvZmZlZSkiIC8+CgogICAgICA8cGF0aCBkPSJNMjggNTAgSDgyIFY3MCBDODIgODUgNzIgOTYgNTggOTYgSDUyIEMzOCA5NiAyOCA4NSAyOCA3MCBaIiBmaWxsPSJ1cmwoI3ctY29mZmVlKSIvPgogICAgICA8cGF0aCBkPSJNODIgNTggaDYgYTEyIDEyIDAgMCAxIDAgMjQgaC02IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iOSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgICAgIDxlbGxpcHNlIGN4PSI1NSIgY3k9IjUwIiByeD0iMjciIHJ5PSI4IiBmaWxsPSIjOTI0MDBlIi8+CiAgICAgIDxwYXRoIGQ9Ik00NCAzNiBjLTMtNSA0LTcgMC0xMyBNNjIgMzYgYy0zLTUgNC03IDAtMTMiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI2ZmZmZmZiIgc3Ryb2tlLXdpZHRoPSI0IiBzdHJva2UtbGluZWNhcD0icm91bmQiIG9wYWNpdHk9Ii44NSIvPgogICAgICA8cmVjdCB4PSIyNCIgeT0iOTgiIHdpZHRoPSI3MCIgaGVpZ2h0PSI2IiByeD0iMyIgZmlsbD0iI2ZmZmZmZiIgb3BhY2l0eT0iLjg1Ii8+CiAgICAgIDxwYXRoIGQ9Ik0xMDIgMzAgbDEuOCA0LjggNC44IDEuOCAtNC44IDEuOCAtMS44IDQuOCAtMS44LTQuOCAtNC44LTEuOCA0LjgtMS44eiIgZmlsbD0iI2ZkZTY4YSIvPgogICAgCjwvc3ZnPg=="},{"id":"pet","name":"萌宠陪伴","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLXBldCIgeDE9IjAlIiB5MT0iMCUiIHgyPSIxMDAlIiB5Mj0iMTAwJSI+CjxzdG9wIG9mZnNldD0iMCUiIHN0b3AtY29sb3I9IiM4MzE4NDMiIC8+CjxzdG9wIG9mZnNldD0iNTAlIiBzdG9wLWNvbG9yPSIjYmUxODVkIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNmNDcyYjYiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjxsaW5lYXJHcmFkaWVudCBpZD0idy1wZXQiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMCUiIHkyPSIxMDAlIj4KPHN0b3Agb2Zmc2V0PSIwJSIgc3RvcC1jb2xvcj0iI2ZmZmZmZiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZTJlOGYwIiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8L2RlZnM+CjxjaXJjbGUgY3g9IjY0IiBjeT0iNjQiIHI9IjU4IiBmaWxsPSJ1cmwoI2JnLXBldCkiIC8+CgogICAgICA8ZWxsaXBzZSBjeD0iNDAiIGN5PSI0OCIgcng9IjkiIHJ5PSIxMiIgdHJhbnNmb3JtPSJyb3RhdGUoLTE4IDQwIDQ4KSIgZmlsbD0idXJsKCN3LXBldCkiLz4KICAgICAgPGVsbGlwc2UgY3g9IjU4IiBjeT0iMzYiIHJ4PSI5IiByeT0iMTIiIGZpbGw9InVybCgjdy1wZXQpIi8+CiAgICAgIDxlbGxpcHNlIGN4PSI4MCIgY3k9IjM2IiByeD0iOSIgcnk9IjEyIiBmaWxsPSJ1cmwoI3ctcGV0KSIvPgogICAgICA8ZWxsaXBzZSBjeD0iOTYiIGN5PSI0OCIgcng9IjkiIHJ5PSIxMiIgdHJhbnNmb3JtPSJyb3RhdGUoMTggOTYgNDgpIiBmaWxsPSJ1cmwoI3ctcGV0KSIvPgogICAgICA8cGF0aCBkPSJNNjQgNTggYzE2IDAgMzAgMTQgMzAgMjggMCAxMi0xMCAxNi0zMCAxNnMtMzAtNC0zMC0xNmMwLTE0IDE0LTI4IDMwLTI4eiIgZmlsbD0idXJsKCN3LXBldCkiLz4KICAgICAgPHBhdGggZD0iTTY0IDg4IGMtOS02LTEzLTEwLTEzLTE1IGE2IDYgMCAwIDEgMTMtMyBhNiA2IDAgMCAxIDEzIDMgYzAgNS00IDktMTMgMTV6IiBmaWxsPSIjZGIyNzc3IiBvcGFjaXR5PSIuODUiLz4KICAgICAgPHBhdGggZD0iTTEwMiAyNiBsMS44IDQuOCA0LjggMS44IC00LjggMS44IC0xLjggNC44IC0xLjgtNC44IC00LjgtMS44IDQuOC0xLjh6IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAKPC9zdmc+"},{"id":"food","name":"美食菜谱","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWZvb2QiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjOTkxYjFiIiAvPgo8c3RvcCBvZmZzZXQ9IjUwJSIgc3RvcC1jb2xvcj0iI2RjMjYyNiIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjZjg3MTcxIiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9InctZm9vZCIgeDE9IjAlIiB5MT0iMCUiIHgyPSIwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNlMmU4ZjAiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjwvZGVmcz4KPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmctZm9vZCkiIC8+CgogICAgICA8cGF0aCBkPSJNNzAgMjYgTDk0IDg0IE04MiAyMiBMMTA0IDc4IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+CiAgICAgIDxwYXRoIGQ9Ik00NiA0NCBjLTMtNSAzLTcgMC0xMiBNNjAgNDQgYy0zLTUgMy03IDAtMTIgTTc0IDQ0IGMtMy01IDMtNyAwLTEyIiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmZmZmYiIHN0cm9rZS13aWR0aD0iNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBvcGFjaXR5PSIuODUiLz4KICAgICAgPHBhdGggZD0iTTM0IDU0IEg5NCBWNzggQzk0IDkyIDgwIDEwNCA2NCAxMDQgQzQ4IDEwNCAzNCA5MiAzNCA3OCBaIiBmaWxsPSJ1cmwoI3ctZm9vZCkiLz4KICAgICAgPHBhdGggZD0iTTM4IDU2IEg5MCIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjYjkxYzFjIiBzdHJva2Utd2lkdGg9IjMuNCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBvcGFjaXR5PSIuNSIvPgogICAgICA8Y2lyY2xlIGN4PSIxMDIiIGN5PSIzMiIgcj0iMi42IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAKPC9zdmc+"},{"id":"game","name":"游戏娱乐","group":"life","src":"data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMjggMTI4IiB3aWR0aD0iMTI4IiBoZWlnaHQ9IjEyOCI+CjxkZWZzPgo8bGluZWFyR3JhZGllbnQgaWQ9ImJnLWdhbWUiIHgxPSIwJSIgeTE9IjAlIiB4Mj0iMTAwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjNWIyMWI2IiAvPgo8c3RvcCBvZmZzZXQ9IjUwJSIgc3RvcC1jb2xvcj0iIzdjM2FlZCIgLz4KPHN0b3Agb2Zmc2V0PSIxMDAlIiBzdG9wLWNvbG9yPSIjYTg1NWY3IiAvPgo8L2xpbmVhckdyYWRpZW50Pgo8bGluZWFyR3JhZGllbnQgaWQ9InctZ2FtZSIgeDE9IjAlIiB5MT0iMCUiIHgyPSIwJSIgeTI9IjEwMCUiPgo8c3RvcCBvZmZzZXQ9IjAlIiBzdG9wLWNvbG9yPSIjZmZmZmZmIiAvPgo8c3RvcCBvZmZzZXQ9IjEwMCUiIHN0b3AtY29sb3I9IiNlMmU4ZjAiIC8+CjwvbGluZWFyR3JhZGllbnQ+CjwvZGVmcz4KPGNpcmNsZSBjeD0iNjQiIGN5PSI2NCIgcj0iNTgiIGZpbGw9InVybCgjYmctZ2FtZSkiIC8+CgogICAgICA8cGF0aCBkPSJNNDQgNDIgSDg0IEEyMiAyMiAwIDAgMSAxMDQgNjIgTDEwMCA4NiBBMTIgMTIgMCAwIDEgODEgOTUgTDcyIDg0IEg1NiBMNDcgOTUgQTEyIDEyIDAgMCAxIDI4IDg2IEwyNCA2MiBBMjIgMjIgMCAwIDEgNDQgNDIgWiIgZmlsbD0idXJsKCN3LWdhbWUpIi8+CiAgICAgIDxyZWN0IHg9IjM2IiB5PSI1OCIgd2lkdGg9IjE4IiBoZWlnaHQ9IjYiIHJ4PSIzIiBmaWxsPSIjNmQyOGQ5Ii8+CiAgICAgIDxyZWN0IHg9IjQyIiB5PSI1MiIgd2lkdGg9IjYiIGhlaWdodD0iMTgiIHJ4PSIzIiBmaWxsPSIjNmQyOGQ5Ii8+CiAgICAgIDxjaXJjbGUgY3g9IjgyIiBjeT0iNjAiIHI9IjUiIGZpbGw9IiNmYmJmMjQiLz4KICAgICAgPGNpcmNsZSBjeD0iOTMiIGN5PSI2OCIgcj0iNSIgZmlsbD0iI2Y0NzJiNiIvPgogICAgICA8Y2lyY2xlIGN4PSI3NyIgY3k9IjcyIiByPSI1IiBmaWxsPSIjMjJkM2VlIi8+CiAgICAgIDxjaXJjbGUgY3g9Ijg4IiBjeT0iNTUiIHI9IjQiIGZpbGw9IiNmODcxNzEiLz4KICAgICAgPHBhdGggZD0iTTEwMiAyNiBsMS44IDQuOCA0LjggMS44IC00LjggMS44IC0xLjggNC44IC0xLjgtNC44IC00LjgtMS44IDQuOC0xLjh6IiBmaWxsPSIjZmRlNjhhIi8+CiAgICAKPC9zdmc+"}];
+
+  var CHECK = '<svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.2l2 2 4-4.4"/></svg>';
+  var GROUP_NAME = {};
+  GROUPS.forEach(function (group) { GROUP_NAME[group.id] = group.name; });
+
+  function byId(list) {
+    var map = {};
+    list.forEach(function (item) { map[item.id] = item; });
+    return map;
+  }
+  var legacyById = byId(LEGACY_ICONS);
+  var thinById = byId(THIN_ICONS);
+  var newById = byId(NEW_ICONS);
+
+  var state = { version: 'after', size: 64, group: 'all', query: '', selectedId: null };
+  var toastTimer = null;
+
+  function $(id) { return document.getElementById(id); }
+
+  function esc(value) {
+    return String(value).replace(/[&<>"']/g, function (character) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character];
+    });
+  }
+
+  function iconImg(icon, alt) {
+    return '<img src="' + icon.src + '" alt="' + esc(alt) + '" />';
+  }
+
+  function showToast(text) {
+    var el = $('toast');
+    el.textContent = text;
+    el.classList.add('show');
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(function () { el.classList.remove('show'); }, 2200);
+  }
+
+  /* ── 风格拆解对比 ───────────────────────── */
+  function renderHero() {
+    var columns = [
+      {
+        key: '当前细线版',
+        note: '约 4.8px 线宽 · 纯描边 · 图形偏小',
+        icons: [thinById.crown, thinById.brain, thinById.coffee],
+      },
+      {
+        key: '重绘后',
+        note: '6–7px 线宽 · 实心白形 · 彩色细节 · 高光点缀',
+        featured: true,
+        icons: [newById.crown, newById.brain, newById.coffee],
+      },
+      {
+        key: '老图标参考',
+        note: '实心白形 / 彩色点 / 深色面屏',
+        icons: [legacyById.spark, legacyById.robot, legacyById.creative],
+      },
+    ];
+    var html = '';
+    columns.forEach(function (column) {
+      html += '<div class="compare-col' + (column.featured ? ' is-featured' : '') + '">' +
+        '<div class="compare-key">' + esc(column.key) + (column.featured ? '<span class="arrow">→</span>' : '') + '</div>' +
+        '<div class="compare-icons">' +
+        column.icons.map(function (icon) {
+          return '<figure class="compare-icon">' + iconImg(icon, icon.name) +
+            '<figcaption>' + esc(icon.name) + '</figcaption></figure>';
+        }).join('') +
+        '</div>' +
+        '<div class="compare-note">' + esc(column.note) + '</div>' +
+        '</div>';
+    });
+    $('compareGrid').innerHTML = html;
+  }
+
+  /* ── 24 个重绘代表 ──────────────────────── */
+  function renderSpecimens() {
+    var html = '';
+    GROUPS.forEach(function (group) {
+      var icons = NEW_ICONS.filter(function (icon) { return icon.group === group.id; });
+      html += '<article class="group-card">' +
+        '<div class="group-head"><h3>' + esc(group.name) + '</h3><span>' + icons.length + ' 个示范</span></div>' +
+        '<div class="tiles" style="--tile-size:' + state.size + 'px">' +
+        icons.map(function (icon) {
+          var source = state.version === 'after' ? icon : thinById[icon.id];
+          return '<button type="button" class="tile" title="' + esc(icon.name) + '" aria-label="' +
+            esc(icon.name) + '（' + (state.version === 'after' ? '重绘后' : '当前细线') + '）">' +
+            '<span class="tile-img">' + iconImg(source, '') + '</span>' +
+            '<span class="tile-name">' + esc(icon.name) + '</span></button>';
+        }).join('') +
+        '</div></article>';
+    });
+    $('specimenGrid').innerHTML = html;
+    $('versionStatus').textContent = state.version === 'after' ? '当前：重绘后' : '当前：重绘前（当前细线）';
+  }
+
+  function bindSpecimenControls() {
+    document.querySelectorAll('[data-version]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        state.version = button.getAttribute('data-version');
+        document.querySelectorAll('[data-version]').forEach(function (other) {
+          var on = other === button;
+          other.classList.toggle('active', on);
+          other.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        renderSpecimens();
+      });
+    });
+    document.querySelectorAll('[data-size]').forEach(function (button) {
+      button.addEventListener('click', function () {
+        state.size = parseInt(button.getAttribute('data-size'), 10);
+        document.querySelectorAll('[data-size]').forEach(function (other) {
+          var on = other === button;
+          other.classList.toggle('active', on);
+          other.setAttribute('aria-pressed', on ? 'true' : 'false');
+        });
+        renderSpecimens();
+      });
+    });
+  }
+
+  /* ── 和老图标混排 ───────────────────────── */
+  var MIXED = [];
+  GROUPS.forEach(function (group) {
+    LEGACY_ICONS.filter(function (icon) { return icon.group === group.id; }).forEach(function (icon) { MIXED.push(icon); });
+    NEW_ICONS.filter(function (icon) { return icon.group === group.id; }).forEach(function (icon) { MIXED.push(icon); });
+  });
+
+  function renderDemoTabs() {
+    var html = '<button type="button" class="dtab" data-demo-group="all" aria-pressed="false">全部<span>' + MIXED.length + '</span></button>';
+    GROUPS.forEach(function (group) {
+      var count = MIXED.filter(function (icon) { return icon.group === group.id; }).length;
+      html += '<button type="button" class="dtab" data-demo-group="' + group.id + '" aria-pressed="false">' +
+        esc(group.name) + '<span>' + count + '</span></button>';
+    });
+    $('demoTabs').innerHTML = html;
+  }
+
+  function syncDemoTabs() {
+    $('demoTabs').querySelectorAll('[data-demo-group]').forEach(function (tab) {
+      var on = tab.getAttribute('data-demo-group') === state.group;
+      tab.classList.toggle('active', on);
+      tab.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  }
+
+  function demoList(group, query) {
+    var activeGroup = typeof group === 'string' ? group : state.group;
+    var keyword = String(typeof query === 'string' ? query : state.query).trim().toLowerCase();
+    return MIXED.filter(function (icon) {
+      if (activeGroup !== 'all' && icon.group !== activeGroup) return false;
+      if (!keyword) return true;
+      return (icon.name + ' ' + GROUP_NAME[icon.group] + ' ' + icon.id).toLowerCase().indexOf(keyword) !== -1;
+    });
+  }
+
+  function syncDemoFooter() {
+    var selected = null;
+    for (var i = 0; i < MIXED.length; i++) {
+      if (MIXED[i].id === state.selectedId) { selected = MIXED[i]; break; }
+    }
+    var mini = $('demoMini');
+    mini.innerHTML = selected ? iconImg(selected, '') : '';
+    mini.style.visibility = selected ? 'visible' : 'hidden';
+    $('demoName').textContent = selected ? selected.name : '尚未选择';
+    $('demoNote').textContent = selected ? GROUP_NAME[selected.group] + ' · 示例选中' : '点上方任意图标试用选中态';
+    $('demoConfirm').disabled = !selected;
+  }
+
+  function renderDemo() {
+    syncDemoTabs();
+    var list = demoList();
+    var keyword = state.query.trim();
+    $('demoCount').textContent = keyword ? '匹配 ' + list.length + ' 个' : '共 ' + list.length + ' 个';
+
+    var grid = $('demoGrid');
+    var empty = $('demoEmpty');
+    if (!list.length) {
+      grid.hidden = true;
+      grid.innerHTML = '';
+      empty.hidden = false;
+      var allCount = keyword ? demoList('all', state.query).length : 0;
+      var showAll = keyword && state.group !== 'all' && allCount > 0;
+      empty.innerHTML = '<b>' + (keyword ? '没有找到匹配的图标' : '这个分组暂时没有图标') + '</b>' +
+        (keyword ? '<p>换个关键词试试，比如「数据」「客服」「文档」。</p>' : '') +
+        (showAll ? '<button type="button" id="demoViewAll" class="link-btn">在全部图标中查看 ' + allCount + ' 个结果</button>' : '');
+    } else {
+      grid.hidden = false;
+      empty.hidden = true;
+      grid.innerHTML = list.map(function (icon) {
+        var selected = state.selectedId === icon.id;
+        return '<button type="button" class="demo-item' + (selected ? ' selected' : '') + '" data-demo-id="' + icon.id +
+          '" aria-pressed="' + selected + '" aria-label="' + esc(icon.name) + '" title="' + esc(icon.name) + '">' +
+          '<span class="demo-icon">' + iconImg(icon, '') + '<span class="demo-check">' + CHECK + '</span></span>' +
+          '<span class="demo-name">' + esc(icon.name) + '</span></button>';
+      }).join('');
+    }
+    syncDemoFooter();
+  }
+
+  function bindDemo() {
+    renderDemoTabs();
+    $('demoTabs').addEventListener('click', function (event) {
+      var tab = event.target.closest('[data-demo-group]');
+      if (!tab) return;
+      state.group = tab.getAttribute('data-demo-group');
+      $('demoGrid').scrollTop = 0;
+      renderDemo();
+    });
+    $('demoSearch').addEventListener('input', function () {
+      state.query = this.value;
+      $('demoSearchClear').classList.toggle('show', !!this.value);
+      renderDemo();
+    });
+    $('demoSearchClear').addEventListener('click', function () {
+      state.query = '';
+      $('demoSearch').value = '';
+      $('demoSearchClear').classList.remove('show');
+      renderDemo();
+      $('demoSearch').focus();
+    });
+    $('demoGrid').addEventListener('click', function (event) {
+      var item = event.target.closest('.demo-item');
+      if (!item) return;
+      state.selectedId = item.getAttribute('data-demo-id');
+      renderDemo();
+      var again = $('demoGrid').querySelector('[data-demo-id="' + state.selectedId + '"]');
+      if (again) again.focus({ preventScroll: true });
+    });
+    $('demoEmpty').addEventListener('click', function (event) {
+      if (event.target.id !== 'demoViewAll') return;
+      state.group = 'all';
+      $('demoGrid').scrollTop = 0;
+      renderDemo();
+    });
+    $('demoCancel').addEventListener('click', function () {
+      state.selectedId = null;
+      renderDemo();
+      showToast('已取消选择（示例）');
+    });
+    $('demoConfirm').addEventListener('click', function () {
+      var name = '';
+      for (var i = 0; i < MIXED.length; i++) {
+        if (MIXED[i].id === state.selectedId) { name = MIXED[i].name; break; }
+      }
+      if (!name) { showToast('请先选一个图标'); return; }
+      showToast('示例：使用「' + name + '」');
+    });
+    renderDemo();
+  }
+
+  renderHero();
+  renderSpecimens();
+  bindSpecimenControls();
+  bindDemo();
+})();
+</script>
+</body>
+</html>

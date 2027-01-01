@@ -1,12 +1,22 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" data-avatar-style="illustrated">
+  <!-- 由 frontend/scripts/generate-agent-avatars.mjs 生成，请勿手改 -->
   <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0d9488" />
+    <linearGradient id="bg-forecast" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f766e" />
+      <stop offset="50%" stop-color="#0d9488" />
       <stop offset="100%" stop-color="#5eead4" />
     </linearGradient>
+    <linearGradient id="w-forecast" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff" />
+      <stop offset="100%" stop-color="#e2e8f0" />
+    </linearGradient>
   </defs>
-  <circle cx="64" cy="64" r="58" fill="url(#bg)" />
-  <g transform="translate(32 32) scale(2.6667)" fill="none" stroke="#ffffff" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M3.5 19.5V4.5M3.5 19.5H21"/><path d="M6 15l4-4.4 3 2.4 4.4-5.8"/><path d="M14.4 7.2h3v3"/>
-  </g>
+  <circle cx="64" cy="64" r="58" fill="url(#bg-forecast)" />
+  <rect x="26" y="74" width="14" height="26" rx="6" fill="url(#w-forecast)"/>
+  <rect x="46" y="62" width="14" height="38" rx="6" fill="url(#w-forecast)"/>
+  <rect x="66" y="50" width="14" height="50" rx="6" fill="url(#w-forecast)"/>
+  <rect x="86" y="38" width="14" height="62" rx="6" fill="url(#w-forecast)"/>
+  <path d="M26 82 C48 74 58 56 94 32" fill="none" stroke="#fde68a" stroke-width="8" stroke-linecap="round"/>
+  <path d="M82 30 H98 V46" fill="none" stroke="#fde68a" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="34" cy="28" r="2.6" fill="#ffffff" opacity=".8"/>
 </svg>
